@@ -176,11 +176,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(by) => lanes_view(app, b, by, cw, dir, now),
         None => match b.layout.mode {
             LayoutMode::Wrap => columns_rows(app, b, cw, dir, now),
-            _ => columns_row(app, b, cw, dir, now),
+            LayoutMode::Stack => columns_stack(app, b, cw, dir, now),
+            LayoutMode::Row => columns_row(app, b, cw, dir, now),
         },
     };
+    // Stacked bands fill the width and wrap their cards, so that board scrolls down only.
+    let stacked = b.layout.swimlanes.is_none() && b.layout.mode == LayoutMode::Stack;
+    let direction = if stacked {
+        scrollable::Direction::Vertical(Default::default())
+    } else {
+        scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() }
+    };
     let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
-        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
+        .direction(direction)
         .width(Fill)
         .height(Fill);
     let mut page = column![top].spacing(14).padding(Padding::new(18.0).bottom(0).right(0));
@@ -455,7 +463,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
     let w = inner_card_width(cw);
     let shown: Vec<(usize, &Card)> = match lane {
         Some((_, cards)) => cards,
-        None => col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)).collect(),
+        None => visible_cards(app, col),
     };
     let mut cards = column![];
     // Hidden cards keep their place: indices stay real, and the gaps for slots next to hidden
@@ -469,30 +477,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
         }
         next_slot = i + 1;
         let h = app.card_heights.get(&card.id).copied().unwrap_or(DEFAULT_CARD_H);
-        let face: Element<'a, Message> = if dragged == Some(card.id.as_str()) {
-            container(Space::new().width(Fill).height(h)).style(theme::placeholder).into()
-        } else {
-            let id = card.id.clone();
-            sensor(card_face(app, b, card, w, dir, app.anims.settle(&card.id, now)))
-                .key(card.id.clone())
-                .on_show({
-                    let id = id.clone();
-                    move |s| Message::CardSize(id.clone(), s.height)
-                })
-                .on_resize(move |s| Message::CardSize(id.clone(), s.height))
-                .into()
-        };
-        let mut area = mouse_area(face)
-            .on_press(Message::Drag(DragEvent::Press(Item::Card { id: card.id.clone(), from_col: ci, from_idx: i })))
-            // A fast click delivers press and release together, before the release listener subscribes.
-            .on_release(Message::Drag(DragEvent::Release))
-            .on_right_press(Message::Context(Some(super::context_menu::Target::Card(card.id.clone()))))
-            .on_enter(Message::Hover(card.id.clone()))
-            .on_exit(Message::Unhover(card.id.clone()))
-            .interaction(mouse::Interaction::Pointer);
-        if !app.drag.is_idle() {
-            area = area.on_move(move |p| Message::Drag(DragEvent::HoverCard { col: ci, idx: i, y: p.y, height: h, lane: li }));
-        }
+        let area = card_item(app, b, ci, i, card, w, Fill, dir, now, dragged, move |p| Message::Drag(DragEvent::HoverCard { col: ci, idx: i, y: p.y, height: h, lane: li }));
         cards = cards.push(container(area).padding(Padding::ZERO.bottom(CARD_GAP)));
     }
     for slot in next_slot..=col.cards.len() {
@@ -505,6 +490,131 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
         cards = cards.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(ts(12.0)).color(tok().muted));
     }
     cards
+}
+
+/// A column's cards the filter shows, with their real indices.
+pub fn visible_cards<'a>(app: &App, col: &'a Column) -> Vec<(usize, &'a Card)> {
+    col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)).collect()
+}
+
+/// Hovering a card in the Stacked grid: cards flow sideways, so the horizontal half decides before or after.
+pub fn stack_hover(col: usize, idx: usize, p: iced::Point, width: f32) -> DragEvent {
+    DragEvent::HoverCard { col, idx, y: p.x, height: width, lane: None }
+}
+
+/// One card, pressable and draggable; while it's being dragged, a placeholder `slot_w` wide.
+#[allow(clippy::too_many_arguments)]
+fn card_item<'a>(
+    app: &'a App,
+    b: &'a Board,
+    ci: usize,
+    i: usize,
+    card: &'a Card,
+    w: f32,
+    slot_w: impl Into<iced::Length>,
+    dir: &'a Path,
+    now: Instant,
+    dragged: Option<&str>,
+    hover: impl Fn(iced::Point) -> Message + 'a,
+) -> Element<'a, Message> {
+    let h = app.card_heights.get(&card.id).copied().unwrap_or(DEFAULT_CARD_H);
+    let face: Element<'a, Message> = if dragged == Some(card.id.as_str()) {
+        container(Space::new().width(slot_w).height(h)).style(theme::placeholder).into()
+    } else {
+        let id = card.id.clone();
+        sensor(card_face(app, b, card, w, dir, app.anims.settle(&card.id, now)))
+            .key(card.id.clone())
+            .on_show({
+                let id = id.clone();
+                move |s| Message::CardSize(id.clone(), s.height)
+            })
+            .on_resize(move |s| Message::CardSize(id.clone(), s.height))
+            .into()
+    };
+    let mut area = mouse_area(face)
+        .on_press(Message::Drag(DragEvent::Press(Item::Card { id: card.id.clone(), from_col: ci, from_idx: i })))
+        // A fast click delivers press and release together, before the release listener subscribes.
+        .on_release(Message::Drag(DragEvent::Release))
+        .on_right_press(Message::Context(Some(super::context_menu::Target::Card(card.id.clone()))))
+        .on_enter(Message::Hover(card.id.clone()))
+        .on_exit(Message::Unhover(card.id.clone()))
+        .interaction(mouse::Interaction::Pointer);
+    if !app.drag.is_idle() {
+        area = area.on_move(hover);
+    }
+    area.into()
+}
+
+/// Stacked: each column a full-width band, its cards in a wrapping grid.
+fn columns_stack<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
+    let dragging_column = match app.drag.item() {
+        Some(Item::Column { id, .. }) => Some(id.as_str()),
+        _ => None,
+    };
+    let mut bands = column![];
+    for (ci, col) in b.columns.iter().enumerate() {
+        bands = bands.push(band_gap(app, ci, now));
+        let mut area = mouse_area(container(stack_band(app, b, ci, col, cw, dir, now, dragging_column == Some(col.id.as_str()))).padding(Padding::ZERO.bottom(COL_GAP)));
+        if !app.drag.is_idle() {
+            // Bands vary in height, so a dropped column lands before the band under the pointer.
+            area = area.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: ci, x: 0.0, width: 1.0 }));
+        }
+        bands = bands.push(area);
+    }
+    let len = b.columns.len();
+    bands = bands.push(band_gap(app, len, now));
+    let mut end = mouse_area(add_column(app));
+    if !app.drag.is_idle() {
+        end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
+    }
+    container(bands.push(end)).padding(Padding::ZERO.right(18)).into()
+}
+
+/// The growing gap where a dragged column will land between bands.
+fn band_gap(app: &App, idx: usize, now: Instant) -> Element<'_, Message> {
+    let h = app.anims.slot_size(&Target::ColumnSlot(idx), 60.0 + COL_GAP, now);
+    if h < 0.5 {
+        return Space::new().height(0).into();
+    }
+    container(container(Space::new().width(Fill).height((h - COL_GAP).max(0.0))).style(theme::slot)).padding(Padding::ZERO.bottom(h.min(COL_GAP))).into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stack_band<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
+    let dragged = match app.drag.item() {
+        Some(Item::Card { id, .. }) => Some(id.as_str()),
+        _ => None,
+    };
+    let full = dragged.and_then(|id| app.card_heights.get(id)).copied().unwrap_or(DEFAULT_CARD_H);
+    let gap = |slot: usize| {
+        let w = app.anims.slot_size(&Target::CardSlot { col: ci, idx: slot, lane: None }, cw + CARD_GAP, now);
+        (w >= 0.5).then(|| container(container(Space::new().width((w - CARD_GAP).max(0.0)).height(full)).style(theme::slot)).padding(Padding::ZERO.right(w.min(CARD_GAP)).bottom(CARD_GAP)))
+    };
+    let mut grid = row![];
+    let shown = visible_cards(app, col);
+    let mut next_slot = 0;
+    for (i, card) in shown {
+        for slot in next_slot..=i {
+            if let Some(g) = gap(slot) {
+                grid = grid.push(g);
+            }
+        }
+        next_slot = i + 1;
+        let area = card_item(app, b, ci, i, card, cw, cw, dir, now, dragged, move |p| Message::Drag(stack_hover(ci, i, p, cw)));
+        grid = grid.push(container(area).padding(Padding::ZERO.right(CARD_GAP).bottom(CARD_GAP)));
+    }
+    for slot in next_slot..=col.cards.len() {
+        if let Some(g) = gap(slot) {
+            grid = grid.push(g);
+        }
+    }
+    let mut body = column_head(app, ci, col, dir).push(grid.wrap());
+    if next_slot == 0 && !col.cards.is_empty() {
+        let n = col.cards.len();
+        body = body.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(ts(12.0)).color(tok().muted));
+    }
+    let body = body.push(container(add_card(app, ci, col, None, None)).width(cw));
+    container(body).padding(COL_PAD).width(Fill).style(theme::column_style(resolve(&col.color), dim)).into()
 }
 
 /// "+ Add card" (or its input while typing) at the end of a column or lane cell.
@@ -693,6 +803,33 @@ mod tests {
         assert_eq!(app.store.load_board(&id).unwrap().board.layout.mode, LayoutMode::Wrap, "saved");
         let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert_eq!(board(&app).layout.mode, LayoutMode::Row);
+    }
+
+    #[test]
+    fn stacked_drop_uses_horizontal_half() {
+        use crate::app::drag::{Drag, Event, Item, Target};
+        use iced::Point;
+        let (_d, mut app) = test_app();
+        for t in ["alpha", "bravo", "charlie"] {
+            add_card(&mut app, 0, t);
+        }
+        let at = |app: &App, t: &str| board(app).columns[0].cards.iter().position(|c| c.title == t).unwrap();
+        let (bravo, charlie) = (at(&app, "bravo"), at(&app, "charlie"));
+        let mut d = Drag::default();
+        d.handle(Event::Press(Item::Card { id: "x".into(), from_col: 1, from_idx: 0 }));
+        d.handle(Event::Move(Point::new(0.0, 0.0)));
+        d.handle(Event::Move(Point::new(20.0, 0.0)));
+        // Left half of a card: before it; right half: after it. The pointer's height doesn't matter.
+        d.handle(stack_hover(0, bravo, Point::new(10.0, 50.0), 276.0));
+        assert_eq!(d.target(), Some(&Target::CardSlot { col: 0, idx: bravo, lane: None }));
+        d.handle(stack_hover(0, bravo, Point::new(200.0, 5.0), 276.0));
+        assert_eq!(d.target(), Some(&Target::CardSlot { col: 0, idx: bravo + 1, lane: None }));
+        // With a filter hiding the others, the grid still reports real indices.
+        app.filter.text = Some("charlie".into());
+        let shown: Vec<(usize, String)> = visible_cards(&app, &board(&app).columns[0]).into_iter().map(|(i, c)| (i, c.title.clone())).collect();
+        assert_eq!(shown, vec![(charlie, "charlie".to_string())]);
+        d.handle(stack_hover(0, shown[0].0, Point::new(10.0, 0.0), 276.0));
+        assert_eq!(d.target(), Some(&Target::CardSlot { col: 0, idx: charlie, lane: None }));
     }
 
     #[test]
