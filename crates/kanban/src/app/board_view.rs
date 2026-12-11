@@ -139,7 +139,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let (shown, total) = shown_counts(app);
         top = top.push(text(format!("Showing {shown} of {total}")).size(12).color(MIDNIGHT.muted));
     }
-    let top = top.push(search).push(settings);
+    let top = top.push(super::filter_bar::button_view(app)).push(search).push(settings);
 
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),
@@ -167,7 +167,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
         .width(Fill)
         .height(Fill);
-    column![top, board].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into()
+    let mut page = column![top].spacing(14).padding(Padding::new(18.0).bottom(0).right(0));
+    if app.filter_open {
+        page = page.push(container(super::filter_bar::view(app)).padding(Padding::ZERO.right(18)));
+        // A click on empty board space closes the panel; cards and headers handle their own presses.
+        page = page.push(mouse_area(board).on_press(Message::Filter(super::filter_bar::Msg::Close)));
+    } else {
+        page = page.push(board);
+    }
+    page.into()
 }
 
 /// The growing gap where a dragged column will land.

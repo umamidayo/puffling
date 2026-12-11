@@ -3,6 +3,7 @@ pub mod anim;
 pub mod board_view;
 pub mod card_editor;
 pub mod connect;
+pub mod filter_bar;
 pub mod context_menu;
 pub mod drag;
 pub mod keys;
@@ -137,6 +138,7 @@ pub struct App {
     pub filter: kanban_core::search::Filter,
     /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
     pub search_focused: bool,
+    pub filter_open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +186,7 @@ pub enum Message {
     OpenConnect,
     Connect(connect::Msg),
     SearchChanged(String),
+    Filter(filter_bar::Msg),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
 }
@@ -221,6 +224,7 @@ impl App {
             claude_dirs: connect::claude_dirs(),
             filter: Default::default(),
             search_focused: false,
+            filter_open: false,
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
@@ -278,6 +282,7 @@ impl App {
                     self.toasts.push(msg, None, true, Instant::now());
                 }
                 self.ctx = Some(ctx);
+                self.prune_filter();
                 self.last_entry = self.newest_entry(&id);
                 self.current = Some(id);
                 self.selected = None;
@@ -383,6 +388,7 @@ impl App {
                 self.selected = None;
             }
             self.ctx = Some(ctx);
+            self.prune_filter();
         }
         let names: Vec<(String, String)> = self.boards.clone();
         if names.iter().any(|(b, n)| *b == id && self.ctx.as_ref().is_some_and(|c| c.board.name != *n)) {
@@ -393,7 +399,10 @@ impl App {
     fn reload(&mut self) {
         if let Some(id) = self.current.clone() {
             match self.store.load_board(&id) {
-                Ok(ctx) => self.ctx = Some(ctx),
+                Ok(ctx) => {
+                    self.ctx = Some(ctx);
+                    self.prune_filter();
+                }
                 Err(StoreError::BoardNotFound(_)) => {
                     self.refresh_boards();
                     self.select_fallback();
@@ -962,6 +971,12 @@ impl App {
         self.editing != Editing::None || self.column_menu.is_some() || self.search_focused
     }
 
+    fn prune_filter(&mut self) {
+        if let Some(ctx) = &self.ctx {
+            filter_bar::prune(&mut self.filter, &ctx.board.settings);
+        }
+    }
+
     /// Whether `card` passes the search and filters.
     pub fn is_visible(&self, card: &Card) -> bool {
         let Some(ctx) = &self.ctx else { return true };
@@ -1044,6 +1059,8 @@ impl App {
                     self.close_modal();
                 } else if self.column_menu.is_some() {
                     self.column_menu = None;
+                } else if self.filter_open {
+                    self.filter_open = false;
                 } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
                     self.filter.text = None;
                     self.search_focused = false;
@@ -1073,6 +1090,7 @@ impl App {
             self.search_focused = false;
         }
         match message {
+            Message::Filter(m) => self.filter_msg(m),
             Message::SearchChanged(v) => {
                 self.search_focused = true;
                 self.filter.text = (!v.is_empty()).then_some(v);
