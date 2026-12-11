@@ -43,6 +43,11 @@ pub fn kind_name(kind: EntryKind) -> &'static str {
     }
 }
 
+/// A doc page's exact title.
+pub fn doc(titles: &[String], key: &str) -> Result<String, String> {
+    pick("doc", key, titles.iter().map(|t| (t.as_str(), t.as_str())))
+}
+
 pub fn entry(s: &Settings, kind: EntryKind, key: &str) -> Result<String, String> {
     pick(kind_name(kind), key, s.list(kind).iter().map(|e| (e.id.as_str(), e.name.as_str())))
 }
