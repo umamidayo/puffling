@@ -4,6 +4,7 @@ pub mod board_view;
 pub mod card_editor;
 pub mod drag;
 pub mod keys;
+pub mod settings;
 pub mod sidebar;
 pub mod toasts;
 
@@ -67,6 +68,7 @@ pub enum IconTarget {
     Entry(kanban_core::model::EntryKind, String),
 }
 
+#[allow(clippy::large_enum_variant)] // one modal at a time; boxing buys nothing
 /// The dialog on top of the board (at most one; pickers remember the dialog they were opened from).
 #[derive(Default)]
 pub enum Modal {
@@ -75,6 +77,7 @@ pub enum Modal {
     CardEditor(card_editor::State),
     ColorPicker { target: ColorTarget, picker: color_picker::State, back: Option<Box<Modal>> },
     IconPicker { target: IconTarget, picker: icon_picker::State, back: Option<Box<Modal>> },
+    Settings(settings::State),
 }
 
 pub struct App {
@@ -95,21 +98,19 @@ pub struct App {
     pub hovered: Option<String>,
     pub modal: Modal,
     pub prefs: Prefs,
+    /// The column whose ⋯ menu is open, and its WIP limit text.
+    pub column_menu: Option<String>,
+    pub wip_text: String,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    SelectBoard(String),
     AddBoard,
     DeleteBoard(String),
     StartEdit(Editing),
     EditChanged(String),
     CommitEdit,
-    CancelEdit,
-    SelectCard(Option<String>),
     DeleteCard(String),
-    Undo,
-    Redo,
     UndoToast(u64),
     DismissToast(u64),
     Tick(Instant),
@@ -122,12 +123,18 @@ pub enum Message {
     Unhover(String),
     RawKey(keyboard::Key, keyboard::Modifiers),
     Key(keys::Action),
-    OpenCard(String),
     Card(card_editor::Msg),
     OpenColorPicker(ColorTarget),
     Color(color_picker::Msg),
     OpenIconPicker(IconTarget),
     Icon(icon_picker::Msg),
+    OpenSettings,
+    Settings(settings::Msg),
+    ColumnMenu(Option<String>),
+    WipText(String),
+    SetWip(String, Option<u32>),
+    ArchiveColumn(String),
+    DeleteColumn(String),
     CloseModal,
 }
 
@@ -154,6 +161,8 @@ impl App {
             hovered: None,
             modal: Modal::None,
             prefs,
+            column_menu: None,
+            wip_text: String::new(),
         };
         app.refresh_boards();
         for (id, _) in &app.boards {
@@ -332,8 +341,8 @@ impl App {
     fn effective_target(&self) -> Option<Target> {
         let (item, t) = (self.drag.item()?, self.drag.target()?);
         let useful = match item {
-            Item::Board { from_idx, .. } => match t {
-                Target::BoardSlot(slot) => drag::board_drop_index(*from_idx, *slot).is_some(),
+            Item::Board { from_idx, .. } | Item::Entry { from_idx, .. } => match t {
+                Target::BoardSlot(slot) | Target::EntrySlot(slot) => drag::board_drop_index(*from_idx, *slot).is_some(),
                 _ => false,
             },
             _ => drag::drop_op(item, t, &self.ctx.as_ref()?.board).is_some(),
@@ -358,7 +367,14 @@ impl App {
                     self.select_board(id);
                 }
             }
-            Outcome::Click(Item::Column { .. }) => {}
+            Outcome::Click(Item::Column { .. } | Item::Entry { .. }) => {}
+            Outcome::Drop(Item::Entry { id, from_idx }, Target::EntrySlot(slot)) => {
+                self.anims.clear();
+                if let (Modal::Settings(s), Some(to_index)) = (&self.modal, drag::board_drop_index(from_idx, slot)) {
+                    let kind = s.tab;
+                    self.run_op(Op::MoveEntry { kind, entry_id: id, to_index });
+                }
+            }
             Outcome::Drop(Item::Board { id, from_idx }, Target::BoardSlot(slot)) => {
                 self.anims.clear();
                 if let Some(to) = drag::board_drop_index(from_idx, slot) {
@@ -397,7 +413,7 @@ impl App {
         entries.into_iter().rev().filter(|e| e.card_id.as_deref() == Some(card_id)).take(20).map(|e| (e.text, card_editor::ago(e.at))).collect()
     }
 
-    fn open_card(&mut self, id: String) {
+    pub(crate) fn open_card(&mut self, id: String) {
         if let Some(card) = self.card(&id).cloned() {
             self.selected = Some(id.clone());
             self.editing = Editing::None;
@@ -642,6 +658,97 @@ impl App {
         self.run_op(op);
     }
 
+    fn settings_msg(&mut self, m: settings::Msg) -> Task<Message> {
+        use settings::Msg;
+        let (Some(ctx), Modal::Settings(s)) = (self.ctx.as_ref(), &mut self.modal) else { return Task::none() };
+        let b = &ctx.board;
+        let kind = s.tab;
+        let list = b.settings.list(kind);
+        let op = match m {
+            Msg::Tab(k) => {
+                *s = settings::State::new(k);
+                None
+            }
+            Msg::NewName(v) => {
+                s.new_name = v;
+                s.error = None;
+                None
+            }
+            Msg::Add => {
+                let name = s.new_name.trim().to_string();
+                if name.is_empty() {
+                    None
+                } else if settings::name_taken(list, &name, None) {
+                    s.error = Some("Already exists".into());
+                    None
+                } else {
+                    s.new_name.clear();
+                    s.error = None;
+                    Some(Op::AddEntry { kind, entry: card_editor::new_entry(list, &name), index: list.len(), restore_on: Vec::new() })
+                }
+            }
+            Msg::StartRename(id) => {
+                let name = list.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_default();
+                s.renaming = Some((id, name));
+                s.error = None;
+                return iced::widget::operation::focus(board_view::EDIT_ID);
+            }
+            Msg::RenameText(v) => {
+                if let Some((_, value)) = &mut s.renaming {
+                    *value = v;
+                }
+                s.error = None;
+                None
+            }
+            Msg::CommitRename => match s.renaming.take() {
+                Some((id, value)) => {
+                    let name = value.trim().to_string();
+                    let unchanged = list.iter().any(|e| e.id == id && e.name == name);
+                    if name.is_empty() || unchanged {
+                        None
+                    } else if settings::name_taken(list, &name, Some(&id)) {
+                        s.error = Some("Already exists".into());
+                        s.renaming = Some((id, value));
+                        None
+                    } else {
+                        Some(Op::UpdateEntry { kind, entry_id: id, name: Some(name), color: None, icon: None })
+                    }
+                }
+                None => None,
+            },
+            Msg::Delete(id) => {
+                if settings::usage(b, kind, &id) > 0 {
+                    s.confirm_delete = Some(id);
+                    None
+                } else {
+                    Some(Op::RemoveEntry { kind, entry_id: id })
+                }
+            }
+            Msg::ConfirmDelete => s.confirm_delete.take().map(|entry_id| Op::RemoveEntry { kind, entry_id }),
+            Msg::CancelDelete => {
+                s.confirm_delete = None;
+                None
+            }
+            Msg::Preset(p) => {
+                s.confirm_preset = Some(p);
+                None
+            }
+            Msg::ConfirmPreset => s.confirm_preset.take().map(|p| Op::SetSettings { settings: p.settings() }),
+            Msg::CancelPreset => {
+                s.confirm_preset = None;
+                None
+            }
+            Msg::Close => {
+                self.close_modal();
+                None
+            }
+        };
+        if let Some(op) = op {
+            self.run_op(op);
+        }
+        Task::none()
+    }
+
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
         let b = &self.ctx.as_ref()?.board;
         let dialog = match &self.modal {
@@ -649,6 +756,7 @@ impl App {
             Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).max_height(760.0),
             Modal::ColorPicker { target, picker, .. } => container(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_)))),
             Modal::IconPicker { picker, .. } => container(icon_picker::view(picker, self.store.data_dir())),
+            Modal::Settings(s) => container(settings::view(self, s, b)).max_height(720.0),
         };
         let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
         Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
@@ -726,6 +834,8 @@ impl App {
             Action::Escape => {
                 if !matches!(self.modal, Modal::None) {
                     self.close_modal();
+                } else if self.column_menu.is_some() {
+                    self.column_menu = None;
                 } else if self.text_focused() {
                     self.editing = Editing::None;
                 } else {
@@ -738,7 +848,6 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::SelectBoard(id) => self.select_board(id),
             Message::AddBoard => match self.store.create_board("New board", Preset::Software) {
                 Ok(id) => {
                     self.refresh_boards();
@@ -769,16 +878,12 @@ impl App {
                 }
             }
             Message::CommitEdit => self.commit_edit(),
-            Message::CancelEdit => self.editing = Editing::None,
-            Message::SelectCard(id) => self.selected = id,
             Message::DeleteCard(card_id) => {
                 if self.selected.as_ref() == Some(&card_id) {
                     self.selected = None;
                 }
                 self.run_op(Op::RemoveCard { card_id });
             }
-            Message::Undo => self.undo_last(false),
-            Message::Redo => self.undo_last(true),
             Message::UndoToast(id) => match self.toasts.take(id).and_then(|t| t.undo) {
                 Some(UndoTarget::Board { board_id, entry_id }) => self.undo_entry(board_id, entry_id),
                 Some(UndoTarget::Root(entry_id)) => self.undo_root(&entry_id),
@@ -802,16 +907,44 @@ impl App {
                     return Task::none();
                 }
                 if let Some(action) = keys::map(&key, mods, self.text_focused(), !matches!(self.modal, Modal::None)) {
-                    return self.key_action(action);
+                    return self.update(Message::Key(action));
                 }
             }
             Message::Key(action) => return self.key_action(action),
-            Message::OpenCard(id) => self.open_card(id),
             Message::Card(m) => self.card_msg(m),
             Message::OpenColorPicker(t) => self.open_color_picker(t),
             Message::Color(m) => self.color_msg(m),
             Message::OpenIconPicker(t) => self.open_icon_picker(t),
             Message::Icon(m) => return self.icon_msg(m),
+            Message::OpenSettings => {
+                self.column_menu = None;
+                self.modal = Modal::Settings(settings::State::new(EntryKind::Priority));
+            }
+            Message::Settings(m) => return self.settings_msg(m),
+            Message::ColumnMenu(id) => {
+                self.wip_text = id
+                    .as_ref()
+                    .and_then(|id| self.ctx.as_ref()?.board.columns.iter().find(|c| c.id == *id)?.wip_limit)
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                self.column_menu = id;
+            }
+            Message::WipText(v) => self.wip_text = v,
+            Message::SetWip(column_id, limit) => {
+                self.column_menu = None;
+                self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { wip_limit: Some(limit), ..Default::default() } });
+            }
+            Message::ArchiveColumn(id) => {
+                self.column_menu = None;
+                let ids: Vec<String> = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == id)).map(|c| c.cards.iter().map(|k| k.id.clone()).collect()).unwrap_or_default();
+                if !ids.is_empty() {
+                    self.run_op(Op::Batch { ops: ids.into_iter().map(|card_id| Op::ArchiveCard { card_id }).collect() });
+                }
+            }
+            Message::DeleteColumn(column_id) => {
+                self.column_menu = None;
+                self.run_op(Op::RemoveColumn { column_id });
+            }
             Message::CloseModal => self.close_modal(),
             Message::Hover(id) => self.hovered = Some(id),
             Message::Unhover(id) => {
@@ -855,11 +988,11 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)];
         let mut layers = stack![main];
-        if let Some(ghost) = self.ghost() {
-            layers = layers.push(ghost);
-        }
         if let Some(modal) = self.modal_layer() {
             layers = layers.push(modal);
+        }
+        if let Some(ghost) = self.ghost() {
+            layers = layers.push(ghost);
         }
         layers.push(self.toast_layer()).into()
     }
@@ -878,6 +1011,14 @@ impl App {
                 let col = b.columns.iter().find(|c| c.id == *id)?;
                 let w = board_view::card_width(b.layout.card_width);
                 (container(board_view::column_header(self, col, dir)).padding(12).width(w).style(theme::lifted).into(), w)
+            }
+            Item::Entry { id, .. } => {
+                let Modal::Settings(s) = &self.modal else { return None };
+                let e = b.settings.list(s.tab).iter().find(|e| e.id == *id)?;
+                let content = row![container(Space::new().width(12).height(12)).style(theme::fill(theme::resolve(&e.color), 6.0)), text(&e.name).size(13)]
+                    .spacing(10)
+                    .align_y(Alignment::Center);
+                (container(content).padding([8, 12]).width(240).style(theme::lifted).into(), 240.0)
             }
             Item::Board { id, .. } => {
                 let (id, name) = self.boards.iter().find(|(b, _)| b == id)?;
@@ -952,7 +1093,7 @@ pub(crate) mod tests {
         assert_eq!(card_ids(&app, 0)[1], a);
         assert!(app.drag.is_idle());
         assert!(app.anims.settle(&a, Instant::now()) > 0.0);
-        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert_eq!(card_ids(&app, 0)[0], a);
     }
 
@@ -983,7 +1124,7 @@ pub(crate) mod tests {
         let (_d, mut app) = test_app();
         let first = app.boards[0].0.clone();
         let _ = app.update(Message::AddBoard);
-        let _ = app.update(Message::CancelEdit);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         drag(&mut app, drag::Item::Board { id: first.clone(), from_idx: 0 }, drag::Event::HoverBoard { idx: 1, y: 30.0, height: 32.0 });
         assert_eq!(app.boards[1].0, first);
         let toast = app.toasts.items.last().unwrap().id;
@@ -1062,9 +1203,9 @@ pub(crate) mod tests {
     fn ctrl_z_then_redo() {
         let (_d, mut app) = test_app();
         add_card(&mut app, 0, "a");
-        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert!(card_ids(&app, 0).is_empty());
-        let _ = app.update(Message::Redo);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Redo));
         assert_eq!(card_ids(&app, 0).len(), 1);
     }
 
@@ -1080,7 +1221,7 @@ pub(crate) mod tests {
     #[test]
     fn undo_refusal_shows_toast() {
         let (_d, mut app) = test_app();
-        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert!(app.toasts.items.last().unwrap().error);
 
         let id = add_card(&mut app, 0, "a");
@@ -1135,7 +1276,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::StartEdit(Editing::BoardName { board_id: id.clone(), value: "Q".into() }));
         let _ = app.update(Message::CommitEdit);
         std::fs::write(app.store.board_dir(&id).join("board.json"), b"{").unwrap();
-        let _ = app.update(Message::SelectBoard(id));
+        app.select_board(id);
         assert!(app.toasts.items.last().unwrap().text.contains("damaged"));
     }
 }

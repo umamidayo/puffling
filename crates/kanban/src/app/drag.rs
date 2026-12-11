@@ -13,6 +13,8 @@ pub enum Item {
     Card { id: String, from_col: usize, from_idx: usize },
     Column { id: String, from_idx: usize },
     Board { id: String, from_idx: usize },
+    /// A priority, type or tag in board settings.
+    Entry { id: String, from_idx: usize },
 }
 
 /// A gap between items: slot `i` is just before item `i`; slot `len` is the end.
@@ -22,6 +24,7 @@ pub enum Target {
     CardSlot { col: usize, idx: usize },
     ColumnSlot(usize),
     BoardSlot(usize),
+    EntrySlot(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +37,7 @@ pub enum Event {
     HoverColumnEnd { col: usize, len: usize },
     HoverColumn { idx: usize, x: f32, width: f32 },
     HoverBoard { idx: usize, y: f32, height: f32 },
+    HoverEntry { idx: usize, y: f32, height: f32 },
     Release,
     Cancel,
 }
@@ -122,6 +126,7 @@ fn slot_for(item: &Item, ev: &Event) -> Option<Target> {
         (Item::Card { .. }, Event::HoverColumnEnd { col, len }) => Some(Target::CardSlot { col: *col, idx: *len }),
         (Item::Column { .. }, Event::HoverColumn { idx, x, width }) => Some(Target::ColumnSlot(half(*idx, *x, *width))),
         (Item::Board { .. }, Event::HoverBoard { idx, y, height }) => Some(Target::BoardSlot(half(*idx, *y, *height))),
+        (Item::Entry { .. }, Event::HoverEntry { idx, y, height }) => Some(Target::EntrySlot(half(*idx, *y, *height))),
         _ => None,
     }
 }

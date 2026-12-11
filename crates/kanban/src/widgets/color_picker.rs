@@ -293,7 +293,7 @@ mod tests {
     fn more_from_card_editor_returns_to_draft() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::OpenCard(id.clone()));
+        app.open_card(id.clone());
         let _ = app.update(Message::Card(crate::app::card_editor::Msg::Title("T2".into())));
         let _ = app.update(Message::OpenColorPicker(ColorTarget::Card(id)));
         let _ = app.update(Message::Color(Msg::Hex("#112233".into())));
@@ -309,7 +309,7 @@ mod tests {
     fn cancel_from_card_editor_keeps_editor() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::OpenCard(id.clone()));
+        app.open_card(id.clone());
         let _ = app.update(Message::OpenColorPicker(ColorTarget::Card(id)));
         let _ = app.view();
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));

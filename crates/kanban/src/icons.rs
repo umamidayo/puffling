@@ -26,7 +26,7 @@ pub fn search(query: &str, limit: usize) -> Vec<&'static str> {
         return typed_lucide::Icon::ALL.iter().take(limit).map(|i| i.name()).collect();
     }
     let mut hits: Vec<_> = typed_lucide::search(query.trim()).collect();
-    hits.sort_by(|a, b| b.relevance.cmp(&a.relevance));
+    hits.sort_by_key(|h| std::cmp::Reverse(h.relevance));
     hits.into_iter().take(limit).map(|h| h.icon.name()).collect()
 }
 
@@ -207,7 +207,7 @@ mod tests {
         let src = d.path().join("a.png");
         ::image::RgbaImage::from_pixel(8, 8, ::image::Rgba([1, 2, 3, 255])).save_with_format(&src, ::image::ImageFormat::Png).unwrap();
         let r = import(&src, d.path()).unwrap();
-        assert_eq!(list_custom(d.path()), [r.clone()]);
+        assert_eq!(list_custom(d.path()), std::slice::from_ref(&r));
         delete_custom(d.path(), &r).unwrap();
         assert!(list_custom(d.path()).is_empty());
         assert!(handle(&r, d.path()).is_none());

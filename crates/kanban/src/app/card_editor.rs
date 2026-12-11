@@ -4,7 +4,7 @@ use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT, resolve};
 use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Length, Padding};
 use jiff::civil::Date;
-use kanban_core::model::{Board, Card, ChecklistItem, Entry, EntryKind, PALETTE};
+use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE};
 use kanban_core::ops::{CardPatch, Op};
 
 pub struct State {
@@ -330,7 +330,7 @@ mod tests {
     fn edit_and_save_updates_card() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::OpenCard(id.clone()));
+        app.open_card(id.clone());
         let _ = app.update(Message::Card(Msg::Title("Renamed".into())));
         let _ = app.update(Message::Card(Msg::Due("2026-12-24".into())));
         let _ = app.update(Message::Card(Msg::NewCheck("step".into())));
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(c.due, Some(jiff::civil::date(2026, 12, 24)));
         assert_eq!(c.checklist.len(), 1);
         assert!(matches!(app.modal, Modal::None));
-        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert_eq!(board(&app).columns[0].cards[0].title, "a");
     }
 
@@ -349,7 +349,7 @@ mod tests {
     fn post_comment_is_immediate_and_undoable() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::OpenCard(id));
+        app.open_card(id);
         let _ = app.update(Message::Card(Msg::NewComment("hi".into())));
         let _ = app.update(Message::Card(Msg::PostComment));
         assert_eq!(board(&app).columns[0].cards[0].comments.len(), 1);
@@ -362,7 +362,7 @@ mod tests {
     fn inline_new_type_is_added_and_selected() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::OpenCard(id));
+        app.open_card(id);
         let _ = app.update(Message::Card(Msg::StartNewEntry(EntryKind::Type)));
         let _ = app.update(Message::Card(Msg::NewEntryName("Spike".into())));
         let _ = app.update(Message::Card(Msg::CommitNewEntry));
@@ -376,7 +376,7 @@ mod tests {
     fn cancel_discards_draft() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::OpenCard(id));
+        app.open_card(id);
         let _ = app.update(Message::Card(Msg::Title("Changed".into())));
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         assert_eq!(board(&app).columns[0].cards[0].title, "a");
@@ -387,11 +387,11 @@ mod tests {
     fn archive_from_editor_closes_with_undo() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::OpenCard(id));
+        app.open_card(id);
         let _ = app.update(Message::Card(Msg::Archive));
         assert!(board(&app).columns[0].cards.is_empty());
         assert!(matches!(app.modal, Modal::None));
-        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert_eq!(board(&app).columns[0].cards.len(), 1);
     }
 
@@ -399,7 +399,7 @@ mod tests {
     fn enter_and_click_open_editor() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::SelectCard(Some(id.clone())));
+        app.selected = Some(id.clone());
         let _ = app.update(Message::Key(crate::app::keys::Action::Edit));
         assert_eq!(editor(&app).card_id, id);
         let _ = app.update(Message::CloseModal);

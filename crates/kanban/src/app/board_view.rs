@@ -3,7 +3,7 @@ use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, Editing, Message};
 use crate::icons;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, MIDNIGHT, SEMIBOLD, SOFT, mix, resolve};
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, sensor, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip};
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
 use jiff::civil::Date;
 use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column};
@@ -92,7 +92,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let icon = icons::view(b.icon.as_deref(), dir, 20.0, MIDNIGHT.text).unwrap_or_else(|| icons::ui("image-plus", 18.0, MIDNIGHT.muted));
     let icon = button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenIconPicker(super::IconTarget::Board(b.id.clone())));
-    let top = row![icon, text(&b.name).size(19).font(SEMIBOLD)].spacing(8).align_y(Alignment::Center);
+    let settings = button(row![icons::ui("sliders-horizontal", 14.0, SOFT), text("Settings").size(13).color(SOFT)].spacing(6).align_y(Alignment::Center))
+        .padding([5, 10])
+        .style(theme::button_ghost)
+        .on_press(Message::OpenSettings);
+    let top = row![icon, text(&b.name).size(19).font(SEMIBOLD).width(Fill), settings].spacing(8).align_y(Alignment::Center);
 
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),
@@ -182,7 +186,50 @@ pub fn column_header<'a>(app: &'a App, col: &'a Column, dir: &'a Path) -> Elemen
         (WipState::Over, Some(l)) => (format!("{n} / {l}"), mix(MIDNIGHT.bg, resolve("red"), 0.25), resolve("red")),
     };
     let count = container(text(count).size(11)).padding([0, 8]).style(theme::count_pill(bg, fg));
-    row![dot, container(name).width(Fill), count].spacing(8).align_y(Alignment::Center).into()
+    let open = app.column_menu.as_deref() == Some(col.id.as_str());
+    let menu = button(icons::ui("ellipsis", 15.0, if open { MIDNIGHT.text } else { MIDNIGHT.muted }))
+        .padding([0, 4])
+        .style(theme::button_ghost)
+        .on_press(Message::ColumnMenu((!open).then(|| col.id.clone())));
+    row![dot, container(name).width(Fill), count, menu].spacing(8).align_y(Alignment::Center).into()
+}
+
+/// The ⋯ menu under a column header: WIP limit, archive all, icon, delete.
+fn column_menu<'a>(app: &'a App, col: &'a Column) -> Element<'a, Message> {
+    let wip = super::settings::parse_wip(&app.wip_text);
+    let mut wip_row = row![
+        text("WIP limit").size(12).color(SOFT).width(Fill),
+        text_input("None", &app.wip_text)
+            .on_input(Message::WipText)
+            .on_submit_maybe(wip.ok().map(|w| Message::SetWip(col.id.clone(), w)))
+            .size(12)
+            .padding([3, 6])
+            .width(64)
+            .style(theme::text_input_style),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if wip.is_err() {
+        wip_row = wip_row.push(text("1 or more").size(11).color(resolve("red")));
+    }
+    let item = |icon: &'a str, label: &'a str, color: Color| row![icons::ui(icon, 13.0, color), text(label).size(12).color(color)].spacing(8).align_y(Alignment::Center);
+    let empty = col.cards.is_empty();
+    let archive = button(item("archive", "Archive all cards", if empty { MIDNIGHT.muted } else { MIDNIGHT.text }))
+        .width(Fill)
+        .style(theme::button_ghost)
+        .on_press_maybe((!empty).then(|| Message::ArchiveColumn(col.id.clone())));
+    let icon = button(item("image-plus", "Icon…", MIDNIGHT.text)).width(Fill).style(theme::button_ghost).on_press(Message::OpenIconPicker(super::IconTarget::Column(col.id.clone())));
+    let delete: Element<'a, Message> = if empty {
+        button(item("trash-2", "Delete column", resolve("red"))).width(Fill).style(theme::button_ghost).on_press(Message::DeleteColumn(col.id.clone())).into()
+    } else {
+        tooltip(
+            button(item("trash-2", "Delete column", MIDNIGHT.muted)).width(Fill).style(theme::button_ghost),
+            container(text("Move or archive its cards first").size(12)).padding([4, 8]).style(theme::toast(false)),
+            tooltip::Position::Bottom,
+        )
+        .into()
+    };
+    container(column![wip_row, archive, icon, delete].spacing(2)).padding(8).width(Fill).style(theme::panel).into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -194,6 +241,7 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
         .on_double_click(Message::StartEdit(Editing::ColumnName { column_id: col.id.clone(), value: col.name.clone() }))
         .interaction(mouse::Interaction::Grab);
     let accent = container(Space::new().height(3).width(Fill)).style(theme::fill(color, 1.5));
+    let menu = (app.column_menu.as_deref() == Some(col.id.as_str())).then(|| column_menu(app, col));
 
     let dragged = match app.drag.item() {
         Some(Item::Card { id, .. }) => Some(id.as_str()),
@@ -250,7 +298,7 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len }));
     }
 
-    container(column![accent, header, cards, end].spacing(10))
+    container(column![accent, header].push(menu).push(cards).push(end).spacing(10))
         .padding(COL_PAD)
         .width(cw)
         .style(theme::column_style(color, dim))

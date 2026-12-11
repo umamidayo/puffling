@@ -99,7 +99,7 @@ mod tests {
         let a = add_card(&mut app, 0, "a");
         add_card(&mut app, 0, "b");
         let c = add_card(&mut app, 1, "c");
-        let _ = app.update(Message::SelectCard(Some(a.clone())));
+        app.selected = Some(a.clone());
         let toasts = app.toasts.items.len();
         let _ = app.update(Message::Key(Action::Move(Dir::Right)));
         assert_eq!(card_ids(&app, 1), [c, a.clone()]);
@@ -112,7 +112,7 @@ mod tests {
         let (_d, mut app) = test_app();
         let a = add_card(&mut app, 0, "a");
         let b = add_card(&mut app, 0, "b");
-        let _ = app.update(Message::SelectCard(Some(a.clone())));
+        app.selected = Some(a.clone());
         let _ = app.update(Message::Key(Action::Move(Dir::Down)));
         assert_eq!(card_ids(&app, 0), [b.clone(), a.clone()]);
         let n = app.toasts.items.len();
@@ -142,7 +142,7 @@ mod tests {
     fn delete_and_new() {
         let (_d, mut app) = test_app();
         let a = add_card(&mut app, 1, "a");
-        let _ = app.update(Message::SelectCard(Some(a)));
+        app.selected = Some(a);
         let _ = app.update(Message::Key(Action::Delete));
         assert!(card_ids(&app, 1).is_empty());
         assert!(app.toasts.items.last().unwrap().undo.is_some());
