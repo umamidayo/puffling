@@ -1,0 +1,179 @@
+//! Every change to a board is an `Op`. `apply` performs it and returns the op that reverses it.
+mod cards;
+
+use crate::model::{ArchivedCard, Author, Board, ChecklistItem};
+use jiff::{Timestamp, civil::Date};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::path::PathBuf;
+
+/// Everything one board op can touch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardCtx {
+    pub board: Board,
+    pub archive: Vec<ArchivedCard>,
+    pub docs_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum OpError {
+    #[error("card {0} not found")]
+    CardNotFound(String),
+    #[error("column {0} not found")]
+    ColumnNotFound(String),
+    #[error("entry {0} not found")]
+    EntryNotFound(String),
+    #[error("doc {0} not found")]
+    DocNotFound(String),
+    #[error("column {0} still has cards")]
+    ColumnNotEmpty(String),
+    #[error("invalid: {0}")]
+    Invalid(String),
+    #[error("i/o error: {0}")]
+    Io(String),
+}
+
+/// Lets `Some(None)` ("clear this field") survive a JSON round trip as `null`.
+fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// Fields to change on a column. `None` = leave unchanged.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ColumnPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub icon: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub wip_limit: Option<Option<u32>>,
+}
+
+/// Fields to change on a card. `None` = leave unchanged.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CardPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub card_type: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub priority: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub color: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub linked_doc: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+    pub due: Option<Option<Date>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<Vec<ChecklistItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    AddColumn { column: crate::model::Column, index: usize },
+    RemoveColumn { column_id: String },
+    UpdateColumn { column_id: String, patch: ColumnPatch },
+    MoveColumn { column_id: String, to_index: usize },
+    AddCard { column_id: String, index: usize, card: crate::model::Card },
+    RemoveCard { card_id: String },
+    UpdateCard { card_id: String, patch: CardPatch },
+    MoveCard { card_id: String, to_column: String, to_index: usize },
+    Batch { ops: Vec<Op> },
+}
+
+/// Moves `$patch`'s set fields into `$target`, collecting the old values into `$inv`.
+macro_rules! swap_fields {
+    ($inv:ident, $patch:expr, $target:expr, $($f:ident),*) => {
+        $( if let Some(v) = &$patch.$f { $inv.$f = Some(std::mem::replace(&mut $target.$f, v.clone())); } )*
+    };
+}
+pub(crate) use swap_fields;
+
+/// Perform `op` and return its inverse (`None` if it can't be undone).
+/// On error `ctx.board` and `ctx.archive` are left unchanged.
+pub fn apply(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Result<Option<Op>, OpError> {
+    let saved = (ctx.board.clone(), ctx.archive.clone());
+    let result = apply_inner(ctx, op, by, now);
+    if result.is_err() {
+        (ctx.board, ctx.archive) = saved;
+    }
+    result
+}
+
+fn apply_inner(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Result<Option<Op>, OpError> {
+    use Op::*;
+    match op {
+        AddColumn { column, index } => cards::add_column(ctx, column, *index),
+        RemoveColumn { column_id } => cards::remove_column(ctx, column_id),
+        UpdateColumn { column_id, patch } => cards::update_column(ctx, column_id, patch),
+        MoveColumn { column_id, to_index } => cards::move_column(ctx, column_id, *to_index),
+        AddCard { column_id, index, card } => cards::add_card(ctx, column_id, *index, card, by),
+        RemoveCard { card_id } => cards::remove_card(ctx, card_id),
+        UpdateCard { card_id, patch } => cards::update_card(ctx, card_id, patch, now),
+        MoveCard { card_id, to_column, to_index } => cards::move_card(ctx, card_id, to_column, *to_index, by, now),
+        Batch { ops } => batch(ctx, ops, by, now),
+    }
+}
+
+fn batch(ctx: &mut BoardCtx, ops: &[Op], by: Author, now: Timestamp) -> Result<Option<Op>, OpError> {
+    let mut inverses = Vec::new();
+    for op in ops {
+        match apply_inner(ctx, op, by, now) {
+            Ok(inv) => inverses.push(inv),
+            Err(e) => {
+                // Board state is restored by `apply`; reversing also undoes file side effects (docs).
+                for inv in inverses.into_iter().rev().flatten() {
+                    let _ = apply_inner(ctx, &inv, by, now);
+                }
+                return Err(e);
+            }
+        }
+    }
+    // A batch is undoable only if every part is.
+    let all: Option<Vec<Op>> = inverses.into_iter().rev().collect();
+    Ok(all.map(|ops| Op::Batch { ops }))
+}
+
+#[cfg(test)]
+pub(crate) mod test_util {
+    use super::BoardCtx;
+    use crate::model::{Board, Card, Layout};
+    use crate::presets::{Preset, default_columns};
+
+    pub fn now() -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
+
+    fn card(id: &str) -> Card {
+        let mut c = Card::new(id, now());
+        c.id = id.into();
+        c
+    }
+
+    /// Software board with default columns and cards `a`, `b` in the first column.
+    pub fn ctx() -> BoardCtx {
+        let mut board = Board {
+            id: "b1".into(),
+            name: "Board".into(),
+            icon: None,
+            settings: Preset::Software.settings(),
+            layout: Layout::default(),
+            columns: default_columns(),
+        };
+        board.columns[0].cards = vec![card("a"), card("b")];
+        BoardCtx { board, archive: Vec::new(), docs_dir: std::env::temp_dir().join("kanban-no-docs") }
+    }
+
+    /// Like `ctx()` with a real, empty docs folder (kept for the test run).
+    pub fn ctx_with_docs() -> BoardCtx {
+        let mut c = ctx();
+        c.docs_dir = tempfile::tempdir().unwrap().keep();
+        c
+    }
+}
