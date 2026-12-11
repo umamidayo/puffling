@@ -5,7 +5,7 @@ use crate::ids::new_id;
 use crate::model::{ArchivedCard, Author, Board};
 use crate::ops::{BoardCtx, Op, OpError, apply};
 use crate::presets::{Preset, default_columns};
-use crate::storage::{Lock, StorageError, load_json, save_json};
+use crate::storage::{Lock, StorageError, load_json, load_json_checked, save_json};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -122,19 +122,31 @@ impl Store {
 
     /// Read a board without locking (for display).
     pub fn load_board(&self, id: &str) -> Result<BoardCtx, StoreError> {
+        self.load_board_checked(id).map(|(ctx, _)| ctx)
+    }
+
+    /// Like [`Store::load_board`], also saying whether a damaged file was replaced by its `.bak`.
+    pub fn load_board_checked(&self, id: &str) -> Result<(BoardCtx, bool), StoreError> {
         if !valid_id(id) {
             return Err(StoreError::BoardNotFound(id.into()));
         }
         let dir = self.board_dir(id);
-        let board: Board = match load_json(&dir.join("board.json")) {
+        let (board, board_bak): (Board, bool) = match load_json_checked(&dir.join("board.json")) {
             Err(StorageError::NotFound(_)) => return Err(StoreError::BoardNotFound(id.into())),
             other => other?,
         };
-        let archive: Vec<ArchivedCard> = match load_json(&dir.join("archive.json")) {
-            Err(StorageError::NotFound(_)) => Vec::new(),
+        let (archive, archive_bak): (Vec<ArchivedCard>, bool) = match load_json_checked(&dir.join("archive.json")) {
+            Err(StorageError::NotFound(_)) => (Vec::new(), false),
             other => other?,
         };
-        Ok(BoardCtx { board, archive, docs_dir: dir.join("docs") })
+        Ok((BoardCtx { board, archive, docs_dir: dir.join("docs") }, board_bak || archive_bak))
+    }
+
+    /// Trim a board's activity log (90 days / 5,000 entries) under its lock.
+    pub fn trim_activity(&self, id: &str) -> Result<usize, StoreError> {
+        self.load_board(id)?;
+        let _lock = Lock::acquire(&self.board_lock(id))?;
+        Ok(activity::trim(&self.activity_path(id), Timestamp::now())?)
     }
 
     /// Apply `op` to a board under its lock, save what changed, and log it with its inverse.
@@ -322,6 +334,29 @@ mod tests {
         assert!(s.execute(&b, Op::ArchiveCard { card_id: "k".into() }).is_err());
         let ctx = s.load_board(&b).unwrap();
         assert!(ctx.board.find_card("k").is_some() || ctx.archive.iter().any(|a| a.card.id == "k"));
+    }
+
+    #[test]
+    fn backup_load_is_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        let b = s.create_board("P", Preset::Simple).unwrap();
+        assert!(!s.load_board_checked(&b).unwrap().1);
+        s.execute(&b, Op::RenameBoard { name: "Q".into() }).unwrap(); // leaves board.json.bak
+        std::fs::write(s.board_dir(&b).join("board.json"), b"{ broken").unwrap();
+        let (ctx, from_bak) = s.load_board_checked(&b).unwrap();
+        assert!(from_bak);
+        assert_eq!(ctx.board.name, "P");
+    }
+
+    #[test]
+    fn trim_activity_runs_under_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        let b = s.create_board("P", Preset::Simple).unwrap();
+        s.execute(&b, Op::RenameBoard { name: "Q".into() }).unwrap();
+        assert_eq!(s.trim_activity(&b).unwrap(), 0);
+        assert!(matches!(s.trim_activity("../x"), Err(StoreError::BoardNotFound(_))));
     }
 
     #[test]

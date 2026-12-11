@@ -41,16 +41,22 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
 /// Load JSON from `path`, falling back to `<path>.bak` if the main file doesn't parse.
 /// Never writes: a damaged file is left exactly as it is.
 pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
+    load_json_checked(path).map(|(v, _)| v)
+}
+
+/// Like [`load_json`], also saying whether the value came from `<path>.bak`.
+pub fn load_json_checked<T: DeserializeOwned>(path: &Path) -> Result<(T, bool), StorageError> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StorageError::NotFound(path.into())),
         Err(e) => return Err(e.into()),
     };
     match serde_json::from_slice(&bytes) {
-        Ok(v) => Ok(v),
+        Ok(v) => Ok((v, false)),
         Err(main_err) => fs::read(with_suffix(path, ".bak"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
+            .map(|v| (v, true))
             .ok_or(StorageError::Corrupt { path: path.into(), detail: main_err.to_string() }),
     }
 }
@@ -138,6 +144,17 @@ mod tests {
         std::fs::write(&p, b"nope").unwrap();
         assert!(matches!(load_json::<Vec<i32>>(&p), Err(StorageError::Corrupt { .. })));
         assert_eq!(std::fs::read(&p).unwrap(), b"nope");
+    }
+
+    #[test]
+    fn load_checked_reports_bak_use() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.json");
+        save_json(&p, &vec![1]).unwrap();
+        save_json(&p, &vec![2]).unwrap();
+        assert_eq!(load_json_checked::<Vec<i32>>(&p).unwrap(), (vec![2], false));
+        std::fs::write(&p, b"{").unwrap();
+        assert_eq!(load_json_checked::<Vec<i32>>(&p).unwrap(), (vec![1], true));
     }
 
     #[test]

@@ -1,0 +1,192 @@
+//! Midnight theme tokens, user color resolution and shared widget styles.
+use iced::widget::{button, container, text_input};
+use iced::{Background, Border, Color, Shadow, Theme, Vector};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tokens {
+    pub bg: Color,
+    pub side: Color,
+    pub panel: Color,
+    pub card: Color,
+    pub line: Color,
+    pub accent: Color,
+    pub text: Color,
+    pub muted: Color,
+}
+
+const fn rgb(hex: u32) -> Color {
+    Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+pub const MIDNIGHT: Tokens = Tokens {
+    bg: rgb(0x0f1117),
+    side: rgb(0x0b0d12),
+    panel: rgb(0x151925),
+    card: rgb(0x1e2333),
+    line: rgb(0x262c40),
+    accent: rgb(0x7c6cf6),
+    text: rgb(0xe6e8ee),
+    muted: rgb(0x6b7186),
+};
+
+/// The quick palette (spec §5.1), by name.
+pub const PALETTE: [(&str, Color); 9] = [
+    ("violet", rgb(0xa78bfa)),
+    ("blue", rgb(0x60a5fa)),
+    ("cyan", rgb(0x22d3ee)),
+    ("green", rgb(0x34d399)),
+    ("yellow", rgb(0xfacc15)),
+    ("orange", rgb(0xfb923c)),
+    ("red", rgb(0xf87171)),
+    ("pink", rgb(0xf472b6)),
+    ("slate", rgb(0x94a3b8)),
+];
+
+/// Card widths for S, M, L, XL (spec §7.2).
+pub const CARD_WIDTH: [f32; 4] = [220.0, 276.0, 360.0, 460.0];
+
+/// A stored color (palette name or `#rrggbb`) as an iced color. Unknown values are muted.
+pub fn resolve(color: &str) -> Color {
+    if let Some((_, c)) = PALETTE.iter().find(|(n, _)| *n == color) {
+        return *c;
+    }
+    color
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6)
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+        .map_or(MIDNIGHT.muted, rgb)
+}
+
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+pub fn alpha(c: Color, a: f32) -> Color {
+    Color { a, ..c }
+}
+
+pub fn app_theme() -> Theme {
+    let t = MIDNIGHT;
+    Theme::custom(
+        "Midnight",
+        iced::theme::Palette {
+            background: t.bg,
+            text: t.text,
+            primary: t.accent,
+            success: resolve("green"),
+            warning: resolve("yellow"),
+            danger: resolve("red"),
+        },
+    )
+}
+
+fn border(color: Color, width: f32, radius: f32) -> Border {
+    Border { color, width, radius: radius.into() }
+}
+
+pub fn sidebar(_: &Theme) -> container::Style {
+    container::Style { background: Some(MIDNIGHT.side.into()), text_color: Some(MIDNIGHT.text), ..Default::default() }
+}
+
+pub fn main_area(_: &Theme) -> container::Style {
+    container::Style { background: Some(MIDNIGHT.bg.into()), text_color: Some(MIDNIGHT.text), ..Default::default() }
+}
+
+/// A column or modal surface.
+pub fn panel(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(MIDNIGHT.panel.into()),
+        border: border(MIDNIGHT.line, 1.0, 12.0),
+        text_color: Some(MIDNIGHT.text),
+        ..Default::default()
+    }
+}
+
+/// A card face: optional tint, selected outline, or the lifted look while dragged.
+pub fn card_style(tint: Option<Color>, selected: bool, lifted: bool) -> container::Style {
+    let t = MIDNIGHT;
+    let bg = tint.map_or(t.card, |c| mix(t.card, c, 0.10));
+    let (border_color, width) = match (lifted, selected) {
+        (true, _) => (t.accent, 1.5),
+        (false, true) => (mix(t.line, t.accent, 0.7), 1.0),
+        _ => (t.line, 1.0),
+    };
+    container::Style {
+        background: Some(Background::Color(if selected { mix(bg, t.accent, 0.10) } else { bg })),
+        border: border(border_color, width, 9.0),
+        shadow: if lifted {
+            Shadow { color: alpha(Color::BLACK, 0.55), offset: Vector::new(0.0, 14.0), blur_radius: 30.0 }
+        } else {
+            Shadow::default()
+        },
+        text_color: Some(t.text),
+        snap: true,
+    }
+}
+
+/// A small rounded chip in a color.
+pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(alpha(color, 0.16).into()),
+        border: border(Color::TRANSPARENT, 0.0, 999.0),
+        text_color: Some(color),
+        ..Default::default()
+    }
+}
+
+pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
+    let t = MIDNIGHT;
+    let bg = match status {
+        button::Status::Hovered => mix(t.accent, Color::WHITE, 0.1),
+        button::Status::Pressed => mix(t.accent, Color::BLACK, 0.1),
+        button::Status::Disabled => alpha(t.accent, 0.4),
+        button::Status::Active => t.accent,
+    };
+    button::Style { background: Some(bg.into()), text_color: Color::WHITE, border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
+}
+
+pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
+    let t = MIDNIGHT;
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => Some(mix(t.panel, t.text, 0.06).into()),
+        _ => None,
+    };
+    let text_color = if status == button::Status::Disabled { alpha(t.muted, 0.6) } else { t.text };
+    button::Style { background: bg, text_color, border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
+}
+
+pub fn text_input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
+    let t = MIDNIGHT;
+    let line = if matches!(status, text_input::Status::Focused { .. }) { t.accent } else { t.line };
+    text_input::Style {
+        background: t.bg.into(),
+        border: border(line, 1.0, 7.0),
+        icon: t.muted,
+        placeholder: t.muted,
+        value: t.text,
+        selection: alpha(t.accent, 0.4),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_palette_and_hex() {
+        assert_eq!(resolve("violet"), iced::Color::from_rgb8(0xa7, 0x8b, 0xfa));
+        assert_eq!(resolve("#102030"), iced::Color::from_rgb8(0x10, 0x20, 0x30));
+        assert_eq!(resolve("nope"), MIDNIGHT.muted);
+    }
+
+    #[test]
+    fn mix_halfway() {
+        let m = mix(iced::Color::BLACK, iced::Color::WHITE, 0.5);
+        assert!((m.r - 0.5).abs() < 1e-6 && (m.g - 0.5).abs() < 1e-6);
+    }
+}
