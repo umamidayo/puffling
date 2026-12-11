@@ -52,6 +52,9 @@ pub(crate) struct UndoMeta {
     pub text: String,
 }
 
+/// (readable boards as (id, name), ids of boards that couldn't be read).
+pub type BoardListing = (Vec<(String, String)>, Vec<String>);
+
 pub struct Store {
     dir: PathBuf,
     by: Author,
@@ -122,7 +125,7 @@ impl Store {
 
     /// Like `list_boards`, but a board that can't be read is skipped and its id returned
     /// in the second list instead of failing the whole list.
-    pub fn list_boards_lenient(&self) -> Result<(Vec<(String, String)>, Vec<String>), StoreError> {
+    pub fn list_boards_lenient(&self) -> Result<BoardListing, StoreError> {
         let (mut ok, mut bad) = (Vec::new(), Vec::new());
         for id in self.load_index()?.order {
             match self.load_board(&id) {
