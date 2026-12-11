@@ -281,8 +281,7 @@ impl App {
                     let msg = format!("“{}” was damaged on disk; loaded the last good copy", ctx.board.name);
                     self.toasts.push(msg, None, true, Instant::now());
                 }
-                self.ctx = Some(ctx);
-                self.prune_filter();
+                self.set_ctx(ctx);
                 self.last_entry = self.newest_entry(&id);
                 self.current = Some(id);
                 self.selected = None;
@@ -387,8 +386,7 @@ impl App {
             {
                 self.selected = None;
             }
-            self.ctx = Some(ctx);
-            self.prune_filter();
+            self.set_ctx(ctx);
         }
         let names: Vec<(String, String)> = self.boards.clone();
         if names.iter().any(|(b, n)| *b == id && self.ctx.as_ref().is_some_and(|c| c.board.name != *n)) {
@@ -399,10 +397,7 @@ impl App {
     fn reload(&mut self) {
         if let Some(id) = self.current.clone() {
             match self.store.load_board(&id) {
-                Ok(ctx) => {
-                    self.ctx = Some(ctx);
-                    self.prune_filter();
-                }
+                Ok(ctx) => self.set_ctx(ctx),
                 Err(StoreError::BoardNotFound(_)) => {
                     self.refresh_boards();
                     self.select_fallback();
@@ -971,6 +966,20 @@ impl App {
         self.editing != Editing::None || self.column_menu.is_some() || self.search_focused
     }
 
+    /// Every reload lands here: keeps the filter valid and toasts columns that just went over their
+    /// WIP limit (not when a different board opens).
+    fn set_ctx(&mut self, ctx: BoardCtx) {
+        if let Some(old) = self.ctx.as_ref().filter(|o| o.board.id == ctx.board.id) {
+            for name in board_view::newly_over(&old.board, &ctx.board) {
+                let col = ctx.board.columns.iter().find(|c| c.name == name);
+                let (n, l) = col.map(|c| (c.cards.len(), c.wip_limit.unwrap_or(0))).unwrap_or_default();
+                self.toasts.push(format!("“{name}” is over its WIP limit ({n} / {l})"), None, false, Instant::now());
+            }
+        }
+        self.ctx = Some(ctx);
+        self.prune_filter();
+    }
+
     fn prune_filter(&mut self) {
         if let Some(ctx) = &self.ctx {
             filter_bar::prune(&mut self.filter, &ctx.board.settings);
@@ -1438,6 +1447,53 @@ pub(crate) mod tests {
         let _ = app.update(Message::SearchChanged("x".into()));
         let _ = app.update(Message::AddBoard);
         assert!(!app.filter.is_active());
+    }
+
+    #[test]
+    fn newly_over_only_on_crossing() {
+        let (_d, mut app) = test_app();
+        let col = first_col(&app);
+        let _ = app.update(Message::SetWip(col, Some(3)));
+        for t in ["a", "b", "c"] {
+            add_card(&mut app, 0, t);
+        }
+        let at = board(&app).clone();
+        add_card(&mut app, 0, "d");
+        let over = board(&app).clone();
+        assert_eq!(board_view::newly_over(&at, &over), vec![over.columns[0].name.clone()]);
+        add_card(&mut app, 0, "e");
+        assert!(board_view::newly_over(&over, board(&app)).is_empty());
+        let mut unlimited = board(&app).clone();
+        unlimited.columns[0].wip_limit = None;
+        assert!(board_view::newly_over(&at, &unlimited).is_empty());
+    }
+
+    #[test]
+    fn move_over_limit_is_allowed_and_toasts() {
+        let (_d, mut app) = test_app();
+        let doing = board(&app).columns[1].id.clone();
+        let _ = app.update(Message::SetWip(doing.clone(), Some(1)));
+        let a = add_card(&mut app, 0, "a");
+        let b = add_card(&mut app, 0, "b");
+        app.run_op(Op::MoveCard { card_id: a, to_column: doing.clone(), to_index: 0 }).unwrap();
+        app.run_op(Op::MoveCard { card_id: b, to_column: doing, to_index: 0 }).unwrap();
+        assert_eq!(card_ids(&app, 1).len(), 2);
+        let texts: Vec<String> = app.toasts.items.iter().map(|t| t.text.clone()).collect();
+        assert!(texts.iter().any(|t| t.contains("is over its WIP limit (2 / 1)")), "{texts:?}");
+    }
+
+    #[test]
+    fn opening_board_already_over_is_silent() {
+        let (_d, mut app) = test_app();
+        let first = app.current.clone().unwrap();
+        let col = first_col(&app);
+        let _ = app.update(Message::SetWip(col, Some(1)));
+        add_card(&mut app, 0, "a");
+        add_card(&mut app, 0, "b");
+        let _ = app.update(Message::AddBoard);
+        let n = app.toasts.items.len();
+        app.select_board(first);
+        assert_eq!(app.toasts.items.len(), n);
     }
 
     #[test]

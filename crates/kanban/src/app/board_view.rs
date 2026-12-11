@@ -92,6 +92,16 @@ pub fn wip_state(count: usize, limit: Option<u32>) -> WipState {
     }
 }
 
+/// Names of columns over their WIP limit in `new` that weren't over in `old` (matched by id).
+pub fn newly_over(old: &Board, new: &Board) -> Vec<String> {
+    let over = |c: &Column| wip_state(c.cards.len(), c.wip_limit) == WipState::Over;
+    new.columns
+        .iter()
+        .filter(|c| over(c) && !old.columns.iter().any(|o| o.id == c.id && over(o)))
+        .map(|c| c.name.clone())
+        .collect()
+}
+
 pub fn card_width(w: CardWidth) -> f32 {
     CARD_WIDTH[match w {
         CardWidth::S => 0,
@@ -368,7 +378,15 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len }));
     }
 
-    container(column![accent, header].push(menu).push(cards).push(end).spacing(10))
+    let warning = (wip_state(col.cards.len(), col.wip_limit) == WipState::Over).then(|| {
+        let n = col.cards.len() - col.wip_limit.unwrap_or(0) as usize;
+        column![
+            container(Space::new().height(2).width(Fill)).style(theme::fill(resolve("red"), 1.0)),
+            text(format!("{n} over the limit")).size(12).color(resolve("red")),
+        ]
+        .spacing(4)
+    });
+    container(column![accent, header].push(warning).push(menu).push(cards).push(end).spacing(10))
         .padding(COL_PAD)
         .width(cw)
         .style(theme::column_style(color, dim))
