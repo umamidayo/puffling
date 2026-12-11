@@ -8,6 +8,7 @@ const SLOT: Duration = Duration::from_millis(150);
 const SETTLE: Duration = Duration::from_millis(180);
 /// Claude's violet glow on a card it changed (spec §5.2).
 const GLOW: Duration = Duration::from_millis(1100);
+const PANEL: Duration = Duration::from_millis(180);
 
 #[derive(Debug)]
 pub struct Anims {
@@ -15,13 +16,14 @@ pub struct Anims {
     closing: Option<(Target, Animation<bool>)>,
     settle: Option<(String, Animation<bool>)>,
     glows: Vec<(String, Animation<bool>)>,
+    panel: Option<Animation<bool>>,
     /// Off: everything jumps to its end state (Preferences, stage 5).
     pub enabled: bool,
 }
 
 impl Default for Anims {
     fn default() -> Self {
-        Anims { slot: None, closing: None, settle: None, glows: Vec::new(), enabled: true }
+        Anims { slot: None, closing: None, settle: None, glows: Vec::new(), panel: None, enabled: true }
     }
 }
 
@@ -99,8 +101,23 @@ impl Anims {
         self.glows.iter().find(|(id, _)| id == card_id).map_or(0.0, |(_, a)| a.interpolate(1.0, 0.0, now))
     }
 
+    /// Slide the Activity panel in or out.
+    pub fn set_panel(&mut self, open: bool, now: Instant) {
+        let a = match self.panel.take() {
+            Some(a) => a.go(open, now),
+            None => self.anim(PANEL).go(open, now),
+        };
+        self.panel = Some(a);
+    }
+
+    /// The panel's current width, sliding between 0 and `full`.
+    pub fn panel_width(&self, full: f32, now: Instant) -> f32 {
+        self.panel.as_ref().map_or(0.0, |a| a.interpolate(0.0, full, now))
+    }
+
     pub fn is_animating(&self, now: Instant) -> bool {
-        self.slot.as_ref().is_some_and(|s| s.1.is_animating(now))
+        self.panel.as_ref().is_some_and(|a| a.is_animating(now))
+            || self.slot.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.closing.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.settle.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.glows.iter().any(|g| g.1.is_animating(now))

@@ -157,7 +157,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if on_board {
         top = top.push(super::filter_bar::button_view(app));
     }
-    let top = top.push(search).push(settings);
+    let activity = button(row![icons::ui("activity", 14.0, SOFT), text("Activity").size(13).color(SOFT)].spacing(6).align_y(Alignment::Center))
+        .padding([5, 10])
+        .style(theme::chip(MIDNIGHT.accent, app.activity_open))
+        .on_press(Message::Activity(super::activity_panel::Msg::Toggle));
+    let top = top.push(search).push(activity).push(settings);
     if !on_board {
         return column![top, super::archive_view::view(app)].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
     }

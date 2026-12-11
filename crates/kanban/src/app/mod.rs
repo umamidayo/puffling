@@ -1,6 +1,7 @@
 //! The application: state, messages, update and view.
 pub mod anim;
 pub mod board_view;
+pub mod activity_panel;
 pub mod archive_view;
 pub mod card_editor;
 pub mod connect;
@@ -143,6 +144,11 @@ pub struct App {
     pub tab: BoardTab,
     /// The archived card whose "Delete forever?" confirmation is showing.
     pub purge_ask: Option<String>,
+    pub activity_open: bool,
+    /// The open board's activity log, re-read on every reload.
+    pub log: Vec<ActivityEntry>,
+    /// Shown log entries that can be undone right now.
+    pub log_undoable: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -200,6 +206,7 @@ pub enum Message {
     Filter(filter_bar::Msg),
     Tab(BoardTab),
     Archive(archive_view::Msg),
+    Activity(activity_panel::Msg),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
 }
@@ -240,6 +247,9 @@ impl App {
             filter_open: false,
             tab: BoardTab::Board,
             purge_ask: None,
+            activity_open: false,
+            log: Vec::new(),
+            log_undoable: Default::default(),
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
@@ -994,6 +1004,8 @@ impl App {
                 self.toasts.push(format!("“{name}” is over its WIP limit ({n} / {l})"), None, false, Instant::now());
             }
         }
+        self.log = self.activity(&ctx.board.id);
+        self.log_undoable = activity_panel::undoable_ids(&self.log);
         self.ctx = Some(ctx);
         self.prune_filter();
     }
@@ -1124,6 +1136,7 @@ impl App {
                 self.filter_open = false;
             }
             Message::Archive(m) => self.archive_msg(m),
+            Message::Activity(m) => self.activity_msg(m),
             Message::SearchChanged(v) => {
                 self.search_focused = true;
                 self.filter.text = (!v.is_empty()).then_some(v);
@@ -1316,7 +1329,8 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)];
+        let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)]
+            .push(activity_panel::view(self));
         let mut layers = stack![column![titlebar::view(self.maximized), main]];
         if let Some(modal) = self.modal_layer() {
             layers = layers.push(modal);
