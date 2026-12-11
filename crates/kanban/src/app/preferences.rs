@@ -120,7 +120,10 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         let block = |c, w: f32| container(Space::new().width(w).height(26)).style(theme::fill(c, 4.0));
         let preview = container(row![block(t.panel, 22.0), block(t.card, 22.0), block(t.accent, 10.0)].spacing(4)).padding(8).style(theme::fill(t.bg, 8.0));
         let face = column![preview, text(format!("{name:?}")).size(ts(12.0))].spacing(6).align_x(Alignment::Center);
-        themes = themes.push(button(face).padding(6).style(theme::chip(tok().accent, p.theme == name)).on_press(msg(Msg::Theme(name))));
+        let on = p.theme == name;
+        // A chip, but with card corners: a pill clips the preview.
+        let style = move |th: &iced::Theme, st| iced::widget::button::Style { border: iced::Border { radius: 10.0.into(), ..theme::chip(tok().accent, on)(th, st).border }, ..theme::chip(tok().accent, on)(th, st) };
+        themes = themes.push(button(face).padding(6).style(style).on_press(msg(Msg::Theme(name))));
     }
 
     let mut accents = row![button(Space::new().width(18).height(18)).style(theme::swatch(THEMES.iter().find(|(n, _)| *n == p.theme).map_or(tok().accent, |(_, t)| t.accent), p.accent.is_none())).on_press(msg(Msg::Accent(None)))]
