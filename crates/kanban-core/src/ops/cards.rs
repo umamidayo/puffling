@@ -1,6 +1,6 @@
 //! Card and column ops.
-use super::{BoardCtx, CardPatch, ColumnPatch, Op, OpError, swap_fields};
-use crate::model::{Author, Card, Column};
+use super::{BoardCtx, CardPatch, ColumnPatch, Op, OpError, check_color, swap_fields};
+use crate::model::{ArchivedCard, Author, Card, Column, Comment};
 use jiff::Timestamp;
 
 fn col_idx(ctx: &BoardCtx, id: &str) -> Result<usize, OpError> {
@@ -29,6 +29,7 @@ pub(super) fn add_column(ctx: &mut BoardCtx, column: &Column, index: usize) -> R
     if ctx.board.column_index(&column.id).is_some() {
         return Err(OpError::Invalid(format!("column {} already exists", column.id)));
     }
+    check_color(&column.color)?;
     let i = index.min(ctx.board.columns.len());
     ctx.board.columns.insert(i, column.clone());
     Ok(Some(Op::RemoveColumn { column_id: column.id.clone() }))
@@ -44,6 +45,9 @@ pub(super) fn remove_column(ctx: &mut BoardCtx, id: &str) -> Result<Option<Op>, 
 }
 
 pub(super) fn update_column(ctx: &mut BoardCtx, id: &str, patch: &ColumnPatch) -> Result<Option<Op>, OpError> {
+    if let Some(c) = &patch.color {
+        check_color(c)?;
+    }
     let i = col_idx(ctx, id)?;
     let col = &mut ctx.board.columns[i];
     let mut inv = ColumnPatch::default();
@@ -77,6 +81,9 @@ pub(super) fn remove_card(ctx: &mut BoardCtx, id: &str) -> Result<Option<Op>, Op
 }
 
 pub(super) fn update_card(ctx: &mut BoardCtx, id: &str, patch: &CardPatch, now: Timestamp) -> Result<Option<Op>, OpError> {
+    if let Some(Some(c)) = &patch.color {
+        check_color(c)?;
+    }
     let card = card_mut(ctx, id)?;
     let mut inv = CardPatch::default();
     swap_fields!(inv, patch, card, title, description, card_type, priority, color, linked_doc, tags, due, checklist);
@@ -94,6 +101,50 @@ pub(super) fn move_card(ctx: &mut BoardCtx, id: &str, to_column: &str, to_index:
     let cards = &mut ctx.board.columns[ti].cards;
     cards.insert(to_index.min(cards.len()), card);
     Ok(Some(Op::MoveCard { card_id: id.into(), to_column: from_column, to_index: ki }))
+}
+
+pub(super) fn add_comment(ctx: &mut BoardCtx, card_id: &str, comment: &Comment) -> Result<Option<Op>, OpError> {
+    let card = card_mut(ctx, card_id)?;
+    if card.comments.iter().any(|c| c.id == comment.id) {
+        return Err(OpError::Invalid(format!("comment {} already exists", comment.id)));
+    }
+    // Keep comments in time order, so an undone removal goes back where it was.
+    let at = card.comments.partition_point(|c| c.at <= comment.at);
+    card.comments.insert(at, comment.clone());
+    Ok(Some(Op::RemoveComment { card_id: card_id.into(), comment_id: comment.id.clone() }))
+}
+
+pub(super) fn remove_comment(ctx: &mut BoardCtx, card_id: &str, comment_id: &str) -> Result<Option<Op>, OpError> {
+    let card = card_mut(ctx, card_id)?;
+    let i = card.comments.iter().position(|c| c.id == comment_id)
+        .ok_or_else(|| OpError::Invalid(format!("comment {comment_id} not found")))?;
+    let comment = card.comments.remove(i);
+    Ok(Some(Op::AddComment { card_id: card_id.into(), comment }))
+}
+
+pub(super) fn archive_card(ctx: &mut BoardCtx, id: &str, now: Timestamp) -> Result<Option<Op>, OpError> {
+    let (ci, ki) = find_card(ctx, id)?;
+    let col = &mut ctx.board.columns[ci];
+    let card = col.cards.remove(ki);
+    let (from_column_id, from_column_name) = (col.id.clone(), col.name.clone());
+    ctx.archive.push(ArchivedCard { card, archived_at: now, from_column_id: from_column_id.clone(), from_column_name });
+    Ok(Some(Op::RestoreCard { card_id: id.into(), to_column: Some(from_column_id), to_index: Some(ki) }))
+}
+
+pub(super) fn restore_card(ctx: &mut BoardCtx, id: &str, to_column: Option<&str>, to_index: Option<usize>, by: Author) -> Result<Option<Op>, OpError> {
+    let ai = ctx.archive.iter().position(|a| a.card.id == id).ok_or_else(|| OpError::CardNotFound(id.into()))?;
+    let ci = target_column(ctx, to_column.unwrap_or(&ctx.archive[ai].from_column_id.clone()))?;
+    let mut card = ctx.archive.remove(ai).card;
+    card.last_moved_by = by;
+    let cards = &mut ctx.board.columns[ci].cards;
+    cards.insert(to_index.unwrap_or(cards.len()).min(cards.len()), card);
+    Ok(Some(Op::ArchiveCard { card_id: id.into() }))
+}
+
+pub(super) fn purge_archived(ctx: &mut BoardCtx, id: &str) -> Result<Option<Op>, OpError> {
+    let ai = ctx.archive.iter().position(|a| a.card.id == id).ok_or_else(|| OpError::CardNotFound(id.into()))?;
+    ctx.archive.remove(ai);
+    Ok(None) // "Delete forever" can't be undone (spec §6.5)
 }
 
 #[cfg(test)]

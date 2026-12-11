@@ -1,7 +1,8 @@
 //! Every change to a board is an `Op`. `apply` performs it and returns the op that reverses it.
 mod cards;
+mod settings;
 
-use crate::model::{ArchivedCard, Author, Board, ChecklistItem};
+use crate::model::{ArchivedCard, Author, Board, ChecklistItem, Comment, Entry, EntryKind, Layout, Settings};
 use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
@@ -84,7 +85,40 @@ pub enum Op {
     RemoveCard { card_id: String },
     UpdateCard { card_id: String, patch: CardPatch },
     MoveCard { card_id: String, to_column: String, to_index: usize },
+    AddComment { card_id: String, comment: Comment },
+    RemoveComment { card_id: String, comment_id: String },
+    ArchiveCard { card_id: String },
+    RestoreCard { card_id: String, to_column: Option<String>, to_index: Option<usize> },
+    PurgeArchived { card_id: String },
+    AddEntry {
+        kind: EntryKind,
+        entry: Entry,
+        index: usize,
+        /// Cards to point back at this entry (set when undoing a removal).
+        #[serde(default)]
+        restore_on: Vec<String>,
+    },
+    RemoveEntry { kind: EntryKind, entry_id: String },
+    UpdateEntry {
+        kind: EntryKind,
+        entry_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
+        icon: Option<Option<String>>,
+    },
+    MoveEntry { kind: EntryKind, entry_id: String, to_index: usize },
+    SetSettings { settings: Settings },
+    SetLayout { layout: Layout },
+    RenameBoard { name: String },
+    SetBoardIcon { icon: Option<String> },
     Batch { ops: Vec<Op> },
+}
+
+pub(crate) fn check_color(c: &str) -> Result<(), OpError> {
+    if crate::model::is_valid_color(c) { Ok(()) } else { Err(OpError::Invalid(format!("{c} is not a palette color or #rrggbb"))) }
 }
 
 /// Moves `$patch`'s set fields into `$target`, collecting the old values into `$inv`.
@@ -117,6 +151,22 @@ fn apply_inner(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Resul
         RemoveCard { card_id } => cards::remove_card(ctx, card_id),
         UpdateCard { card_id, patch } => cards::update_card(ctx, card_id, patch, now),
         MoveCard { card_id, to_column, to_index } => cards::move_card(ctx, card_id, to_column, *to_index, by, now),
+        AddComment { card_id, comment } => cards::add_comment(ctx, card_id, comment),
+        RemoveComment { card_id, comment_id } => cards::remove_comment(ctx, card_id, comment_id),
+        ArchiveCard { card_id } => cards::archive_card(ctx, card_id, now),
+        RestoreCard { card_id, to_column, to_index } => cards::restore_card(ctx, card_id, to_column.as_deref(), *to_index, by),
+        PurgeArchived { card_id } => cards::purge_archived(ctx, card_id),
+        AddEntry { kind, entry, index, restore_on } => settings::add_entry(ctx, *kind, entry, *index, restore_on),
+        RemoveEntry { kind, entry_id } => settings::remove_entry(ctx, *kind, entry_id),
+        UpdateEntry { kind, entry_id, name, color, icon } => settings::update_entry(ctx, *kind, entry_id, name, color, icon),
+        MoveEntry { kind, entry_id, to_index } => settings::move_entry(ctx, *kind, entry_id, *to_index),
+        SetSettings { settings } => settings::set_settings(ctx, settings),
+        SetLayout { layout } => settings::set_layout(ctx, *layout),
+        RenameBoard { name } => settings::rename_board(ctx, name),
+        SetBoardIcon { icon } => {
+            let old = std::mem::replace(&mut ctx.board.icon, icon.clone());
+            Ok(Some(Op::SetBoardIcon { icon: old }))
+        }
         Batch { ops } => batch(ctx, ops, by, now),
     }
 }

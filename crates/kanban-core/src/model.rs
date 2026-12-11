@@ -1,6 +1,15 @@
 use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 
+/// The quick-palette color names (spec §5.1).
+pub const PALETTE: [&str; 9] = ["violet", "blue", "cyan", "green", "yellow", "orange", "red", "pink", "slate"];
+
+/// A palette name or `#rrggbb`.
+pub fn is_valid_color(c: &str) -> bool {
+    PALETTE.contains(&c)
+        || (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Author {
