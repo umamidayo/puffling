@@ -71,6 +71,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .on_press(Message::Drag(DragEvent::Press(Item::Board { id: id.clone(), from_idx: i })))
             .on_release(Message::Drag(DragEvent::Release))
             .on_double_click(Message::StartEdit(Editing::BoardName { board_id: id.clone(), value: name.clone() }))
+            .on_right_press(Message::Context(Some(super::context_menu::Target::Board(id.clone()))))
             .on_enter(Message::Hover(id.clone()))
             .on_exit(Message::Unhover(id.clone()))
             .interaction(mouse::Interaction::Pointer);

@@ -2,6 +2,7 @@
 pub mod anim;
 pub mod board_view;
 pub mod card_editor;
+pub mod context_menu;
 pub mod drag;
 pub mod keys;
 pub mod settings;
@@ -119,6 +120,8 @@ pub struct App {
     pub wip_text: String,
     /// The window is maximized (title bar shows "restore", resize edges hide).
     pub maximized: bool,
+    /// The open right-click menu and where it opened.
+    pub context: Option<(context_menu::Target, Point)>,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +157,14 @@ pub enum Message {
     ArchiveColumn(String),
     DeleteColumn(String),
     Window(titlebar::Msg),
+    Context(Option<context_menu::Target>),
+    /// A menu item: close the menu, then run it.
+    ContextAction(Box<Message>),
+    /// Pointer position, tracked only while over something right-clickable.
+    Pointer(Point),
+    OpenCard(String),
+    MoveCardTo(String, String),
+    ArchiveCard(String),
     CloseModal,
 }
 
@@ -183,6 +194,7 @@ impl App {
             column_menu: None,
             wip_text: String::new(),
             maximized: false,
+            context: None,
         };
         app.refresh_boards();
         for (id, _) in &app.boards {
@@ -878,7 +890,9 @@ impl App {
             Action::Undo => self.undo_last(false),
             Action::Redo => self.undo_last(true),
             Action::Escape => {
-                if !matches!(self.modal, Modal::None) {
+                if self.context.is_some() {
+                    self.context = None;
+                } else if !matches!(self.modal, Modal::None) {
                     self.close_modal();
                 } else if self.column_menu.is_some() {
                     self.column_menu = None;
@@ -963,6 +977,30 @@ impl App {
             Message::Color(m) => self.color_msg(m),
             Message::OpenIconPicker(t) => self.open_icon_picker(t),
             Message::Icon(m) => return self.icon_msg(m),
+            Message::Context(t) => {
+                self.context = match (&self.modal, t) {
+                    (Modal::None, Some(t)) if self.drag.is_idle() => {
+                        self.column_menu = None;
+                        Some((t, self.cursor))
+                    }
+                    _ => None,
+                };
+            }
+            Message::ContextAction(m) => {
+                self.context = None;
+                return self.update(*m);
+            }
+            Message::Pointer(p) => self.cursor = p,
+            Message::OpenCard(id) => self.open_card(id),
+            Message::MoveCardTo(card_id, to_column) => {
+                let len = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == to_column)).map(|c| c.cards.len());
+                if let Some(to_index) = len {
+                    self.run_op(Op::MoveCard { card_id, to_column, to_index });
+                }
+            }
+            Message::ArchiveCard(card_id) => {
+                self.run_op(Op::ArchiveCard { card_id });
+            }
             Message::Window(titlebar::Msg::Maximized(m)) => self.maximized = m,
             Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {
@@ -1035,6 +1073,13 @@ impl App {
                 _ => None,
             }));
         }
+        // Right-click menus open at the pointer, so track it only while over something right-clickable.
+        if self.drag.is_idle() && self.hovered.is_some() {
+            subs.push(iced::event::listen_with(|event, _, _| match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::Pointer(position)),
+                _ => None,
+            }));
+        }
         if self.anims.is_animating(Instant::now()) {
             subs.push(window::frames().map(|_| Message::Frame));
         }
@@ -1049,6 +1094,9 @@ impl App {
         }
         if let Some(ghost) = self.ghost() {
             layers = layers.push(ghost);
+        }
+        if let Some((t, at)) = &self.context {
+            layers = layers.push(context_menu::view(self, t, *at));
         }
         layers = layers.push(self.toast_layer());
         if !self.maximized {

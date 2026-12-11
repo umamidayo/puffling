@@ -239,6 +239,9 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
         .on_press(Message::Drag(DragEvent::Press(Item::Column { id: col.id.clone(), from_idx: ci })))
         .on_release(Message::Drag(DragEvent::Release))
         .on_double_click(Message::StartEdit(Editing::ColumnName { column_id: col.id.clone(), value: col.name.clone() }))
+        .on_right_press(Message::Context(Some(super::context_menu::Target::Column(col.id.clone()))))
+        .on_enter(Message::Hover(col.id.clone()))
+        .on_exit(Message::Unhover(col.id.clone()))
         .interaction(mouse::Interaction::Grab);
     let accent = container(Space::new().height(3).width(Fill)).style(theme::fill(color, 1.5));
     let menu = (app.column_menu.as_deref() == Some(col.id.as_str())).then(|| column_menu(app, col));
@@ -272,6 +275,7 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
             .on_press(Message::Drag(DragEvent::Press(Item::Card { id: card.id.clone(), from_col: ci, from_idx: i })))
             // A fast click delivers press and release together, before the release listener subscribes.
             .on_release(Message::Drag(DragEvent::Release))
+            .on_right_press(Message::Context(Some(super::context_menu::Target::Card(card.id.clone()))))
             .on_enter(Message::Hover(card.id.clone()))
             .on_exit(Message::Unhover(card.id.clone()))
             .interaction(mouse::Interaction::Pointer);
