@@ -1,3 +1,6 @@
+// Release builds are GUI programs (no console window). `kanban mcp` still talks over the pipes Claude gives it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod color;
 mod icons;
