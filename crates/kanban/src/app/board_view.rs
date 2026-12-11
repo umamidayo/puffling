@@ -3,10 +3,11 @@ use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, BoardTab, Editing, Message};
 use crate::icons;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, MIDNIGHT, SEMIBOLD, SOFT, mix, resolve};
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip};
+use iced::widget::{Space, button, column, container, mouse_area, pick_list, row, scrollable, sensor, text, text_input, tooltip};
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
 use jiff::civil::Date;
-use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column};
+use kanban_core::lanes;
+use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy};
 use std::path::Path;
 use std::time::Instant;
 
@@ -155,7 +156,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         top = top.push(text(format!("Showing {shown} of {total}")).size(12).color(MIDNIGHT.muted));
     }
     if on_board {
-        top = top.push(super::filter_bar::button_view(app));
+        top = top.push(lanes_picker(b)).push(super::filter_bar::button_view(app));
     }
     let activity = button(row![icons::ui("activity", 14.0, SOFT), text("Activity").size(13).color(SOFT)].spacing(6).align_y(Alignment::Center))
         .padding([5, 10])
@@ -166,6 +167,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
         return column![top, super::archive_view::view(app)].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
     }
 
+    let cols: Element<'_, Message> = match b.layout.swimlanes {
+        Some(by) => lanes_view(app, b, by, cw, dir, now),
+        None => columns_row(app, b, cw, dir, now),
+    };
+    let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
+        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
+        .width(Fill)
+        .height(Fill);
+    let mut page = column![top].spacing(14).padding(Padding::new(18.0).bottom(0).right(0));
+    if app.filter_open {
+        page = page.push(container(super::filter_bar::view(app)).padding(Padding::ZERO.right(18)));
+        // A click on empty board space closes the panel; cards and headers handle their own presses.
+        page = page.push(mouse_area(board).on_press(Message::Filter(super::filter_bar::Msg::Close)));
+    } else {
+        page = page.push(board);
+    }
+    page.into()
+}
+
+/// The plain layout: one column after another, with drop gaps between them.
+fn columns_row<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),
         _ => None,
@@ -186,21 +208,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if !app.drag.is_idle() {
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
     }
-    cols = cols.push(end);
-
-    let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
-        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
-        .width(Fill)
-        .height(Fill);
-    let mut page = column![top].spacing(14).padding(Padding::new(18.0).bottom(0).right(0));
-    if app.filter_open {
-        page = page.push(container(super::filter_bar::view(app)).padding(Padding::ZERO.right(18)));
-        // A click on empty board space closes the panel; cards and headers handle their own presses.
-        page = page.push(mouse_area(board).on_press(Message::Filter(super::filter_bar::Msg::Close)));
-    } else {
-        page = page.push(board);
-    }
-    page.into()
+    cols.push(end).into()
 }
 
 /// The growing gap where a dragged column will land.
@@ -309,7 +317,8 @@ fn column_menu<'a>(app: &'a App, col: &'a Column) -> Element<'a, Message> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
+/// The column's top: accent bar, header (drag handle), WIP warning and its menu.
+fn column_head<'a>(app: &'a App, ci: usize, col: &'a Column, dir: &'a Path) -> iced::widget::Column<'a, Message> {
     let color = resolve(&col.color);
     let header = mouse_area(column_header(app, col, dir))
         .on_press(Message::Drag(DragEvent::Press(Item::Column { id: col.id.clone(), from_idx: ci })))
@@ -321,21 +330,40 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
         .interaction(mouse::Interaction::Grab);
     let accent = container(Space::new().height(3).width(Fill)).style(theme::fill(color, 1.5));
     let menu = (app.column_menu.as_deref() == Some(col.id.as_str())).then(|| column_menu(app, col));
+    let warning = (wip_state(col.cards.len(), col.wip_limit) == WipState::Over).then(|| {
+        let n = col.cards.len() - col.wip_limit.unwrap_or(0) as usize;
+        column![
+            container(Space::new().height(2).width(Fill)).style(theme::fill(resolve("red"), 1.0)),
+            text(format!("{n} over the limit")).size(12).color(resolve("red")),
+        ]
+        .spacing(4)
+    });
+    column![accent, header].push(warning).push(menu).spacing(10)
+}
 
+/// Visible cards of `col` in lane `key`, with their real index in the column.
+pub fn lane_cards<'a>(app: &App, col: &'a Column, by: LaneBy, key: Option<&str>) -> Vec<(usize, &'a Card)> {
+    col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c) && lanes::lane_of(c, by).map(String::as_str) == key).collect()
+}
+
+/// The column's cards (only lane `lane`'s when given), with drop gaps.
+#[allow(clippy::too_many_arguments)]
+fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, lane: Option<(LaneBy, Option<&str>)>) -> iced::widget::Column<'a, Message> {
     let dragged = match app.drag.item() {
         Some(Item::Card { id, .. }) => Some(id.as_str()),
         _ => None,
     };
     let full = dragged.and_then(|id| app.card_heights.get(id)).copied().unwrap_or(DEFAULT_CARD_H);
     let w = inner_card_width(cw);
+    let shown: Vec<(usize, &Card)> = match lane {
+        Some((by, key)) => lane_cards(app, col, by, key),
+        None => col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)).collect(),
+    };
     let mut cards = column![];
     // Hidden cards keep their place: indices stay real, and the gaps for slots next to hidden
     // cards show before the next visible card (or at the end).
     let mut next_slot = 0;
-    for (i, card) in col.cards.iter().enumerate() {
-        if !app.is_visible(card) {
-            continue;
-        }
+    for (i, card) in shown {
         for slot in next_slot..=i {
             if let Some(gap) = card_gap(app, ci, slot, full, now) {
                 cards = cards.push(gap);
@@ -374,17 +402,21 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
             cards = cards.push(gap);
         }
     }
-    if next_slot == 0 && !col.cards.is_empty() {
+    if lane.is_none() && next_slot == 0 && !col.cards.is_empty() {
         let n = col.cards.len();
         cards = cards.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(12).color(MIDNIGHT.muted));
     }
+    cards
+}
 
+/// "+ Add card" (or its input while typing) at the end of a column or lane cell.
+fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, lane: Option<Option<String>>) -> Element<'a, Message> {
     let add: Element<'a, Message> = match &app.editing {
-        Editing::NewCard { column_id, value } if *column_id == col.id => inline_input(value, "Card title, then Enter"),
+        Editing::NewCard { column_id, value, lane: l } if *column_id == col.id && *l == lane => inline_input(value, "Card title, then Enter"),
         _ => button(text("+ Add card").size(13))
             .style(theme::button_ghost)
             .width(Fill)
-            .on_press(Message::StartEdit(Editing::NewCard { column_id: col.id.clone(), value: String::new() }))
+            .on_press(Message::StartEdit(Editing::NewCard { column_id: col.id.clone(), value: String::new(), lane }))
             .into(),
     };
     let len = col.cards.len();
@@ -392,20 +424,65 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
     if !app.drag.is_idle() {
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len }));
     }
+    end.into()
+}
 
-    let warning = (wip_state(col.cards.len(), col.wip_limit) == WipState::Over).then(|| {
-        let n = col.cards.len() - col.wip_limit.unwrap_or(0) as usize;
-        column![
-            container(Space::new().height(2).width(Fill)).style(theme::fill(resolve("red"), 1.0)),
-            text(format!("{n} over the limit")).size(12).color(resolve("red")),
-        ]
-        .spacing(4)
-    });
-    container(column![accent, header].push(warning).push(menu).push(cards).push(end).spacing(10))
-        .padding(COL_PAD)
-        .width(cw)
-        .style(theme::column_style(color, dim))
-        .into()
+#[allow(clippy::too_many_arguments)]
+fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
+    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(add_card(app, ci, col, None));
+    container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), dim)).into()
+}
+
+/// Swimlanes: column heads once at the top, then a row of cells per lane.
+fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
+    let cell = |content: Element<'a, Message>, col: &Column| {
+        container(container(content).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), false))).padding(Padding::ZERO.right(COL_GAP))
+    };
+    let mut heads = row![];
+    for (ci, col) in b.columns.iter().enumerate() {
+        let mut area = mouse_area(cell(column_head(app, ci, col, dir).into(), col));
+        if !app.drag.is_idle() {
+            area = area.on_move(move |p| Message::Drag(DragEvent::HoverColumn { idx: ci, x: p.x, width: cw + COL_GAP }));
+        }
+        heads = heads.push(area);
+    }
+    let mut body = column![heads].spacing(10);
+    for lane in lanes::lanes(&b.settings, by) {
+        let key = lane.key.as_deref();
+        let count: usize = b.columns.iter().map(|c| lane_cards(app, c, by, key).len()).sum();
+        let collapsed = app.lane_collapsed(&lane.key);
+        let chevron = icons::ui(if collapsed { "chevron-right" } else { "chevron-down" }, 14.0, SOFT);
+        let head = row![chevron, text(lane.name.clone()).size(13).font(SEMIBOLD), text(count.to_string()).size(12).color(MIDNIGHT.muted)].spacing(8).align_y(Alignment::Center);
+        body = body.push(button(head).padding([4, 6]).style(theme::button_ghost).on_press(Message::ToggleLane(lane.key.clone())));
+        if collapsed {
+            continue;
+        }
+        let mut cells = row![];
+        for (ci, col) in b.columns.iter().enumerate() {
+            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((by, key))), add_card(app, ci, col, Some(lane.key.clone()))].spacing(6);
+            cells = cells.push(cell(content.into(), col));
+        }
+        body = body.push(cells);
+    }
+    body.into()
+}
+
+/// The "Lanes" dropdown.
+fn lanes_picker(b: &Board) -> Element<'_, Message> {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Choice(Option<LaneBy>);
+    impl std::fmt::Display for Choice {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self.0 {
+                None => "No lanes",
+                Some(LaneBy::Priority) => "Lanes: Priority",
+                Some(LaneBy::Type) => "Lanes: Type",
+                Some(LaneBy::Tag) => "Lanes: Tag",
+            })
+        }
+    }
+    let all = [None, Some(LaneBy::Priority), Some(LaneBy::Type), Some(LaneBy::Tag)].map(Choice);
+    pick_list(all, Some(Choice(b.layout.swimlanes)), |c| Message::SetLanes(c.0)).text_size(13).padding([5, 10]).into()
 }
 
 fn add_column(app: &App) -> Element<'_, Message> {

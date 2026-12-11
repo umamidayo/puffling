@@ -23,7 +23,7 @@ use iced::widget::{Space, button, center, column, container, float, mouse_area, 
 use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
-use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
+use kanban_core::model::{Author, Card, Column, EntryKind, LaneBy, PALETTE};
 use crate::prefs::Prefs;
 use crate::widgets::{color_picker, icon_picker};
 use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
@@ -44,7 +44,8 @@ pub enum Editing {
     None,
     ColumnName { column_id: String, value: String },
     BoardName { board_id: String, value: String },
-    NewCard { column_id: String, value: String },
+    /// `lane`: Some(lane key) when added from a swimlane cell; the new card gets that lane's value.
+    NewCard { column_id: String, value: String, lane: Option<Option<String>> },
     NewColumn { value: String },
 }
 
@@ -149,6 +150,8 @@ pub struct App {
     pub log: Vec<ActivityEntry>,
     /// Shown log entries that can be undone right now.
     pub log_undoable: std::collections::HashSet<String>,
+    /// Collapsed swimlanes as (board id, lane key); forgotten on restart.
+    pub collapsed: std::collections::HashSet<(String, Option<String>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -207,6 +210,8 @@ pub enum Message {
     Tab(BoardTab),
     Archive(archive_view::Msg),
     Activity(activity_panel::Msg),
+    SetLanes(Option<LaneBy>),
+    ToggleLane(Option<String>),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
 }
@@ -250,6 +255,7 @@ impl App {
             activity_open: false,
             log: Vec::new(),
             log_undoable: Default::default(),
+            collapsed: Default::default(),
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
@@ -536,10 +542,16 @@ impl App {
                 self.refresh_boards();
                 return;
             }
-            Editing::NewCard { column_id, value } => {
+            Editing::NewCard { column_id, value, lane } => {
                 let Some(col) = board.columns.iter().find(|c| c.id == column_id) else { return };
                 let card = Card::new(value.trim(), jiff::Timestamp::now());
-                Op::AddCard { column_id, index: col.cards.len(), card }
+                let patch = lane.zip(board.layout.swimlanes).map(|(key, by)| kanban_core::lanes::lane_patch(&card, by, key.as_deref()));
+                let card_id = card.id.clone();
+                let add = Op::AddCard { column_id, index: col.cards.len(), card };
+                match patch {
+                    Some(patch) => Op::Batch { ops: vec![add, Op::UpdateCard { card_id, patch }] },
+                    None => add,
+                }
             }
             Editing::NewColumn { value } => {
                 let color = PALETTE[board.columns.len() % PALETTE.len()].to_string();
@@ -1010,6 +1022,11 @@ impl App {
         self.prune_filter();
     }
 
+    /// Whether the open board's lane `key` is collapsed.
+    pub fn lane_collapsed(&self, key: &Option<String>) -> bool {
+        self.current.as_ref().is_some_and(|b| self.collapsed.contains(&(b.clone(), key.clone())))
+    }
+
     fn prune_filter(&mut self) {
         if let Some(ctx) = &self.ctx {
             filter_bar::prune(&mut self.filter, &ctx.board.settings);
@@ -1077,7 +1094,7 @@ impl App {
                 let b = self.ctx.as_ref().map(|c| &c.board);
                 let col = self.selected_pos().map(|(c, _)| c).unwrap_or(0);
                 if let Some(column) = b.and_then(|b| b.columns.get(col)) {
-                    return self.update(Message::StartEdit(Editing::NewCard { column_id: column.id.clone(), value: String::new() }));
+                    return self.update(Message::StartEdit(Editing::NewCard { column_id: column.id.clone(), value: String::new(), lane: None }));
                 }
             }
             Action::Delete => {
@@ -1137,6 +1154,21 @@ impl App {
             }
             Message::Archive(m) => self.archive_msg(m),
             Message::Activity(m) => self.activity_msg(m),
+            Message::SetLanes(by) => {
+                if let Some(ctx) = &self.ctx {
+                    let mut layout = ctx.board.layout;
+                    layout.swimlanes = by;
+                    self.run_op(Op::SetLayout { layout });
+                }
+            }
+            Message::ToggleLane(key) => {
+                if let Some(b) = self.current.clone() {
+                    let k = (b, key);
+                    if !self.collapsed.remove(&k) {
+                        self.collapsed.insert(k);
+                    }
+                }
+            }
             Message::SearchChanged(v) => {
                 self.search_focused = true;
                 self.filter.text = (!v.is_empty()).then_some(v);
@@ -1487,6 +1519,68 @@ pub(crate) mod tests {
         assert!(!app.filter.is_active());
     }
 
+    fn set_card_priority(app: &mut App, card: &str, p: &str) {
+        app.run_op(Op::UpdateCard { card_id: card.into(), patch: CardPatch { priority: Some(Some(p.into())), ..Default::default() } }).unwrap();
+    }
+
+    #[test]
+    fn lanes_group_cards_by_priority() {
+        let (_d, mut app) = test_app();
+        let p0 = board(&app).settings.priorities[0].id.clone();
+        let a = add_card(&mut app, 0, "a");
+        let b = add_card(&mut app, 0, "b");
+        let c = add_card(&mut app, 0, "c");
+        set_card_priority(&mut app, &a, &p0);
+        set_card_priority(&mut app, &c, &p0);
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let col = &board(&app).columns[0];
+        let ids = |key: Option<&str>| board_view::lane_cards(&app, col, LaneBy::Priority, key).iter().map(|(i, k)| (*i, k.id.clone())).collect::<Vec<_>>();
+        assert_eq!(ids(Some(&p0)), [(0, a), (2, c)]);
+        assert_eq!(ids(None), [(1, b)]);
+    }
+
+    #[test]
+    fn set_lanes_is_saved_and_undoable() {
+        let (_d, mut app) = test_app();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Tag)));
+        assert_eq!(board(&app).layout.swimlanes, Some(LaneBy::Tag));
+        let id = app.current.clone().unwrap();
+        assert_eq!(app.store.load_board(&id).unwrap().board.layout.swimlanes, Some(LaneBy::Tag));
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert_eq!(board(&app).layout.swimlanes, None);
+    }
+
+    #[test]
+    fn collapse_hides_lane_cards() {
+        let (_d, mut app) = test_app();
+        let first = app.current.clone().unwrap();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let _ = app.update(Message::ToggleLane(None));
+        assert!(app.lane_collapsed(&None));
+        assert!(!app.lane_collapsed(&Some("other".into())));
+        let _ = app.update(Message::AddBoard);
+        assert!(!app.lane_collapsed(&None), "collapse is per board");
+        app.select_board(first);
+        assert!(app.lane_collapsed(&None));
+        let _ = app.update(Message::ToggleLane(None));
+        assert!(!app.lane_collapsed(&None));
+    }
+
+    #[test]
+    fn add_card_in_lane_sets_field() {
+        let (_d, mut app) = test_app();
+        let p1 = board(&app).settings.priorities[1].id.clone();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let col = first_col(&app);
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new(), lane: Some(Some(p1.clone())) }));
+        let _ = app.update(Message::EditChanged("laned".into()));
+        let _ = app.update(Message::CommitEdit);
+        let card = &board(&app).columns[0].cards[0];
+        assert_eq!((card.title.as_str(), card.priority.as_deref()), ("laned", Some(p1.as_str())));
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert!(card_ids(&app, 0).is_empty(), "one undo removes the card and its field");
+    }
+
     #[test]
     fn newly_over_only_on_crossing() {
         let (_d, mut app) = test_app();
@@ -1592,7 +1686,7 @@ pub(crate) mod tests {
     fn add_card_via_edit_flow() {
         let (_d, mut app) = test_app();
         let col = first_col(&app);
-        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new() }));
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new(), lane: None }));
         let _ = app.update(Message::EditChanged("Write tests".into()));
         let _ = app.update(Message::CommitEdit);
         assert_eq!(board(&app).columns[0].cards[0].title, "Write tests");
@@ -1604,7 +1698,7 @@ pub(crate) mod tests {
     fn empty_commit_sends_nothing() {
         let (_d, mut app) = test_app();
         let col = first_col(&app);
-        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new() }));
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new(), lane: None }));
         let _ = app.update(Message::EditChanged("   ".into()));
         let _ = app.update(Message::CommitEdit);
         assert!(card_ids(&app, 0).is_empty());
