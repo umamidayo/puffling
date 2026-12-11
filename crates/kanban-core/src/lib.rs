@@ -9,3 +9,4 @@ pub mod describe;
 pub mod store;
 pub mod undo;
 pub mod search;
+pub mod lanes;

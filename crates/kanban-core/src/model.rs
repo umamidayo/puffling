@@ -91,17 +91,28 @@ pub enum CardHeight {
     Tall,
 }
 
+/// What swimlanes group cards by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaneBy {
+    Priority,
+    Type,
+    Tag,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
     pub mode: LayoutMode,
     pub per_row: u8,
     pub card_width: CardWidth,
     pub card_height: CardHeight,
+    #[serde(default)]
+    pub swimlanes: Option<LaneBy>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { mode: LayoutMode::Row, per_row: 3, card_width: CardWidth::M, card_height: CardHeight::Comfortable }
+        Layout { mode: LayoutMode::Row, per_row: 3, card_width: CardWidth::M, card_height: CardHeight::Comfortable, swimlanes: None }
     }
 }
 

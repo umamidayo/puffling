@@ -55,6 +55,11 @@ fn check<'a, O>(entries: &'a [ActivityEntry<O>], entry_id: &str) -> Result<(&'a 
     Ok((head, format!("{verb}: {}", base_text(&head.text))))
 }
 
+/// Whether `Store::undo(entry_id)` would act (the entry exists, isn't already undone, and has an inverse).
+pub fn can_undo<O>(entries: &[ActivityEntry<O>], entry_id: &str) -> bool {
+    check(entries, entry_id).is_ok()
+}
+
 fn last_undoable_in<O: Clone>(entries: &[ActivityEntry<O>], by: Author) -> Option<ActivityEntry<O>> {
     let (undone, flags) = (undone_ids(entries), do_flags(entries));
     entries.iter().rev()
@@ -134,6 +139,18 @@ mod tests {
     }
     fn setup() -> (TempDir, Store, String, Vec<String>) {
         setup_as(Author::User)
+    }
+
+    #[test]
+    fn can_undo_tracks_undone() {
+        let (_d, s, b, cols) = setup();
+        let e = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        let log = |s: &Store| crate::activity::read(&s.activity_path(&b)).unwrap();
+        assert!(super::can_undo(&log(&s), &e.id));
+        let u = s.undo(&b, &e.id).unwrap();
+        assert!(!super::can_undo(&log(&s), &e.id));
+        assert!(super::can_undo(&log(&s), &u.id));
+        assert!(!super::can_undo(&log(&s), "nope"));
     }
 
     #[test]
