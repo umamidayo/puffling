@@ -1,0 +1,4 @@
+//! Kanban core: data model, storage, ops with inverses, activity log and undo.
+pub mod ids;
+pub mod model;
+pub mod presets;
