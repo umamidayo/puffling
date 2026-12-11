@@ -7,7 +7,7 @@ use iced::widget::{Space, button, column, container, mouse_area, pick_list, row,
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
 use jiff::civil::Date;
 use kanban_core::lanes;
-use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy, Settings};
+use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy, Layout, LayoutMode, Settings};
 use std::path::Path;
 use std::time::Instant;
 
@@ -161,7 +161,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     top = top.push(text(count).size(ts(12.0)).color(tok().muted));
     if on_board {
-        top = top.push(lanes_picker(b)).push(super::filter_bar::button_view(app));
+        top = top.push(lanes_picker(b)).push(layout_button(app)).push(super::filter_bar::button_view(app));
     }
     let activity = button(row![icons::ui("activity", 14.0, SOFT), text("Activity").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
         .padding([5, 10])
@@ -174,7 +174,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let cols: Element<'_, Message> = match b.layout.swimlanes {
         Some(by) => lanes_view(app, b, by, cw, dir, now),
-        None => columns_row(app, b, cw, dir, now),
+        None => match b.layout.mode {
+            LayoutMode::Wrap => columns_rows(app, b, cw, dir, now),
+            _ => columns_row(app, b, cw, dir, now),
+        },
     };
     let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
         .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
@@ -185,20 +188,52 @@ pub fn view(app: &App) -> Element<'_, Message> {
         page = page.push(container(super::filter_bar::view(app)).padding(Padding::ZERO.right(18)));
         // A click on empty board space closes the panel; cards and headers handle their own presses.
         page = page.push(mouse_area(board).on_press(Message::Filter(super::filter_bar::Msg::Close)));
+    } else if app.layout_open {
+        page = page.push(container(layout_menu(b)).padding(Padding::ZERO.right(18)));
+        page = page.push(mouse_area(board).on_press(Message::LayoutMenu(false)));
     } else {
         page = page.push(board);
     }
     page.into()
 }
 
+/// Columns per row in the Rows arrangement, kept to 2–6 whatever the file says.
+pub fn per_row(layout: &Layout) -> usize {
+    usize::from(layout.per_row.clamp(2, 6))
+}
+
+/// The column index ranges of each row when `len` columns go `n` to a row.
+pub fn row_ranges(len: usize, n: usize) -> Vec<std::ops::Range<usize>> {
+    (0..len).step_by(n.max(1)).map(|i| i..(i + n).min(len)).collect()
+}
+
 /// The plain layout: one column after another, with drop gaps between them.
 fn columns_row<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
+    columns_in(app, b, 0..b.columns.len(), cw, dir, now).into()
+}
+
+/// The Rows arrangement: the same columns, `per_row` to a row. Gaps and hover use the real column index.
+fn columns_rows<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
+    let mut rows = column![].spacing(16);
+    let ranges = row_ranges(b.columns.len(), per_row(&b.layout));
+    if ranges.is_empty() {
+        return columns_row(app, b, cw, dir, now);
+    }
+    for r in ranges {
+        rows = rows.push(columns_in(app, b, r, cw, dir, now));
+    }
+    rows.into()
+}
+
+/// Columns `range` with their drop gaps; the last range also gets the end gap and "+ Add column".
+fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw: f32, dir: &'a Path, now: Instant) -> iced::widget::Row<'a, Message> {
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),
         _ => None,
     };
     let mut cols = row![];
-    for (ci, col) in b.columns.iter().enumerate() {
+    let last = range.end == b.columns.len();
+    for (ci, col) in b.columns.iter().enumerate().take(range.end).skip(range.start) {
         cols = cols.push(column_gap(app, ci, cw, now));
         let view = column_view(app, b, ci, col, cw, dir, now, dragging_column == Some(col.id.as_str()));
         let mut area = mouse_area(container(view).padding(Padding::ZERO.right(COL_GAP)));
@@ -207,13 +242,62 @@ fn columns_row<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Inst
         }
         cols = cols.push(area);
     }
+    if !last {
+        return cols;
+    }
     cols = cols.push(column_gap(app, b.columns.len(), cw, now));
     let len = b.columns.len();
     let mut end = mouse_area(add_column(app));
     if !app.drag.is_idle() {
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
     }
-    cols.push(end).into()
+    cols.push(end)
+}
+
+pub fn layout_button(app: &App) -> Element<'_, Message> {
+    button(row![icons::ui("layout-grid", 14.0, SOFT), text("Layout").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
+        .padding([5, 10])
+        .style(theme::chip(tok().accent, app.layout_open))
+        .on_press(Message::LayoutMenu(!app.layout_open))
+        .into()
+}
+
+/// The ▦ Layout panel: arrangement, columns per row, card width and height (spec §7).
+fn layout_menu(b: &Board) -> Element<'_, Message> {
+    let l = b.layout;
+    let chip = |label: &'static str, on: bool, to: Option<Layout>| {
+        button(text(label).size(ts(12.0))).padding([3, 10]).style(theme::chip(tok().accent, on)).on_press_maybe(to.map(Message::SetLayout))
+    };
+    let lanes = l.swimlanes.is_some();
+    let mut arrange = row![].spacing(6).align_y(Alignment::Center);
+    for (mode, label) in [(LayoutMode::Row, "One row"), (LayoutMode::Wrap, "Rows"), (LayoutMode::Stack, "Stacked")] {
+        arrange = arrange.push(chip(label, l.mode == mode, (!lanes).then_some(Layout { mode, ..l })));
+    }
+    if lanes {
+        arrange = arrange.push(text("Swimlanes use one row").size(ts(12.0)).color(tok().muted));
+    } else if l.mode == LayoutMode::Wrap {
+        let n = per_row(&l) as u8;
+        let step = |n: u8| Some(Layout { per_row: n, ..l });
+        arrange = arrange
+            .push(Space::new().width(10))
+            .push(text("Columns per row").size(ts(12.0)).color(SOFT))
+            .push(chip("−", false, (n > 2).then(|| step(n - 1)).flatten()))
+            .push(text(n.to_string()).size(ts(13.0)))
+            .push(chip("+", false, (n < 6).then(|| step(n + 1)).flatten()));
+    }
+    let mut width = row![].spacing(6);
+    for (w, label) in [(CardWidth::S, "Narrow"), (CardWidth::M, "Normal"), (CardWidth::L, "Wide"), (CardWidth::Xl, "Extra wide")] {
+        width = width.push(chip(label, l.card_width == w, Some(Layout { card_width: w, ..l })));
+    }
+    let mut height = row![].spacing(6);
+    for (h, label) in [(CardHeight::Compact, "Compact"), (CardHeight::Comfortable, "Comfortable"), (CardHeight::Tall, "Tall")] {
+        height = height.push(chip(label, l.card_height == h, Some(Layout { card_height: h, ..l })));
+    }
+    let line = |name: &'static str, body: iced::widget::Row<'static, Message>| row![text(name).size(ts(12.0)).color(SOFT).width(110), body].align_y(Alignment::Center);
+    container(column![line("Arrangement", arrange), line("Card width", width), line("Card height", height)].spacing(10))
+        .padding(12)
+        .style(theme::panel)
+        .into()
 }
 
 /// The growing gap where a dragged column will land.
@@ -597,6 +681,33 @@ mod tests {
     use crate::app::tests::{add_card, board, test_app};
     use kanban_core::model::{Author, ChecklistItem, Comment};
     use kanban_core::ops::{CardPatch, Op};
+
+    #[test]
+    fn layout_menu_changes_are_saved_and_undoable() {
+        use kanban_core::model::{Layout, LayoutMode};
+        let (_d, mut app) = test_app();
+        let layout = Layout { mode: LayoutMode::Wrap, per_row: 4, ..board(&app).layout };
+        let _ = app.update(Message::SetLayout(layout));
+        assert_eq!((board(&app).layout.mode, board(&app).layout.per_row), (LayoutMode::Wrap, 4));
+        let id = app.current.clone().unwrap();
+        assert_eq!(app.store.load_board(&id).unwrap().board.layout.mode, LayoutMode::Wrap, "saved");
+        let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
+        assert_eq!(board(&app).layout.mode, LayoutMode::Row);
+    }
+
+    #[test]
+    fn per_row_out_of_range_is_clamped() {
+        use kanban_core::model::Layout;
+        let at = |n| per_row(&Layout { per_row: n, ..Layout::default() });
+        assert_eq!((at(0), at(1), at(2), at(6), at(9)), (2, 2, 2, 6, 6));
+    }
+
+    #[test]
+    fn rows_layout_chunks_columns() {
+        assert_eq!(row_ranges(5, 2), vec![0..2, 2..4, 4..5]);
+        assert_eq!(row_ranges(3, 3), vec![0..3]);
+        assert_eq!(row_ranges(0, 3), Vec::<std::ops::Range<usize>>::new());
+    }
 
     #[test]
     fn due_states() {

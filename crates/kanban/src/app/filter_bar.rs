@@ -49,7 +49,10 @@ impl App {
     pub(super) fn filter_msg(&mut self, m: Msg) {
         let f = &mut self.filter;
         match m {
-            Msg::Toggle => self.filter_open = !self.filter_open,
+            Msg::Toggle => {
+                self.filter_open = !self.filter_open;
+                self.layout_open = false;
+            }
             Msg::Close => self.filter_open = false,
             Msg::Priority(v) => toggle(&mut f.priorities, v),
             Msg::Type(v) => toggle(&mut f.types, v),

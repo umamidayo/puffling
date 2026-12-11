@@ -147,6 +147,7 @@ pub struct App {
     /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
     pub search_focused: bool,
     pub filter_open: bool,
+    pub layout_open: bool,
     pub tab: BoardTab,
     /// The archived card whose "Delete forever?" confirmation is showing.
     pub purge_ask: Option<String>,
@@ -218,6 +219,9 @@ pub enum Message {
     Archive(archive_view::Msg),
     Activity(activity_panel::Msg),
     SetLanes(Option<LaneBy>),
+    /// A Layout menu choice (undoable, saved with the board).
+    SetLayout(kanban_core::model::Layout),
+    LayoutMenu(bool),
     ToggleLane(Option<String>),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
@@ -296,6 +300,7 @@ impl App {
             filter: Default::default(),
             search_focused: false,
             filter_open: false,
+            layout_open: false,
             tab: BoardTab::Board,
             purge_ask: None,
             activity_open: false,
@@ -1200,6 +1205,8 @@ impl App {
                     self.column_menu = None;
                 } else if self.filter_open {
                     self.filter_open = false;
+                } else if self.layout_open {
+                    self.layout_open = false;
                 } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
                     self.filter.text = None;
                     self.search_focused = false;
@@ -1234,6 +1241,7 @@ impl App {
                 self.tab = t;
                 self.purge_ask = None;
                 self.filter_open = false;
+                self.layout_open = false;
             }
             Message::Archive(m) => self.archive_msg(m),
             Message::Activity(m) => self.activity_msg(m),
@@ -1242,6 +1250,15 @@ impl App {
                     let mut layout = ctx.board.layout;
                     layout.swimlanes = by;
                     self.run_op(Op::SetLayout { layout });
+                }
+            }
+            Message::SetLayout(layout) => {
+                self.run_op(Op::SetLayout { layout });
+            }
+            Message::LayoutMenu(open) => {
+                self.layout_open = open;
+                if open {
+                    self.filter_open = false;
                 }
             }
             Message::ToggleLane(key) => {
