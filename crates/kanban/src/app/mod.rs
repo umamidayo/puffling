@@ -1,6 +1,7 @@
 //! The application: state, messages, update and view.
 pub mod anim;
 pub mod board_view;
+pub mod card_editor;
 pub mod drag;
 pub mod keys;
 pub mod sidebar;
@@ -9,11 +10,11 @@ pub mod toasts;
 use crate::paths::data_dir;
 use crate::theme;
 use crate::icons;
-use iced::widget::{button, column, container, float, pin, row, stack, text};
+use iced::widget::{Space, button, center, column, container, float, mouse_area, opaque, pin, row, stack, text};
 use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
-use kanban_core::model::{Author, Card, Column, PALETTE};
+use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
 use kanban_core::ops::{BoardCtx, ColumnPatch, Op};
 use kanban_core::presets::Preset;
 use kanban_core::store::{Store, StoreError};
@@ -48,6 +49,22 @@ impl Editing {
     }
 }
 
+/// What a color picker will recolor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColorTarget {
+    Column(String),
+    Card(String),
+    Entry(kanban_core::model::EntryKind, String),
+}
+
+/// The dialog on top of the board (at most one).
+#[derive(Default)]
+pub enum Modal {
+    #[default]
+    None,
+    CardEditor(card_editor::State),
+}
+
 pub struct App {
     pub store: Store,
     /// (id, name) in sidebar order.
@@ -64,6 +81,7 @@ pub struct App {
     pub card_heights: HashMap<String, f32>,
     /// The card or board row under the pointer.
     pub hovered: Option<String>,
+    pub modal: Modal,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +109,10 @@ pub enum Message {
     Unhover(String),
     RawKey(keyboard::Key, keyboard::Modifiers),
     Key(keys::Action),
+    OpenCard(String),
+    Card(card_editor::Msg),
+    OpenColorPicker(ColorTarget),
+    CloseModal,
 }
 
 impl App {
@@ -113,6 +135,7 @@ impl App {
             cursor: Point::ORIGIN,
             card_heights: HashMap::new(),
             hovered: None,
+            modal: Modal::None,
         };
         app.refresh_boards();
         for (id, _) in &app.boards {
@@ -311,7 +334,7 @@ impl App {
         match outcome {
             Outcome::None | Outcome::Started => {}
             Outcome::Cancelled => self.anims.clear(),
-            Outcome::Click(Item::Card { id, .. }) => self.selected = Some(id),
+            Outcome::Click(Item::Card { id, .. }) => self.open_card(id),
             Outcome::Click(Item::Board { id, .. }) => {
                 if self.current.as_ref() != Some(&id) {
                     self.select_board(id);
@@ -341,6 +364,148 @@ impl App {
                 }
             }
         }
+    }
+
+    fn card(&self, id: &str) -> Option<&Card> {
+        let b = &self.ctx.as_ref()?.board;
+        let (c, i) = b.find_card(id)?;
+        Some(&b.columns[c].cards[i])
+    }
+
+    /// The newest 20 activity lines about a card.
+    fn card_history(&self, card_id: &str) -> Vec<(String, String)> {
+        let Some(board) = &self.current else { return Vec::new() };
+        let entries = kanban_core::activity::read(&self.store.activity_path(board)).unwrap_or_default();
+        entries.into_iter().rev().filter(|e| e.card_id.as_deref() == Some(card_id)).take(20).map(|e| (e.text, card_editor::ago(e.at))).collect()
+    }
+
+    fn open_card(&mut self, id: String) {
+        if let Some(card) = self.card(&id).cloned() {
+            self.selected = Some(id.clone());
+            self.editing = Editing::None;
+            self.modal = Modal::CardEditor(card_editor::State::new(&card, self.card_history(&id)));
+        }
+    }
+
+    fn card_msg(&mut self, msg: card_editor::Msg) {
+        use card_editor::Msg;
+        let Modal::CardEditor(s) = &mut self.modal else { return };
+        let id = s.card_id.clone();
+        match msg {
+            Msg::Title(v) => s.draft.title = v,
+            Msg::Description(a) => s.description.perform(a),
+            Msg::SetType(t) => s.draft.card_type = t,
+            Msg::SetPriority(p) => s.draft.priority = p,
+            Msg::ToggleTag(t) => match s.draft.tags.iter().position(|x| *x == t) {
+                Some(i) => {
+                    s.draft.tags.remove(i);
+                }
+                None => s.draft.tags.push(t),
+            },
+            Msg::SetColor(c) => s.draft.color = c,
+            Msg::Due(v) => s.due_text = v,
+            Msg::CheckToggle(i) => {
+                if let Some(item) = s.draft.checklist.get_mut(i) {
+                    item.done = !item.done;
+                }
+            }
+            Msg::CheckText(i, v) => {
+                if let Some(item) = s.draft.checklist.get_mut(i) {
+                    item.text = v;
+                }
+            }
+            Msg::CheckAdd => {
+                let t = std::mem::take(&mut s.new_check);
+                if !t.trim().is_empty() {
+                    s.draft.checklist.push(kanban_core::model::ChecklistItem { text: t.trim().to_string(), done: false });
+                }
+            }
+            Msg::CheckRemove(i) => {
+                if i < s.draft.checklist.len() {
+                    s.draft.checklist.remove(i);
+                }
+            }
+            Msg::NewCheck(v) => s.new_check = v,
+            Msg::NewComment(v) => s.new_comment = v,
+            Msg::PostComment => {
+                let t = std::mem::take(&mut s.new_comment);
+                if t.trim().is_empty() {
+                    return;
+                }
+                let comment = kanban_core::model::Comment { id: new_id(), author: Author::User, text: t.trim().to_string(), at: jiff::Timestamp::now() };
+                self.run_op(Op::AddComment { card_id: id.clone(), comment });
+                let history = self.card_history(&id);
+                if let Modal::CardEditor(s) = &mut self.modal {
+                    s.history = history;
+                }
+            }
+            Msg::StartNewEntry(kind) => s.inline_new = Some((kind, String::new())),
+            Msg::NewEntryName(v) => {
+                if let Some((_, value)) = &mut s.inline_new {
+                    *value = v;
+                }
+            }
+            Msg::CommitNewEntry => {
+                let Some((kind, name)) = s.inline_new.take() else { return };
+                let name = name.trim().to_string();
+                let Some(list) = self.ctx.as_ref().map(|c| c.board.settings.list(kind).to_vec()) else { return };
+                if name.is_empty() {
+                    return;
+                }
+                // An existing name is picked instead of duplicated.
+                let entry_id = match list.iter().find(|e| e.name.eq_ignore_ascii_case(&name)) {
+                    Some(e) => e.id.clone(),
+                    None => {
+                        let entry = card_editor::new_entry(&list, &name);
+                        let entry_id = entry.id.clone();
+                        if self.run_op(Op::AddEntry { kind, entry, index: list.len(), restore_on: Vec::new() }).is_none() {
+                            return;
+                        }
+                        entry_id
+                    }
+                };
+                if let Modal::CardEditor(s) = &mut self.modal {
+                    match kind {
+                        EntryKind::Type => s.draft.card_type = Some(entry_id),
+                        EntryKind::Priority => s.draft.priority = Some(entry_id),
+                        EntryKind::Tag => {
+                            if !s.draft.tags.contains(&entry_id) {
+                                s.draft.tags.push(entry_id);
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::Save => {
+                if !s.can_save() {
+                    return;
+                }
+                let op = card_editor::save_ops(&s.original, &s.finished());
+                self.modal = Modal::None;
+                if let Some(op) = op {
+                    self.run_op(op);
+                }
+            }
+            Msg::Cancel => self.modal = Modal::None,
+            Msg::Archive => {
+                self.modal = Modal::None;
+                self.run_op(Op::ArchiveCard { card_id: id });
+            }
+            Msg::Delete => {
+                self.modal = Modal::None;
+                self.run_op(Op::RemoveCard { card_id: id });
+            }
+        }
+    }
+
+    fn modal_layer(&self) -> Option<Element<'_, Message>> {
+        let b = &self.ctx.as_ref()?.board;
+        let dialog = match &self.modal {
+            Modal::None => return None,
+            Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).max_height(760.0),
+        };
+        let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
+        Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
     }
 
     pub fn text_focused(&self) -> bool {
@@ -393,7 +558,11 @@ impl App {
         match action {
             Action::Select(d) => self.select_dir(d),
             Action::Move(d) => self.move_dir(d),
-            Action::Edit => {}
+            Action::Edit => {
+                if let Some(id) = self.selected.clone() {
+                    self.open_card(id);
+                }
+            }
             Action::New => {
                 let b = self.ctx.as_ref().map(|c| &c.board);
                 let col = self.selected_pos().map(|(c, _)| c).unwrap_or(0);
@@ -409,7 +578,9 @@ impl App {
             Action::Undo => self.undo_last(false),
             Action::Redo => self.undo_last(true),
             Action::Escape => {
-                if self.text_focused() {
+                if !matches!(self.modal, Modal::None) {
+                    self.modal = Modal::None;
+                } else if self.text_focused() {
                     self.editing = Editing::None;
                 } else {
                     self.selected = None;
@@ -484,11 +655,15 @@ impl App {
                 if !self.drag.is_idle() {
                     return Task::none();
                 }
-                if let Some(action) = keys::map(&key, mods, self.text_focused(), false) {
+                if let Some(action) = keys::map(&key, mods, self.text_focused(), !matches!(self.modal, Modal::None)) {
                     return self.key_action(action);
                 }
             }
             Message::Key(action) => return self.key_action(action),
+            Message::OpenCard(id) => self.open_card(id),
+            Message::Card(m) => self.card_msg(m),
+            Message::OpenColorPicker(_) => {}
+            Message::CloseModal => self.modal = Modal::None,
             Message::Hover(id) => self.hovered = Some(id),
             Message::Unhover(id) => {
                 if self.hovered.as_ref() == Some(&id) {
@@ -533,6 +708,9 @@ impl App {
         let mut layers = stack![main];
         if let Some(ghost) = self.ghost() {
             layers = layers.push(ghost);
+        }
+        if let Some(modal) = self.modal_layer() {
+            layers = layers.push(modal);
         }
         layers.push(self.toast_layer()).into()
     }

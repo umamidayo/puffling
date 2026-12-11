@@ -229,6 +229,49 @@ pub fn side_row(selected: bool, hovered: bool) -> impl Fn(&Theme) -> container::
     }
 }
 
+/// A choice chip: filled in its color when chosen.
+pub fn chip(color: Color, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if on { alpha(color, 0.22) } else if hover { mix(MIDNIGHT.panel, MIDNIGHT.text, 0.06) } else { MIDNIGHT.bg };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: if on { color } else { SOFT },
+            border: border(if on { alpha(color, 0.7) } else { MIDNIGHT.line }, 1.0, 999.0),
+            ..Default::default()
+        }
+    }
+}
+
+/// A round color swatch button, ringed when chosen.
+pub fn swatch(color: Color, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: Some(color.into()),
+        border: border(
+            if on { MIDNIGHT.text } else if status == button::Status::Hovered { alpha(MIDNIGHT.text, 0.5) } else { Color::TRANSPARENT },
+            2.0,
+            999.0,
+        ),
+        ..Default::default()
+    }
+}
+
+/// The dimmed backdrop behind a dialog.
+pub fn scrim(_: &Theme) -> container::Style {
+    container::Style { background: Some(alpha(Color::BLACK, 0.55).into()), ..Default::default() }
+}
+
+/// A dialog surface.
+pub fn dialog(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(MIDNIGHT.panel.into()),
+        border: border(MIDNIGHT.line, 1.0, 14.0),
+        shadow: Shadow { color: alpha(Color::BLACK, 0.6), offset: Vector::new(0.0, 20.0), blur_radius: 50.0 },
+        text_color: Some(MIDNIGHT.text),
+        snap: true,
+    }
+}
+
 /// A text-only button in the accent color (toast "Undo").
 pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
     let c = mix(MIDNIGHT.accent, Color::WHITE, if status == button::Status::Hovered { 0.45 } else { 0.3 });
