@@ -2,6 +2,7 @@
 pub mod anim;
 pub mod board_view;
 pub mod drag;
+pub mod keys;
 pub mod sidebar;
 pub mod toasts;
 
@@ -18,6 +19,7 @@ use kanban_core::presets::Preset;
 use kanban_core::store::{Store, StoreError};
 use anim::Anims;
 use drag::{Drag, Item, Outcome, Target};
+use keys::{Action, Dir};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -87,6 +89,8 @@ pub enum Message {
     CardSize(String, f32),
     Hover(String),
     Unhover(String),
+    RawKey(keyboard::Key, keyboard::Modifiers),
+    Key(keys::Action),
 }
 
 impl App {
@@ -339,6 +343,82 @@ impl App {
         }
     }
 
+    pub fn text_focused(&self) -> bool {
+        self.editing != Editing::None
+    }
+
+    /// (column, index) of the selected card.
+    fn selected_pos(&self) -> Option<(usize, usize)> {
+        self.ctx.as_ref()?.board.find_card(self.selected.as_ref()?)
+    }
+
+    fn select_dir(&mut self, dir: Dir) {
+        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
+        let Some((c, i)) = self.selected_pos() else {
+            self.selected = b.columns.iter().find_map(|c| c.cards.first()).map(|c| c.id.clone());
+            return;
+        };
+        let pick = match dir {
+            Dir::Up => i.checked_sub(1).map(|i| (c, i)),
+            Dir::Down => (i + 1 < b.columns[c].cards.len()).then_some((c, i + 1)),
+            Dir::Left | Dir::Right => {
+                let next = |c: usize| if dir == Dir::Left { c.checked_sub(1) } else { Some(c + 1).filter(|n| *n < b.columns.len()) };
+                std::iter::successors(next(c), |c| next(*c))
+                    .find(|c| !b.columns[*c].cards.is_empty())
+                    .map(|c| (c, i.min(b.columns[c].cards.len() - 1)))
+            }
+        };
+        if let Some((c, i)) = pick {
+            self.selected = Some(b.columns[c].cards[i].id.clone());
+        }
+    }
+
+    fn move_dir(&mut self, dir: Dir) {
+        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
+        let Some((c, i)) = self.selected_pos() else { return };
+        let card_id = b.columns[c].cards[i].id.clone();
+        let target = match dir {
+            Dir::Up => i.checked_sub(1).map(|i| (c, i)),
+            Dir::Down => (i + 1 < b.columns[c].cards.len()).then_some((c, i + 1)),
+            Dir::Left => c.checked_sub(1).map(|c| (c, b.columns[c].cards.len())),
+            Dir::Right => (c + 1 < b.columns.len()).then(|| (c + 1, b.columns[c + 1].cards.len())),
+        };
+        if let Some((to, to_index)) = target {
+            let to_column = b.columns[to].id.clone();
+            self.run_op(Op::MoveCard { card_id, to_column, to_index });
+        }
+    }
+
+    fn key_action(&mut self, action: Action) -> Task<Message> {
+        match action {
+            Action::Select(d) => self.select_dir(d),
+            Action::Move(d) => self.move_dir(d),
+            Action::Edit => {}
+            Action::New => {
+                let b = self.ctx.as_ref().map(|c| &c.board);
+                let col = self.selected_pos().map(|(c, _)| c).unwrap_or(0);
+                if let Some(column) = b.and_then(|b| b.columns.get(col)) {
+                    return self.update(Message::StartEdit(Editing::NewCard { column_id: column.id.clone(), value: String::new() }));
+                }
+            }
+            Action::Delete => {
+                if let Some(id) = self.selected.clone() {
+                    return self.update(Message::DeleteCard(id));
+                }
+            }
+            Action::Undo => self.undo_last(false),
+            Action::Redo => self.undo_last(true),
+            Action::Escape => {
+                if self.text_focused() {
+                    self.editing = Editing::None;
+                } else {
+                    self.selected = None;
+                }
+            }
+        }
+        Task::none()
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::SelectBoard(id) => self.select_board(id),
@@ -400,6 +480,15 @@ impl App {
             Message::CardSize(id, h) => {
                 self.card_heights.insert(id, h);
             }
+            Message::RawKey(key, mods) => {
+                if !self.drag.is_idle() {
+                    return Task::none();
+                }
+                if let Some(action) = keys::map(&key, mods, self.text_focused(), false) {
+                    return self.key_action(action);
+                }
+            }
+            Message::Key(action) => return self.key_action(action),
             Message::Hover(id) => self.hovered = Some(id),
             Message::Unhover(id) => {
                 if self.hovered.as_ref() == Some(&id) {
@@ -411,7 +500,15 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut subs = Vec::new();
+        let mut subs = vec![iced::event::listen_with(|event, status, _| match event {
+            // Keys a focused text field used (typing) never become shortcuts; Escape always gets through.
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if status == iced::event::Status::Ignored || key == keyboard::Key::Named(keyboard::key::Named::Escape) =>
+            {
+                Some(Message::RawKey(key, modifiers))
+            }
+            _ => None,
+        })];
         if !self.toasts.items.is_empty() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
         }
