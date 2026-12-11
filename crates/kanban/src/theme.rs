@@ -108,6 +108,8 @@ pub fn panel(_: &Theme) -> container::Style {
 }
 
 pub const SEMIBOLD: Font = Font { weight: font::Weight::Semibold, ..Font::with_name("Segoe UI") };
+/// Monospace by name: the generic monospace font can draw `\\` as ₩ or ¥ on some systems.
+pub const MONO: Font = Font::with_name("Consolas");
 pub const MEDIUM: Font = Font { weight: font::Weight::Medium, ..Font::with_name("Segoe UI") };
 /// Secondary text, a step brighter than `muted`.
 pub const SOFT: Color = rgb(0x8b91a7);

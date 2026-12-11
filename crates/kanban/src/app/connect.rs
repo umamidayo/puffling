@@ -5,7 +5,7 @@ use crate::mcp::{connect as setup, status};
 use crate::prefs::Level;
 use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT, resolve};
 use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text};
-use iced::{Alignment, Element, Fill, Font, Task};
+use iced::{Alignment, Element, Fill, Task};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -131,7 +131,7 @@ fn copy_row<'a>(label: &'a str, value: String) -> Element<'a, Message> {
     column![
         text(label).size(12).color(SOFT),
         row![
-            container(text(value.clone()).size(12).font(Font::MONOSPACE)).padding([6, 10]).width(Fill).style(theme::code_box),
+            container(text(value.clone()).size(12).font(theme::MONO)).padding([6, 10]).width(Fill).style(theme::code_box),
             button(text("Copy").size(12)).padding([5, 12]).style(theme::button_ghost).on_press(msg(Msg::Copy(value))),
         ]
         .spacing(8)
