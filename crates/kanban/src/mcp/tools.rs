@@ -1,6 +1,10 @@
 //! Every MCP tool. Each is one core op (or a read), made as Claude.
 use super::{Server, out, resolve};
-use kanban_core::model::EntryKind;
+use kanban_core::activity::ActivityEntry;
+use kanban_core::ids::new_id;
+use kanban_core::model::{Card, ChecklistItem, Column, Comment, EntryKind, PALETTE};
+use kanban_core::ops::{CardPatch, ColumnPatch, Op};
+use kanban_core::presets::Preset;
 use kanban_core::ops::docs;
 use kanban_core::search::{DueFilter, Filter, matches};
 use rmcp::handler::server::wrapper::Parameters;
@@ -56,6 +60,168 @@ pub struct DocArg {
     pub board: String,
     /// Page title.
     pub title: String,
+}
+
+/// Lets JSON `null` ("clear it") differ from a missing field ("leave it").
+fn double<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+fn date(s: &str) -> Result<jiff::civil::Date, String> {
+    s.trim().parse().map_err(|_| format!("\"{s}\" isn't a date; use YYYY-MM-DD"))
+}
+
+/// `{"done": <activity text>}` plus any ids.
+fn done(e: &ActivityEntry, extra: serde_json::Value) -> ToolResult {
+    let mut v = serde_json::json!({"done": e.text});
+    if let (Some(m), serde_json::Value::Object(x)) = (v.as_object_mut(), extra) {
+        m.extend(x);
+    }
+    json(&v)
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct NewBoardArg {
+    pub name: String,
+    /// "software", "personal" or "simple" (default).
+    pub preset: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RenameBoardArg {
+    /// Board id or name.
+    pub board: String,
+    pub name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct AddColumnArg {
+    /// Board id or name.
+    pub board: String,
+    pub name: String,
+    /// 0-based; the end if left out.
+    pub position: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ColumnNameArg {
+    /// Board id or name.
+    pub board: String,
+    /// Column id or name.
+    pub column: String,
+    pub name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct MoveColumnArg {
+    /// Board id or name.
+    pub board: String,
+    /// Column id or name.
+    pub column: String,
+    /// 0-based final position.
+    pub position: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct WipArg {
+    /// Board id or name.
+    pub board: String,
+    /// Column id or name.
+    pub column: String,
+    /// 1 or more, or null to clear.
+    pub limit: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CheckItem {
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct NewCardArg {
+    /// Board id or name.
+    pub board: String,
+    /// Column id or name.
+    pub column: String,
+    pub title: String,
+    pub description: Option<String>,
+    /// Type id or name.
+    #[serde(rename = "type")]
+    pub card_type: Option<String>,
+    /// Priority id or name.
+    pub priority: Option<String>,
+    /// Tag ids or names.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// YYYY-MM-DD.
+    pub due: Option<String>,
+    /// 0-based; the end if left out.
+    pub position: Option<usize>,
+}
+
+/// Each field: leave it out to keep, `null` to clear (where clearing makes sense).
+#[derive(Deserialize, JsonSchema)]
+pub struct UpdateCardArg {
+    /// Board id or name.
+    pub board: String,
+    /// Card id or title.
+    pub card: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// Type id or name, or null.
+    #[serde(rename = "type", default, deserialize_with = "double")]
+    pub card_type: Option<Option<String>>,
+    /// Priority id or name, or null.
+    #[serde(default, deserialize_with = "double")]
+    pub priority: Option<Option<String>>,
+    /// Replaces all tags (ids or names).
+    pub tags: Option<Vec<String>>,
+    /// A palette name or #rrggbb, or null.
+    #[serde(default, deserialize_with = "double")]
+    pub color: Option<Option<String>>,
+    /// YYYY-MM-DD, or null.
+    #[serde(default, deserialize_with = "double")]
+    pub due: Option<Option<String>>,
+    /// Replaces the whole checklist.
+    pub checklist: Option<Vec<CheckItem>>,
+    /// Doc page title, or null.
+    #[serde(default, deserialize_with = "double")]
+    pub linked_doc: Option<Option<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct MoveCardArg {
+    /// Board id or name.
+    pub board: String,
+    /// Card id or title.
+    pub card: String,
+    /// Target column id or name.
+    pub column: String,
+    /// 0-based final position in that column; the end if left out.
+    pub position: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CommentArg {
+    /// Board id or name.
+    pub board: String,
+    /// Card id or title.
+    pub card: String,
+    pub text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RestoreArg {
+    /// Board id or name.
+    pub board: String,
+    /// Archived card id or title.
+    pub card: String,
+    /// Column id or name; its old column if left out.
+    pub column: Option<String>,
+    /// 0-based; the end if left out.
+    pub position: Option<usize>,
 }
 
 fn ids(settings: &kanban_core::model::Settings, kind: EntryKind, keys: &[String]) -> Result<Vec<Option<String>>, String> {
@@ -148,6 +314,154 @@ impl Server {
         let markdown = docs::read_doc(&ctx.docs_dir, &title).map_err(|e| e.to_string())?;
         json(&serde_json::json!({"title": title, "markdown": markdown}))
     }
+
+    #[tool(description = "Create a board. Returns its id.")]
+    async fn create_board(&self, Parameters(a): Parameters<NewBoardArg>) -> ToolResult {
+        let preset = match a.preset.as_deref().map(|p| p.trim().to_lowercase()).as_deref() {
+            None | Some("") | Some("simple") => Preset::Simple,
+            Some("software") => Preset::Software,
+            Some("personal") => Preset::Personal,
+            Some(other) => return Err(format!("preset must be software, personal or simple, not \"{other}\"")),
+        };
+        let name = a.name.trim();
+        if name.is_empty() {
+            return Err("A board needs a name".into());
+        }
+        let id = self.store.create_board(name, preset).map_err(|e| e.to_string())?;
+        json(&serde_json::json!({"done": format!("Created board {name}"), "id": id}))
+    }
+
+    #[tool(description = "Rename a board.")]
+    async fn rename_board(&self, Parameters(a): Parameters<RenameBoardArg>) -> ToolResult {
+        let (id, _) = self.board(&a.board)?;
+        done(&self.exec(&id, Op::RenameBoard { name: a.name.trim().into() })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Add a column. Returns its id.")]
+    async fn add_column(&self, Parameters(a): Parameters<AddColumnArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let n = ctx.board.columns.len();
+        let column = Column {
+            id: new_id(),
+            name: a.name.trim().into(),
+            color: PALETTE[n % PALETTE.len()].into(),
+            icon: None,
+            wip_limit: None,
+            cards: Vec::new(),
+        };
+        let cid = column.id.clone();
+        done(&self.exec(&id, Op::AddColumn { column, index: a.position.unwrap_or(n) })?, serde_json::json!({"id": cid}))
+    }
+
+    #[tool(description = "Rename a column.")]
+    async fn rename_column(&self, Parameters(a): Parameters<ColumnNameArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let column_id = resolve::column(&ctx.board, &a.column)?;
+        let patch = ColumnPatch { name: Some(a.name.trim().into()), ..Default::default() };
+        done(&self.exec(&id, Op::UpdateColumn { column_id, patch })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Move a column to a 0-based position.")]
+    async fn move_column(&self, Parameters(a): Parameters<MoveColumnArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let column_id = resolve::column(&ctx.board, &a.column)?;
+        let to_index = a.position.min(ctx.board.columns.len().saturating_sub(1));
+        done(&self.exec(&id, Op::MoveColumn { column_id, to_index })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Set a column's WIP limit (soft: it warns, never blocks), or null to clear it.")]
+    async fn set_wip_limit(&self, Parameters(a): Parameters<WipArg>) -> ToolResult {
+        if a.limit == Some(0) {
+            return Err("WIP limit must be 1 or more, or null to clear".into());
+        }
+        let (id, ctx) = self.board(&a.board)?;
+        let column_id = resolve::column(&ctx.board, &a.column)?;
+        let patch = ColumnPatch { wip_limit: Some(a.limit), ..Default::default() };
+        done(&self.exec(&id, Op::UpdateColumn { column_id, patch })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Create a card. Returns its id.")]
+    async fn create_card(&self, Parameters(a): Parameters<NewCardArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let b = &ctx.board;
+        let column_id = resolve::column(b, &a.column)?;
+        let title = a.title.trim();
+        if title.is_empty() {
+            return Err("A card needs a title".into());
+        }
+        let mut card = Card::new(title, jiff::Timestamp::now());
+        card.description = a.description.unwrap_or_default();
+        card.card_type = a.card_type.map(|t| resolve::entry(&b.settings, EntryKind::Type, &t)).transpose()?;
+        card.priority = a.priority.map(|p| resolve::entry(&b.settings, EntryKind::Priority, &p)).transpose()?;
+        card.tags = a.tags.iter().map(|t| resolve::entry(&b.settings, EntryKind::Tag, t)).collect::<Result<_, _>>()?;
+        card.due = a.due.as_deref().map(date).transpose()?;
+        let len = b.columns[b.column_index(&column_id).ok_or("column vanished")?].cards.len();
+        let card_id = card.id.clone();
+        let op = Op::AddCard { column_id, index: a.position.unwrap_or(len), card };
+        done(&self.exec(&id, op)?, serde_json::json!({"id": card_id}))
+    }
+
+    #[tool(description = "Change any of a card's fields.")]
+    async fn update_card(&self, Parameters(a): Parameters<UpdateCardArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let s = &ctx.board.settings;
+        let card_id = resolve::card(&ctx.board, &a.card)?;
+        let entry = |kind, v: Option<Option<String>>| v.map(|o| o.map(|k| resolve::entry(s, kind, &k)).transpose()).transpose();
+        let patch = CardPatch {
+            title: a.title.map(|t| t.trim().to_string()),
+            description: a.description,
+            card_type: entry(EntryKind::Type, a.card_type)?,
+            priority: entry(EntryKind::Priority, a.priority)?,
+            color: a.color,
+            linked_doc: a.linked_doc,
+            tags: a.tags.map(|t| t.iter().map(|k| resolve::entry(s, EntryKind::Tag, k)).collect::<Result<_, _>>()).transpose()?,
+            due: a.due.map(|o| o.as_deref().map(date).transpose()).transpose()?,
+            checklist: a.checklist.map(|l| l.into_iter().map(|i| ChecklistItem { text: i.text, done: i.done }).collect()),
+        };
+        if patch == CardPatch::default() {
+            return Err("Nothing to change: give at least one field".into());
+        }
+        done(&self.exec(&id, Op::UpdateCard { card_id, patch })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Move a card to a column, at a 0-based final position (the end if left out).")]
+    async fn move_card(&self, Parameters(a): Parameters<MoveCardArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let b = &ctx.board;
+        let card_id = resolve::card(b, &a.card)?;
+        let to_column = resolve::column(b, &a.column)?;
+        let target = &b.columns[b.column_index(&to_column).ok_or("column vanished")?];
+        // The card leaves its own column first, so that column has one slot fewer.
+        let len = target.cards.len() - usize::from(target.cards.iter().any(|k| k.id == card_id));
+        let to_index = a.position.unwrap_or(len).min(len);
+        done(&self.exec(&id, Op::MoveCard { card_id, to_column, to_index })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Comment on a card as Claude.")]
+    async fn add_comment(&self, Parameters(a): Parameters<CommentArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let card_id = resolve::card(&ctx.board, &a.card)?;
+        if a.text.trim().is_empty() {
+            return Err("A comment needs text".into());
+        }
+        let comment = Comment { id: new_id(), author: kanban_core::model::Author::Claude, text: a.text, at: jiff::Timestamp::now() };
+        done(&self.exec(&id, Op::AddComment { card_id, comment })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Archive a card (it can be restored).")]
+    async fn archive_card(&self, Parameters(a): Parameters<CardArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let card_id = resolve::card(&ctx.board, &a.card)?;
+        done(&self.exec(&id, Op::ArchiveCard { card_id })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Bring an archived card back, to its old column unless one is given.")]
+    async fn restore_card(&self, Parameters(a): Parameters<RestoreArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let card_id = resolve::archived(&ctx.archive, &a.card)?;
+        let to_column = a.column.map(|c| resolve::column(&ctx.board, &c)).transpose()?;
+        done(&self.exec(&id, Op::RestoreCard { card_id, to_column, to_index: a.position })?, serde_json::json!({}))
+    }
 }
 
 #[cfg(test)]
@@ -216,5 +530,115 @@ mod read_tests {
         let doc = call(&c, "read_doc", json!({"board": "Work", "title": "notes"})).await.unwrap();
         assert_eq!(doc["markdown"], "# Hi\n");
         assert!(call(&c, "read_doc", json!({"board": "Work", "title": "Nope"})).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::super::test_client;
+    use super::super::tests::{call, seeded};
+    use kanban_core::model::{Author, Board};
+    use kanban_core::store::Store;
+    use serde_json::json;
+
+    fn board(dir: &std::path::Path, id: &str) -> Board {
+        Store::open(dir.to_path_buf(), Author::User).unwrap().load_board(id).unwrap().board
+    }
+
+    #[tokio::test]
+    async fn create_card_by_names_is_claudes() {
+        let (d, id) = seeded();
+        let b = board(d.path(), &id);
+        let (first, last) = (b.columns[0].name.clone(), b.columns.last().unwrap().name.clone());
+        let p0 = b.settings.priorities[0].name.clone();
+        let c = test_client(d.path()).await;
+        let r = call(&c, "create_card", json!({"board": "work", "column": first, "title": "New", "priority": p0, "due": "2026-12-20"})).await.unwrap();
+        let card = r["id"].as_str().unwrap().to_string();
+        assert!(r["done"].as_str().unwrap().contains("New"));
+        call(&c, "move_card", json!({"board": "Work", "card": "new", "column": last})).await.unwrap();
+        let b = board(d.path(), &id);
+        let k = &b.columns.last().unwrap().cards.last().unwrap();
+        assert_eq!(k.id, card);
+        assert_eq!(k.last_moved_by, Author::Claude);
+        assert_eq!(k.priority.as_deref(), Some(b.settings.priorities[0].id.as_str()));
+        let log = kanban_core::activity::read(&Store::open(d.path().to_path_buf(), Author::User).unwrap().activity_path(&id)).unwrap();
+        assert_eq!(log.last().unwrap().by, Author::Claude);
+    }
+
+    #[tokio::test]
+    async fn update_card_null_clears_due() {
+        let (d, id) = seeded();
+        let col = board(d.path(), &id).columns[0].name.clone();
+        let c = test_client(d.path()).await;
+        call(&c, "create_card", json!({"board": "Work", "column": col, "title": "T", "due": "2026-12-20", "description": "keep"})).await.unwrap();
+        call(&c, "update_card", json!({"board": "Work", "card": "T", "due": null, "title": "T2"})).await.unwrap();
+        let k = board(d.path(), &id).columns[0].cards[0].clone();
+        assert_eq!((k.title.as_str(), k.due, k.description.as_str()), ("T2", None, "keep"));
+        assert!(call(&c, "update_card", json!({"board": "Work", "card": "T2", "due": "tomorrow"})).await.is_err());
+        assert!(call(&c, "update_card", json!({"board": "Work", "card": "T2", "type": "nope"})).await.unwrap_err().starts_with("No type"));
+    }
+
+    #[tokio::test]
+    async fn move_card_position_and_append() {
+        let (d, id) = seeded();
+        let cols: Vec<String> = board(d.path(), &id).columns.iter().map(|c| c.name.clone()).collect();
+        let c = test_client(d.path()).await;
+        for t in ["a", "b", "c"] {
+            call(&c, "create_card", json!({"board": "Work", "column": cols[0], "title": t})).await.unwrap();
+        }
+        call(&c, "move_card", json!({"board": "Work", "card": "c", "column": cols[0], "position": 0})).await.unwrap();
+        call(&c, "move_card", json!({"board": "Work", "card": "a", "column": cols[1]})).await.unwrap();
+        call(&c, "move_card", json!({"board": "Work", "card": "b", "column": cols[1], "position": 99})).await.unwrap();
+        let b = board(d.path(), &id);
+        let titles = |i: usize| b.columns[i].cards.iter().map(|k| k.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(0), ["c"]);
+        assert_eq!(titles(1), ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn set_wip_limit_zero_refused() {
+        let (d, id) = seeded();
+        let c = test_client(d.path()).await;
+        let col = board(d.path(), &id).columns[1].name.clone();
+        let e = call(&c, "set_wip_limit", json!({"board": "Work", "column": col, "limit": 0})).await.unwrap_err();
+        assert!(e.contains("1 or more"), "{e}");
+        call(&c, "set_wip_limit", json!({"board": "Work", "column": col, "limit": 3})).await.unwrap();
+        assert_eq!(board(d.path(), &id).columns[1].wip_limit, Some(3));
+        call(&c, "set_wip_limit", json!({"board": "Work", "column": col, "limit": null})).await.unwrap();
+        assert_eq!(board(d.path(), &id).columns[1].wip_limit, None);
+    }
+
+    #[tokio::test]
+    async fn boards_columns_comments_archive() {
+        let (d, _) = seeded();
+        let c = test_client(d.path()).await;
+        let nb = call(&c, "create_board", json!({"name": "Home"})).await.unwrap()["id"].as_str().unwrap().to_string();
+        call(&c, "rename_board", json!({"board": "home", "name": "House"})).await.unwrap();
+        call(&c, "add_column", json!({"board": "House", "name": "Later", "position": 0})).await.unwrap();
+        call(&c, "rename_column", json!({"board": "House", "column": "later", "name": "Someday"})).await.unwrap();
+        call(&c, "move_column", json!({"board": "House", "column": "Someday", "position": 99})).await.unwrap();
+        call(&c, "create_card", json!({"board": "House", "column": "Someday", "title": "Paint"})).await.unwrap();
+        call(&c, "add_comment", json!({"board": "House", "card": "Paint", "text": "blue?"})).await.unwrap();
+        call(&c, "archive_card", json!({"board": "House", "card": "Paint"})).await.unwrap();
+        call(&c, "restore_card", json!({"board": "House", "card": "paint"})).await.unwrap();
+        let b = board(d.path(), &nb);
+        assert_eq!(b.name, "House");
+        let last = b.columns.last().unwrap();
+        assert_eq!(last.name, "Someday");
+        assert_eq!(last.cards[0].comments[0].author, Author::Claude);
+        assert!(call(&c, "create_board", json!({"name": "X", "preset": "weird"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn edits_are_undoable_by_user() {
+        let (d, id) = seeded();
+        let cols: Vec<String> = board(d.path(), &id).columns.iter().map(|c| c.name.clone()).collect();
+        let c = test_client(d.path()).await;
+        call(&c, "create_card", json!({"board": "Work", "column": cols[0], "title": "x"})).await.unwrap();
+        call(&c, "move_card", json!({"board": "Work", "card": "x", "column": cols[1]})).await.unwrap();
+        let user = Store::open(d.path().to_path_buf(), Author::User).unwrap();
+        let last = kanban_core::activity::read(&user.activity_path(&id)).unwrap().pop().unwrap();
+        user.undo(&id, &last.id).unwrap();
+        assert_eq!(board(d.path(), &id).columns[0].cards[0].title, "x");
     }
 }

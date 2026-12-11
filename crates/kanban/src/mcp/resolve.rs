@@ -43,6 +43,11 @@ pub fn kind_name(kind: EntryKind) -> &'static str {
     }
 }
 
+/// An archived card, by id or title.
+pub fn archived(archive: &[kanban_core::model::ArchivedCard], key: &str) -> Result<String, String> {
+    pick("archived card", key, archive.iter().map(|a| (a.card.id.as_str(), a.card.title.as_str())))
+}
+
 /// A doc page's exact title.
 pub fn doc(titles: &[String], key: &str) -> Result<String, String> {
     pick("doc", key, titles.iter().map(|t| (t.as_str(), t.as_str())))

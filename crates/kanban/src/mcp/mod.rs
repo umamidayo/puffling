@@ -45,6 +45,10 @@ impl Server {
         Ok((id, ctx))
     }
 
+    fn exec(&self, board_id: &str, op: kanban_core::ops::Op) -> Result<kanban_core::activity::ActivityEntry, String> {
+        self.store.execute(board_id, op).map_err(|e| e.to_string())
+    }
+
     #[cfg(test)]
     pub fn all_tool_names(&self) -> Vec<String> {
         self.router.list_all().into_iter().map(|t| t.name.to_string()).collect()
