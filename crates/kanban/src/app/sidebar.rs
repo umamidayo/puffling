@@ -94,6 +94,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let label = claude_pill_label(&app.mcp_status, jiff::Timestamp::now());
     let dot = if label == CONNECTED { tok().accent } else { tok().muted };
     let pill = row![container(Space::new().width(7).height(7)).style(theme::dot(dot)), text(label).size(ts(12.0))].spacing(8).align_y(Alignment::Center);
-    list = list.push(button(pill).padding([6, 12]).style(theme::chip(tok().accent, label == CONNECTED)).on_press(Message::OpenConnect));
+    let prefs = button(icons::ui("sliders-horizontal", 15.0, SOFT)).padding([6, 8]).style(theme::button_ghost).on_press(Message::OpenPrefs);
+    let pill = button(pill).padding([6, 12]).style(theme::chip(tok().accent, label == CONNECTED)).on_press(Message::OpenConnect);
+    list = list.push(row![pill, Space::new().width(Fill), prefs].align_y(Alignment::Center));
     container(list).width(WIDTH).height(Fill).padding([18, 12]).style(theme::sidebar).into()
 }

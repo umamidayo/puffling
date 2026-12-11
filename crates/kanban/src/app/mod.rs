@@ -9,6 +9,7 @@ pub mod filter_bar;
 pub mod context_menu;
 pub mod drag;
 pub mod keys;
+pub mod preferences;
 pub mod settings;
 pub mod sidebar;
 pub mod titlebar;
@@ -64,6 +65,8 @@ impl Editing {
 /// What a color picker will recolor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColorTarget {
+    /// The app-wide accent (Preferences).
+    Accent,
     Column(String),
     Card(String),
     Entry(kanban_core::model::EntryKind, String),
@@ -103,6 +106,7 @@ pub enum Modal {
     IconPicker { target: IconTarget, picker: icon_picker::State, back: Option<Box<Modal>> },
     Settings(settings::State),
     Connect(connect::State),
+    Preferences(preferences::State),
 }
 
 pub struct App {
@@ -207,6 +211,8 @@ pub enum Message {
     CloseModal,
     OpenConnect,
     Connect(connect::Msg),
+    OpenPrefs,
+    Prefs(preferences::Msg),
     SearchChanged(String),
     Filter(filter_bar::Msg),
     Tab(BoardTab),
@@ -784,8 +790,15 @@ impl App {
     }
 
     fn open_color_picker(&mut self, target: ColorTarget) {
+        if target == ColorTarget::Accent {
+            let picker = color_picker::State::new(self.prefs.accent.as_deref());
+            let back = self.take_back();
+            self.modal = Modal::ColorPicker { target, picker, back };
+            return;
+        }
         let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
         let current = match (&target, &self.modal) {
+            (ColorTarget::Accent, _) => None,
             (ColorTarget::Card(id), Modal::CardEditor(e)) if e.card_id == *id => e.draft.color.clone(),
             (ColorTarget::Card(id), _) => self.card(id).and_then(|c| c.color.clone()),
             (ColorTarget::Column(id), _) => b.columns.iter().find(|c| c.id == *id).map(|c| c.color.clone()),
@@ -898,6 +911,12 @@ impl App {
             (None, _) => {}
         }
         let op = match (target, value) {
+            // Clear means the theme's own accent.
+            (ColorTarget::Accent, accent) => {
+                self.prefs.accent = accent;
+                self.save_prefs();
+                return self.apply_look();
+            }
             (ColorTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
             (ColorTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
             (ColorTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
@@ -1006,6 +1025,7 @@ impl App {
             Modal::IconPicker { picker, .. } => container(icon_picker::view(picker, self.store.data_dir())),
             Modal::Settings(s) => container(settings::view(self, s, b)).max_height(720.0),
             Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
+            Modal::Preferences(s) => container(preferences::view(self, s)),
         };
         let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
         Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
@@ -1313,6 +1333,8 @@ impl App {
                 self.modal = Modal::Connect(connect::State::default());
             }
             Message::Connect(m) => return self.connect_msg(m),
+            Message::OpenPrefs => self.modal = Modal::Preferences(preferences::State::default()),
+            Message::Prefs(m) => return self.prefs_msg(m),
             Message::ColumnMenu(id) => {
                 self.wip_text = id
                     .as_ref()

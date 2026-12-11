@@ -498,7 +498,7 @@ fn lanes_picker(b: &Board) -> Element<'_, Message> {
         }
     }
     let all = [None, Some(LaneBy::Priority), Some(LaneBy::Type), Some(LaneBy::Tag)].map(Choice);
-    pick_list(all, Some(Choice(b.layout.swimlanes)), |c| Message::SetLanes(c.0)).text_size(13).padding([5, 10]).into()
+    pick_list(all, Some(Choice(b.layout.swimlanes)), |c| Message::SetLanes(c.0)).text_size(ts(13.0)).padding([5, 10]).into()
 }
 
 fn add_column(app: &App) -> Element<'_, Message> {

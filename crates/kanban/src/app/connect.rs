@@ -208,7 +208,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     for (id, name) in &app.boards {
         let visible = !app.prefs.mcp.hidden_boards.contains(id);
         let id = id.clone();
-        boards = boards.push(checkbox(visible).label(name.as_str()).text_size(13).on_toggle(move |_| msg(Msg::ToggleBoard(id.clone()))));
+        boards = boards.push(checkbox(visible).label(name.as_str()).text_size(ts(13.0)).on_toggle(move |_| msg(Msg::ToggleBoard(id.clone()))));
     }
     let access = column![
         text("Claude's access").size(ts(14.0)).font(SEMIBOLD),
