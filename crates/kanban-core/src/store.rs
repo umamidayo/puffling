@@ -1,0 +1,318 @@
+//! The data folder: board index, locked load-apply-save, and the activity log.
+use crate::activity::{self, ActivityEntry};
+use crate::describe::{describe, kind};
+use crate::ids::new_id;
+use crate::model::{ArchivedCard, Author, Board};
+use crate::ops::{BoardCtx, Op, OpError, apply};
+use crate::presets::{Preset, default_columns};
+use crate::storage::{Lock, StorageError, load_json, save_json};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error(transparent)]
+    Op(#[from] OpError),
+    #[error("board {0} not found")]
+    BoardNotFound(String),
+    #[error("entry {0} was already undone")]
+    AlreadyUndone(String),
+    #[error("entry {0} can't be undone")]
+    NotUndoable(String),
+    #[error("recycle bin: {0}")]
+    Trash(String),
+}
+
+/// Ops on the board list itself, logged in `<data>/activity.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum RootOp {
+    CreateBoard { id: String },
+    DeleteBoard { id: String, index: usize },
+    MoveBoard { id: String, to_index: usize },
+    RestoreBoard { id: String, index: usize },
+}
+
+pub type RootEntry = ActivityEntry<RootOp>;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct BoardsIndex {
+    #[serde(default)]
+    pub order: Vec<String>,
+}
+
+/// Extra fields for an entry that undoes another.
+pub(crate) struct UndoMeta {
+    pub undoes: String,
+    pub text: String,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    by: Author,
+    write_id: String,
+}
+
+/// Board ids become folder names, and Claude supplies them over MCP: only plain ids are allowed.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+impl Store {
+    pub fn open(data_dir: PathBuf, by: Author) -> Result<Store, StoreError> {
+        std::fs::create_dir_all(&data_dir).map_err(StorageError::from)?;
+        let store = Store { dir: data_dir, by, write_id: new_id() };
+        if !store.index_path().exists() {
+            save_json(&store.index_path(), &BoardsIndex::default())?;
+        }
+        Ok(store)
+    }
+
+    pub fn write_id(&self) -> &str {
+        &self.write_id
+    }
+    pub fn data_dir(&self) -> &Path {
+        &self.dir
+    }
+    pub fn by(&self) -> Author {
+        self.by
+    }
+    pub fn board_dir(&self, id: &str) -> PathBuf {
+        self.dir.join("boards").join(id)
+    }
+    pub(crate) fn index_path(&self) -> PathBuf {
+        self.dir.join("boards.json")
+    }
+    pub(crate) fn root_lock(&self) -> PathBuf {
+        self.dir.join("boards.lock")
+    }
+    pub fn root_activity_path(&self) -> PathBuf {
+        self.dir.join("activity.jsonl")
+    }
+    pub fn activity_path(&self, id: &str) -> PathBuf {
+        self.board_dir(id).join("activity.jsonl")
+    }
+    pub(crate) fn board_lock(&self, id: &str) -> PathBuf {
+        self.board_dir(id).join("board.lock")
+    }
+    pub(crate) fn load_index(&self) -> Result<BoardsIndex, StoreError> {
+        match load_json(&self.index_path()) {
+            Err(StorageError::NotFound(_)) => Ok(BoardsIndex::default()),
+            other => Ok(other?),
+        }
+    }
+
+    /// Boards in sidebar order, as (id, name). Ids whose folder is missing are skipped.
+    pub fn list_boards(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let mut out = Vec::new();
+        for id in self.load_index()?.order {
+            match self.load_board(&id) {
+                Ok(ctx) => out.push((id, ctx.board.name)),
+                Err(StoreError::BoardNotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Read a board without locking (for display).
+    pub fn load_board(&self, id: &str) -> Result<BoardCtx, StoreError> {
+        if !valid_id(id) {
+            return Err(StoreError::BoardNotFound(id.into()));
+        }
+        let dir = self.board_dir(id);
+        let board: Board = match load_json(&dir.join("board.json")) {
+            Err(StorageError::NotFound(_)) => return Err(StoreError::BoardNotFound(id.into())),
+            other => other?,
+        };
+        let archive: Vec<ArchivedCard> = match load_json(&dir.join("archive.json")) {
+            Err(StorageError::NotFound(_)) => Vec::new(),
+            other => other?,
+        };
+        Ok(BoardCtx { board, archive, docs_dir: dir.join("docs") })
+    }
+
+    /// Apply `op` to a board under its lock, save what changed, and log it with its inverse.
+    pub fn execute(&self, board_id: &str, op: Op) -> Result<ActivityEntry, StoreError> {
+        self.load_board(board_id)?; // validates the id before any lock file is created
+        let _lock = Lock::acquire(&self.board_lock(board_id))?;
+        self.commit(board_id, op, None)
+    }
+
+    /// Body of `execute`; the caller holds the board lock.
+    pub(crate) fn commit(&self, board_id: &str, op: Op, undo: Option<UndoMeta>) -> Result<ActivityEntry, StoreError> {
+        let mut ctx = self.load_board(board_id)?;
+        let before = ctx.clone();
+        let (text, card_id) = describe(&op, &before);
+        let now = Timestamp::now();
+        let inverse = apply(&mut ctx, &op, self.by, now)?;
+        let dir = self.board_dir(board_id);
+        if ctx.board != before.board {
+            save_json(&dir.join("board.json"), &ctx.board)?;
+        }
+        if ctx.archive != before.archive {
+            save_json(&dir.join("archive.json"), &ctx.archive)?;
+        }
+        let (kind, text, undoes) = match undo {
+            Some(u) => ("undo".to_string(), u.text, Some(u.undoes)),
+            None => (kind(&op), text, None),
+        };
+        let entry = ActivityEntry { id: new_id(), at: now, by: self.by, write_id: self.write_id.clone(), text, card_id, kind, op, inverse, undoes };
+        activity::append(&self.activity_path(board_id), &entry)?;
+        Ok(entry)
+    }
+
+    fn log_root(&self, op: RootOp, inverse: Option<RootOp>, text: String, undoes: Option<String>) -> Result<RootEntry, StoreError> {
+        let kind = if undoes.is_some() { "undo".to_string() } else {
+            serde_json::to_value(&op).ok().and_then(|v| v["op"].as_str().map(String::from)).unwrap_or_default()
+        };
+        let entry = ActivityEntry { id: new_id(), at: Timestamp::now(), by: self.by, write_id: self.write_id.clone(), text, card_id: None, kind, op, inverse, undoes };
+        activity::append(&self.root_activity_path(), &entry)?;
+        Ok(entry)
+    }
+
+    fn board_name(&self, id: &str) -> String {
+        self.load_board(id).map_or_else(|_| id.to_string(), |c| c.board.name)
+    }
+
+    pub fn create_board(&self, name: &str, preset: Preset) -> Result<String, StoreError> {
+        let _lock = Lock::acquire(&self.root_lock())?;
+        let id = new_id();
+        let board = Board { id: id.clone(), name: name.into(), icon: None, settings: preset.settings(), layout: Default::default(), columns: default_columns() };
+        save_json(&self.board_dir(&id).join("board.json"), &board)?;
+        let mut index = self.load_index()?;
+        index.order.push(id.clone());
+        save_json(&self.index_path(), &index)?;
+        let inverse = RootOp::DeleteBoard { id: id.clone(), index: index.order.len() - 1 };
+        self.log_root(RootOp::CreateBoard { id: id.clone() }, Some(inverse), format!("Created board {name}"), None)?;
+        Ok(id)
+    }
+
+    pub fn delete_board(&self, id: &str) -> Result<RootEntry, StoreError> {
+        let _lock = Lock::acquire(&self.root_lock())?;
+        let text = format!("Deleted board {}", self.board_name(id));
+        let (op, inverse) = self.apply_root(&RootOp::DeleteBoard { id: id.into(), index: 0 })?;
+        self.log_root(op, inverse, text, None)
+    }
+
+    pub fn move_board(&self, id: &str, to_index: usize) -> Result<RootEntry, StoreError> {
+        let _lock = Lock::acquire(&self.root_lock())?;
+        let text = format!("Moved board {} to position {}", self.board_name(id), to_index + 1);
+        let (op, inverse) = self.apply_root(&RootOp::MoveBoard { id: id.into(), to_index })?;
+        self.log_root(op, inverse, text, None)
+    }
+
+    /// Perform a root op (caller holds the root lock). Returns the op as performed and its inverse.
+    pub(crate) fn apply_root(&self, op: &RootOp) -> Result<(RootOp, Option<RootOp>), StoreError> {
+        let mut index = self.load_index()?;
+        let pos = |index: &BoardsIndex, id: &str| index.order.iter().position(|b| b == id).ok_or_else(|| StoreError::BoardNotFound(id.into()));
+        let result = match op {
+            RootOp::DeleteBoard { id, .. } => {
+                let at = pos(&index, id)?;
+                if !valid_id(id) {
+                    return Err(StoreError::BoardNotFound(id.clone()));
+                }
+                trash::delete(self.board_dir(id)).map_err(|e| StoreError::Trash(e.to_string()))?;
+                index.order.remove(at);
+                (RootOp::DeleteBoard { id: id.clone(), index: at }, Some(RootOp::RestoreBoard { id: id.clone(), index: at }))
+            }
+            RootOp::RestoreBoard { id, index: at } => {
+                self.restore_from_bin(id)?;
+                index.order.insert((*at).min(index.order.len()), id.clone());
+                (op.clone(), Some(RootOp::DeleteBoard { id: id.clone(), index: *at }))
+            }
+            RootOp::MoveBoard { id, to_index } => {
+                let from = pos(&index, id)?;
+                let b = index.order.remove(from);
+                index.order.insert((*to_index).min(index.order.len()), b);
+                (op.clone(), Some(RootOp::MoveBoard { id: id.clone(), to_index: from }))
+            }
+            RootOp::CreateBoard { id } => return Err(StoreError::NotUndoable(id.clone())),
+        };
+        save_json(&self.index_path(), &index)?;
+        Ok(result)
+    }
+
+    fn restore_from_bin(&self, id: &str) -> Result<(), StoreError> {
+        let dir = self.board_dir(id);
+        let items: Vec<_> = trash::os_limited::list()
+            .map_err(|e| StoreError::Trash(e.to_string()))?
+            .into_iter()
+            .filter(|i| i.original_path() == dir)
+            .collect();
+        let Some(newest) = items.into_iter().max_by_key(|i| i.time_deleted) else {
+            return Err(StoreError::Trash(format!("board {id} is no longer in the Recycle Bin")));
+        };
+        trash::os_limited::restore_all([newest]).map_err(|e| StoreError::Trash(e.to_string()))
+    }
+
+    pub(crate) fn log_root_undo(&self, op: RootOp, inverse: Option<RootOp>, text: String, undoes: String) -> Result<RootEntry, StoreError> {
+        self.log_root(op, inverse, text, Some(undoes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activity;
+    use crate::model::{Author, Card};
+    use crate::ops::Op;
+    use crate::presets::Preset;
+
+    #[test]
+    fn execute_saves_and_logs_with_inverse() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::Claude).unwrap();
+        let b = s.create_board("Proj", Preset::Software).unwrap();
+        let col = s.load_board(&b).unwrap().board.columns[0].id.clone();
+        let e = s.execute(&b, Op::AddCard { column_id: col, index: 0, card: Card::new("Write docs", jiff::Timestamp::now()) }).unwrap();
+        assert_eq!(e.text, "Created “Write docs” in To Do");
+        assert_eq!(e.by, Author::Claude);
+        assert_eq!(e.write_id, s.write_id());
+        assert_eq!(e.kind, "add_card");
+        assert!(matches!(e.inverse, Some(Op::RemoveCard { .. })));
+        assert_eq!(s.load_board(&b).unwrap().board.columns[0].cards[0].title, "Write docs");
+        assert_eq!(activity::read(&s.board_dir(&b).join("activity.jsonl")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_execute_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        let b = s.create_board("P", Preset::Simple).unwrap();
+        let before = std::fs::read(s.board_dir(&b).join("board.json")).unwrap();
+        assert!(s.execute(&b, Op::RemoveCard { card_id: "x".into() }).is_err());
+        assert_eq!(std::fs::read(s.board_dir(&b).join("board.json")).unwrap(), before);
+        assert!(activity::read(&s.board_dir(&b).join("activity.jsonl")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_board_is_board_not_found() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        assert!(matches!(s.execute("nope", Op::RenameBoard { name: "x".into() }), Err(StoreError::BoardNotFound(_))));
+    }
+
+    #[test]
+    fn path_like_board_id_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().join("data"), Author::Claude).unwrap();
+        std::fs::create_dir_all(d.path().join("evil")).unwrap();
+        for id in ["../evil", "..\\evil", "a/b", ""] {
+            assert!(matches!(s.load_board(id), Err(StoreError::BoardNotFound(_))), "{id}");
+        }
+    }
+
+    #[test]
+    fn boards_list_in_order_and_move() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        let a = s.create_board("A", Preset::Simple).unwrap();
+        let b = s.create_board("B", Preset::Simple).unwrap();
+        s.move_board(&b, 0).unwrap();
+        assert_eq!(s.list_boards().unwrap(), vec![(b, "B".to_string()), (a, "A".to_string())]);
+    }
+}

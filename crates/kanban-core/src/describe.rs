@@ -1,0 +1,102 @@
+//! Human-readable activity text for an op, worded from the board as it was before the op.
+use crate::model::EntryKind;
+use crate::ops::{BoardCtx, Op};
+
+fn card_title(ctx: &BoardCtx, id: &str) -> String {
+    ctx.board.columns.iter().flat_map(|c| &c.cards).chain(ctx.archive.iter().map(|a| &a.card))
+        .find(|c| c.id == id)
+        .map_or_else(|| id.to_string(), |c| c.title.clone())
+}
+
+fn column_name(ctx: &BoardCtx, id: &str) -> String {
+    ctx.board.columns.iter().find(|c| c.id == id).map_or_else(|| id.to_string(), |c| c.name.clone())
+}
+
+fn card_column(ctx: &BoardCtx, card_id: &str) -> String {
+    ctx.board.find_card(card_id).map_or_else(String::new, |(ci, _)| ctx.board.columns[ci].name.clone())
+}
+
+fn kind_name(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Priority => "priority",
+        EntryKind::Type => "type",
+        EntryKind::Tag => "tag",
+    }
+}
+
+fn entry_name(ctx: &BoardCtx, kind: EntryKind, id: &str) -> String {
+    ctx.board.settings.list(kind).iter().find(|e| e.id == id).map_or_else(|| id.to_string(), |e| e.name.clone())
+}
+
+/// The op's tag, as stored in `ActivityEntry::kind`.
+pub fn kind(op: &Op) -> String {
+    serde_json::to_value(op).ok().and_then(|v| v["op"].as_str().map(String::from)).unwrap_or_default()
+}
+
+/// Activity text and the card it concerns, if any.
+pub fn describe(op: &Op, before: &BoardCtx) -> (String, Option<String>) {
+    use Op::*;
+    let card = |id: &String| Some(id.clone());
+    match op {
+        MoveCard { card_id, to_column, .. } => {
+            let (from, to) = (card_column(before, card_id), column_name(before, to_column));
+            let t = card_title(before, card_id);
+            let text = if from == to { format!("Reordered “{t}” in {from}") } else { format!("Moved “{t}” from {from} to {to}") };
+            (text, card(card_id))
+        }
+        AddCard { column_id, card: c, .. } => (format!("Created “{}” in {}", c.title, column_name(before, column_id)), Some(c.id.clone())),
+        RemoveCard { card_id } => (format!("Deleted “{}”", card_title(before, card_id)), card(card_id)),
+        UpdateCard { card_id, .. } => (format!("Edited “{}”", card_title(before, card_id)), card(card_id)),
+        AddComment { card_id, .. } => (format!("Commented on “{}”", card_title(before, card_id)), card(card_id)),
+        RemoveComment { card_id, .. } => (format!("Removed a comment on “{}”", card_title(before, card_id)), card(card_id)),
+        ArchiveCard { card_id } => (format!("Archived “{}”", card_title(before, card_id)), card(card_id)),
+        RestoreCard { card_id, .. } => (format!("Restored “{}”", card_title(before, card_id)), card(card_id)),
+        PurgeArchived { card_id } => (format!("Deleted “{}” forever", card_title(before, card_id)), card(card_id)),
+        AddColumn { column, .. } => (format!("Added column {}", column.name), None),
+        RemoveColumn { column_id } => (format!("Removed column {}", column_name(before, column_id)), None),
+        MoveColumn { column_id, to_index } => (format!("Moved column {} to position {}", column_name(before, column_id), to_index + 1), None),
+        UpdateColumn { column_id, .. } => (format!("Changed column {}", column_name(before, column_id)), None),
+        AddEntry { kind, entry, .. } => (format!("Added {} {}", kind_name(*kind), entry.name), None),
+        RemoveEntry { kind, entry_id } => (format!("Removed {} {}", kind_name(*kind), entry_name(before, *kind, entry_id)), None),
+        UpdateEntry { kind, entry_id, .. } => (format!("Changed {} {}", kind_name(*kind), entry_name(before, *kind, entry_id)), None),
+        MoveEntry { kind, .. } => (format!("Reordered {}s", kind_name(*kind)), None),
+        SetSettings { .. } => ("Replaced priorities, types and tags".into(), None),
+        SetLayout { .. } => ("Changed layout".into(), None),
+        RenameBoard { name } => (format!("Renamed board to {name}"), None),
+        SetBoardIcon { .. } => ("Changed board icon".into(), None),
+        WriteDoc { title, text: None } => (format!("Deleted doc {title}"), None),
+        WriteDoc { title, text: Some(_) } => {
+            let exists = crate::ops::docs::doc_path(&before.docs_dir, title).is_file();
+            (format!("{} doc {title}", if exists { "Edited" } else { "Created" }), None)
+        }
+        RenameDoc { from, to } => (format!("Renamed doc {from} to {to}"), None),
+        Batch { ops } => (format!("{} changes", ops.len()), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::Op;
+    use crate::ops::test_util::ctx;
+
+    #[test]
+    fn move_text_names_columns() {
+        let c = ctx();
+        let doing = c.board.columns[1].id.clone();
+        let (text, card) = describe(&Op::MoveCard { card_id: "a".into(), to_column: doing, to_index: 0 }, &c);
+        assert_eq!(text, "Moved “a” from To Do to Doing");
+        assert_eq!(card.as_deref(), Some("a"));
+        let todo = c.board.columns[0].id.clone();
+        assert_eq!(describe(&Op::MoveCard { card_id: "a".into(), to_column: todo, to_index: 1 }, &c).0, "Reordered “a” in To Do");
+    }
+
+    #[test]
+    fn column_and_doc_texts() {
+        let c = ctx();
+        let done = c.board.columns[2].id.clone();
+        assert_eq!(describe(&Op::MoveColumn { column_id: done, to_index: 0 }, &c).0, "Moved column Done to position 1");
+        assert_eq!(describe(&Op::WriteDoc { title: "Guide".into(), text: None }, &c).0, "Deleted doc Guide");
+        assert_eq!(describe(&Op::Batch { ops: vec![] }, &c).0, "0 changes");
+    }
+}
