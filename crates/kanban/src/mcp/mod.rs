@@ -2,6 +2,7 @@
 pub mod access;
 pub mod out;
 pub mod resolve;
+pub mod status;
 mod tools;
 
 use crate::prefs::Prefs;
@@ -21,12 +22,17 @@ pub struct Server {
     store: Arc<Store>,
     dir: PathBuf,
     router: Arc<ToolRouter<Server>>,
+    /// The connected client's (name, version) and when the heartbeat was last written.
+    seen: Arc<std::sync::Mutex<(String, String, Option<std::time::Instant>)>>,
 }
+
+/// How often a busy session rewrites the heartbeat.
+const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Server {
     pub fn new(dir: PathBuf) -> Result<Server, String> {
         let store = Store::open(dir.clone(), Author::Claude).map_err(|e| e.to_string())?;
-        Ok(Server { store: Arc::new(store), dir, router: Arc::new(Self::tools_router()) })
+        Ok(Server { store: Arc::new(store), dir, router: Arc::new(Self::tools_router()), seen: Default::default() })
     }
 
     /// Prefs are re-read on every request, so the Connect Claude window applies without a restart.
@@ -45,6 +51,16 @@ impl Server {
         Ok((id, ctx))
     }
 
+    /// Write the heartbeat now (`force`) or if the last write is over 30 s old. Failures don't matter.
+    fn heartbeat(&self, force: bool) {
+        let Ok(mut seen) = self.seen.lock() else { return };
+        if force || seen.2.is_none_or(|t| t.elapsed() >= HEARTBEAT) {
+            let name = if seen.0.is_empty() { "unknown".to_string() } else { seen.0.clone() };
+            let _ = status::record(&self.dir, &name, &seen.1, jiff::Timestamp::now());
+            seen.2 = Some(std::time::Instant::now());
+        }
+    }
+
     fn exec(&self, board_id: &str, op: kanban_core::ops::Op) -> Result<kanban_core::activity::ActivityEntry, String> {
         self.store.execute(board_id, op).map_err(|e| e.to_string())
     }
@@ -61,6 +77,16 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("kanban", env!("CARGO_PKG_VERSION")))
     }
 
+    async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
+        if let Some(info) = context.peer.peer_info()
+            && let Ok(mut seen) = self.seen.lock()
+        {
+            seen.0 = info.client_info.name.clone();
+            seen.1 = info.client_info.version.clone();
+        }
+        self.heartbeat(true);
+    }
+
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
         let level = self.prefs().mcp.level;
         let tools = self.router.list_all().into_iter().filter(|t| access::allowed(level, &t.name)).collect();
@@ -68,6 +94,7 @@ impl ServerHandler for Server {
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        self.heartbeat(false);
         // A client may call from a tool list cached before the level changed: refuse, don't trust the list.
         if !access::allowed(self.prefs().mcp.level, &request.name) {
             let msg = format!(
