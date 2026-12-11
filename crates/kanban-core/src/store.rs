@@ -22,6 +22,8 @@ pub enum StoreError {
     AlreadyUndone(String),
     #[error("entry {0} can't be undone")]
     NotUndoable(String),
+    #[error("can't undo “{0}”: it was changed again since")]
+    ChangedSince(String),
     #[error("recycle bin: {0}")]
     Trash(String),
 }
@@ -150,11 +152,12 @@ impl Store {
         let now = Timestamp::now();
         let inverse = apply(&mut ctx, &op, self.by, now)?;
         let dir = self.board_dir(board_id);
-        if ctx.board != before.board {
-            save_json(&dir.join("board.json"), &ctx.board)?;
-        }
+        // Archive first: if the second save fails, a card is in both files rather than in neither.
         if ctx.archive != before.archive {
             save_json(&dir.join("archive.json"), &ctx.archive)?;
+        }
+        if ctx.board != before.board {
+            save_json(&dir.join("board.json"), &ctx.board)?;
         }
         let (kind, text, undoes) = match undo {
             Some(u) => ("undo".to_string(), u.text, Some(u.undoes)),
@@ -304,6 +307,21 @@ mod tests {
         for id in ["../evil", "..\\evil", "a/b", ""] {
             assert!(matches!(s.load_board(id), Err(StoreError::BoardNotFound(_))), "{id}");
         }
+    }
+
+    #[test]
+    fn failed_archive_save_never_loses_card() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        let b = s.create_board("P", Preset::Simple).unwrap();
+        let col = s.load_board(&b).unwrap().board.columns[0].id.clone();
+        let mut c = Card::new("keep me", jiff::Timestamp::now());
+        c.id = "k".into();
+        s.execute(&b, Op::AddCard { column_id: col, index: 0, card: c }).unwrap();
+        std::fs::create_dir_all(s.board_dir(&b).join("archive.json.tmp")).unwrap(); // makes the archive save fail
+        assert!(s.execute(&b, Op::ArchiveCard { card_id: "k".into() }).is_err());
+        let ctx = s.load_board(&b).unwrap();
+        assert!(ctx.board.find_card("k").is_some() || ctx.archive.iter().any(|a| a.card.id == "k"));
     }
 
     #[test]

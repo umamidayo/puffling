@@ -55,9 +55,16 @@ pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
     }
 }
 
-/// Pretty JSON, written atomically.
+/// Pretty JSON, written atomically. If the file on disk is damaged, it is set aside as
+/// `<path>.corrupt-<unix seconds>` instead of being copied over the good `.bak`.
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), StorageError> {
     let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    if let Ok(current) = fs::read(path)
+        && serde_json::from_slice::<serde::de::IgnoredAny>(&current).is_err()
+    {
+        let aside = with_suffix(path, &format!(".corrupt-{}", jiff::Timestamp::now().as_second()));
+        fs::rename(path, aside)?;
+    }
     atomic_write(path, &bytes)
 }
 
@@ -105,6 +112,23 @@ mod tests {
         std::fs::write(&p, b"{ broken").unwrap();
         assert_eq!(load_json::<Vec<i32>>(&p).unwrap(), vec![1, 2]);
         assert_eq!(std::fs::read(&p).unwrap(), b"{ broken"); // untouched
+    }
+
+    #[test]
+    fn save_over_corrupt_file_keeps_good_bak() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.json");
+        save_json(&p, &vec![1, 2]).unwrap();
+        save_json(&p, &vec![3]).unwrap(); // bak = [1,2]
+        std::fs::write(&p, b"{ broken").unwrap();
+        save_json(&p, &vec![4]).unwrap();
+        save_json(&p, &vec![5]).unwrap();
+        assert_eq!(load_json::<Vec<i32>>(&d.path().join("x.json.bak")).unwrap(), vec![4]);
+        // the damaged file is kept aside, never thrown away
+        let kept: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("x.json.corrupt-")).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(d.path().join(&kept[0])).unwrap(), b"{ broken");
     }
 
     #[test]

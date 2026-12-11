@@ -34,17 +34,25 @@ fn base_text(text: &str) -> &str {
     text.strip_prefix("Undid: ").or_else(|| text.strip_prefix("Redid: ")).unwrap_or(text)
 }
 
-/// Checks an entry can be undone; returns the undo entry's text.
-fn check<O>(entries: &[ActivityEntry<O>], entry_id: &str) -> Result<String, StoreError> {
+/// Which entry to reverse when the user asks to undo `entry_id`, and the new entry's text.
+/// Undo links form a chain (change → undo → redo → …); reversing always acts on its newest
+/// member, so undoing a change that was undone and redone reverses the redo.
+fn check<'a, O>(entries: &'a [ActivityEntry<O>], entry_id: &str) -> Result<(&'a ActivityEntry<O>, String), StoreError> {
     let entry = entries.iter().find(|e| e.id == entry_id).ok_or_else(|| StoreError::NotUndoable(entry_id.into()))?;
-    if entry.inverse.is_none() {
-        return Err(StoreError::NotUndoable(entry_id.into()));
+    let mut head = entry;
+    while let Some(next) = entries.iter().rev().find(|e| e.undoes.as_deref() == Some(&head.id)) {
+        head = next;
     }
-    if undone_ids(entries).contains(entry_id) {
+    let flags = do_flags(entries);
+    // The request reverses `entry`'s effect; that effect is live only if the head has the same direction.
+    if flags[&head.id] != flags[&entry.id] {
         return Err(StoreError::AlreadyUndone(entry_id.into()));
     }
-    let verb = if do_flags(entries)[entry_id] { "Undid" } else { "Redid" };
-    Ok(format!("{verb}: {}", base_text(&entry.text)))
+    if head.inverse.is_none() {
+        return Err(StoreError::NotUndoable(entry_id.into()));
+    }
+    let verb = if flags[&head.id] { "Undid" } else { "Redid" };
+    Ok((head, format!("{verb}: {}", base_text(&head.text))))
 }
 
 fn last_undoable_in<O: Clone>(entries: &[ActivityEntry<O>], by: Author) -> Option<ActivityEntry<O>> {
@@ -71,9 +79,12 @@ impl Store {
         self.load_board(board_id)?;
         let _lock = Lock::acquire(&self.board_lock(board_id))?;
         let entries = activity::read(&self.activity_path(board_id))?;
-        let text = check(&entries, entry_id)?;
-        let inverse = entries.iter().find(|e| e.id == entry_id).and_then(|e| e.inverse.clone()).expect("checked");
-        self.commit(board_id, inverse, Some(UndoMeta { undoes: entry_id.into(), text }))
+        let (target, text) = check(&entries, entry_id)?;
+        if !crate::ops::still_current(&self.load_board(board_id)?, &target.op) {
+            return Err(StoreError::ChangedSince(base_text(&target.text).into()));
+        }
+        let inverse = target.inverse.clone().expect("checked");
+        self.commit(board_id, inverse, Some(UndoMeta { undoes: target.id.clone(), text }))
     }
 
     /// The change Ctrl+Z would undo: `by`'s newest change (or redo) that isn't undone.
@@ -90,10 +101,9 @@ impl Store {
     pub fn undo_root(&self, entry_id: &str) -> Result<RootEntry, StoreError> {
         let _lock = Lock::acquire(&self.root_lock())?;
         let entries = activity::read_as::<RootOp>(&self.root_activity_path())?;
-        let text = check(&entries, entry_id)?;
-        let inverse = entries.iter().find(|e| e.id == entry_id).and_then(|e| e.inverse.clone()).expect("checked");
-        let (op, inv) = self.apply_root(&inverse)?;
-        self.log_root_undo(op, inv, text, entry_id.into())
+        let (target, text) = check(&entries, entry_id)?;
+        let (op, inv) = self.apply_root(target.inverse.as_ref().expect("checked"))?;
+        self.log_root_undo(op, inv, text, target.id.clone())
     }
 }
 
@@ -206,6 +216,43 @@ mod tests {
         s.undo(&b, &e.id).unwrap();
         s.execute(&b, Op::RenameBoard { name: "New".into() }).unwrap();
         assert!(s.last_redoable(&b, Author::User).unwrap().is_none());
+    }
+
+    #[test]
+    fn activity_undo_of_redone_entry_keeps_ctrl_z_working() {
+        let (_d, s, b, cols) = setup();
+        let a = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        let u1 = s.undo(&b, &s.last_undoable(&b, Author::User).unwrap().unwrap().id).unwrap();
+        assert_eq!(u1.undoes.as_deref(), Some(&*a.id));
+        s.undo(&b, &s.last_redoable(&b, Author::User).unwrap().unwrap().id).unwrap(); // redo
+        s.undo(&b, &a.id).unwrap(); // Activity panel: undo the original entry
+        assert_eq!(s.load_board(&b).unwrap().board.find_card("a").unwrap().0, 0);
+        assert!(matches!(s.undo(&b, &a.id), Err(StoreError::AlreadyUndone(_))));
+        // Ctrl+Z now targets the change before A (adding card b), not the stale redo
+        let next = s.last_undoable(&b, Author::User).unwrap().unwrap();
+        assert_eq!(next.kind, "add_card");
+        s.undo(&b, &next.id).unwrap();
+    }
+
+    #[test]
+    fn undo_refuses_when_field_changed_since() {
+        let (d, s, b, _) = setup();
+        let item = |t: &str, done| crate::model::ChecklistItem { text: t.into(), done };
+        let claude = Store::open(d.path().into(), Author::Claude).unwrap();
+        let tick = claude.execute(&b, Op::UpdateCard { card_id: "a".into(), patch: CardPatch { checklist: Some(vec![item("x", true)]), ..Default::default() } }).unwrap();
+        s.execute(&b, Op::UpdateCard { card_id: "a".into(), patch: CardPatch { checklist: Some(vec![item("x", true), item("y", false)]), ..Default::default() } }).unwrap();
+        assert!(matches!(s.undo(&b, &tick.id), Err(StoreError::ChangedSince(_))));
+        assert_eq!(s.load_board(&b).unwrap().board.columns[0].cards[0].checklist.len(), 2);
+    }
+
+    #[test]
+    fn undo_field_ok_when_other_field_changed() {
+        let (_d, s, b, _) = setup();
+        let t = s.execute(&b, Op::UpdateCard { card_id: "a".into(), patch: CardPatch { title: Some("T".into()), ..Default::default() } }).unwrap();
+        s.execute(&b, Op::UpdateCard { card_id: "a".into(), patch: CardPatch { description: Some("D".into()), ..Default::default() } }).unwrap();
+        s.undo(&b, &t.id).unwrap();
+        let card = s.load_board(&b).unwrap().board.columns[0].cards[0].clone();
+        assert_eq!((card.title.as_str(), card.description.as_str()), ("a", "D"));
     }
 
     #[test]

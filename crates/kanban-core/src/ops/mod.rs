@@ -120,6 +120,29 @@ pub enum Op {
     Batch { ops: Vec<Op> },
 }
 
+/// Whether the fields `op` set still hold the values it set. Undoing an op whose fields were changed
+/// again since would overwrite that later change, so undo refuses instead.
+pub fn still_current(ctx: &BoardCtx, op: &Op) -> bool {
+    macro_rules! same {
+        ($patch:expr, $target:expr, $($f:ident),*) => { true $( && $patch.$f.as_ref().is_none_or(|v| *v == $target.$f) )* };
+    }
+    match op {
+        Op::UpdateCard { card_id, patch } => ctx.board.find_card(card_id).is_none_or(|(ci, ki)| {
+            let card = &ctx.board.columns[ci].cards[ki];
+            same!(patch, card, title, description, card_type, priority, color, linked_doc, tags, due, checklist)
+        }),
+        Op::UpdateColumn { column_id, patch } => ctx.board.column_index(column_id)
+            .is_none_or(|i| same!(patch, ctx.board.columns[i], name, color, icon, wip_limit)),
+        Op::UpdateEntry { kind, entry_id, name, color, icon } => ctx.board.settings.list(*kind).iter()
+            .find(|e| e.id == *entry_id)
+            .is_none_or(|e| name.as_ref().is_none_or(|v| *v == e.name) && color.as_ref().is_none_or(|v| *v == e.color) && icon.as_ref().is_none_or(|v| *v == e.icon)),
+        Op::SetLayout { layout } => ctx.board.layout == *layout,
+        Op::SetSettings { settings } => ctx.board.settings == *settings,
+        Op::Batch { ops } => ops.iter().all(|o| still_current(ctx, o)),
+        _ => true,
+    }
+}
+
 pub(crate) fn check_color(c: &str) -> Result<(), OpError> {
     if crate::model::is_valid_color(c) { Ok(()) } else { Err(OpError::Invalid(format!("{c} is not a palette color or #rrggbb"))) }
 }
