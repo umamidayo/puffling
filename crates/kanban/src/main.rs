@@ -10,6 +10,7 @@ fn main() -> iced::Result {
             .title("Kanban")
             .theme(|_: &app::App| theme::app_theme())
             .default_font(Font::with_name("Segoe UI"))
+            .subscription(app::App::subscription)
             .window_size((1280.0, 800.0))
             .run(),
         Some("mcp") => {

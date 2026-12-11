@@ -1,38 +1,491 @@
 //! The application: state, messages, update and view.
+pub mod toasts;
+
 use crate::paths::data_dir;
 use crate::theme;
 use iced::widget::{container, text};
-use iced::{Element, Fill, Task};
-use kanban_core::model::Author;
-use kanban_core::ops::BoardCtx;
+use iced::{Element, Fill, Subscription, Task};
+use kanban_core::activity::ActivityEntry;
+use kanban_core::ids::new_id;
+use kanban_core::model::{Author, Card, Column, PALETTE};
+use kanban_core::ops::{BoardCtx, ColumnPatch, Op};
 use kanban_core::presets::Preset;
-use kanban_core::store::Store;
+use kanban_core::store::{Store, StoreError};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use toasts::{Toasts, UndoTarget};
+
+/// An inline text field that is open right now (at most one).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Editing {
+    #[default]
+    None,
+    ColumnName { column_id: String, value: String },
+    BoardName { board_id: String, value: String },
+    NewCard { column_id: String, value: String },
+    NewColumn { value: String },
+}
+
+impl Editing {
+    fn value_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Editing::None => None,
+            Editing::ColumnName { value, .. }
+            | Editing::BoardName { value, .. }
+            | Editing::NewCard { value, .. }
+            | Editing::NewColumn { value } => Some(value),
+        }
+    }
+}
 
 pub struct App {
     pub store: Store,
+    /// (id, name) in sidebar order.
+    pub boards: Vec<(String, String)>,
+    pub current: Option<String>,
     pub ctx: Option<BoardCtx>,
+    pub selected: Option<String>,
+    pub editing: Editing,
+    pub toasts: Toasts,
 }
 
 #[derive(Debug, Clone)]
-pub enum Message {}
+pub enum Message {
+    SelectBoard(String),
+    AddBoard,
+    DeleteBoard(String),
+    StartEdit(Editing),
+    EditChanged(String),
+    CommitEdit,
+    CancelEdit,
+    SelectCard(Option<String>),
+    DeleteCard(String),
+    Undo,
+    Redo,
+    UndoToast(u64),
+    DismissToast(u64),
+    Tick(Instant),
+}
 
 impl App {
     pub fn boot() -> (App, Task<Message>) {
-        let store = Store::open(data_dir(), Author::User).expect("open data folder");
-        if store.list_boards().map(|b| b.is_empty()).unwrap_or(true) {
-            store.create_board("My board", Preset::Software).expect("create first board");
+        App::open(data_dir())
+    }
+
+    pub fn open(dir: PathBuf) -> (App, Task<Message>) {
+        let store = Store::open(dir, Author::User).expect("open data folder");
+        let mut app = App {
+            store,
+            boards: Vec::new(),
+            current: None,
+            ctx: None,
+            selected: None,
+            editing: Editing::None,
+            toasts: Toasts::default(),
+        };
+        app.refresh_boards();
+        for (id, _) in &app.boards {
+            let _ = app.store.trim_activity(id);
         }
-        let first = store.list_boards().ok().and_then(|b| b.into_iter().next()).map(|b| b.0);
-        let ctx = first.and_then(|id| store.load_board(&id).ok());
-        (App { store, ctx }, Task::none())
+        app.select_fallback();
+        (app, Task::none())
+    }
+
+    fn refresh_boards(&mut self) {
+        match self.store.list_boards() {
+            Ok(b) => self.boards = b,
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Select the first board, creating "My board" when there is none.
+    fn select_fallback(&mut self) {
+        if self.boards.is_empty() {
+            match self.store.create_board("My board", Preset::Software) {
+                Ok(_) => self.refresh_boards(),
+                Err(e) => return self.error(e),
+            }
+        }
+        if let Some((id, _)) = self.boards.first().cloned() {
+            self.select_board(id);
+        }
+    }
+
+    fn select_board(&mut self, id: String) {
+        match self.store.load_board_checked(&id) {
+            Ok((ctx, from_backup)) => {
+                if from_backup {
+                    let msg = format!("“{}” was damaged on disk; loaded the last good copy", ctx.board.name);
+                    self.toasts.push(msg, None, true, Instant::now());
+                }
+                self.ctx = Some(ctx);
+                self.current = Some(id);
+                self.selected = None;
+                self.editing = Editing::None;
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn reload(&mut self) {
+        if let Some(id) = self.current.clone() {
+            match self.store.load_board(&id) {
+                Ok(ctx) => self.ctx = Some(ctx),
+                Err(StoreError::BoardNotFound(_)) => {
+                    self.refresh_boards();
+                    self.select_fallback();
+                }
+                Err(e) => self.error(e),
+            }
+        }
+    }
+
+    fn error(&mut self, e: impl std::fmt::Display) {
+        self.toasts.push(e.to_string(), None, true, Instant::now());
+    }
+
+    /// Every data change in the UI goes through here (or `run_op_on`).
+    pub fn run_op(&mut self, op: Op) -> Option<ActivityEntry> {
+        let id = self.current.clone()?;
+        self.run_op_on(&id, op)
+    }
+
+    pub fn run_op_on(&mut self, board_id: &str, op: Op) -> Option<ActivityEntry> {
+        let result = self.store.execute(board_id, op);
+        self.reload();
+        match result {
+            Ok(entry) => {
+                let undo = UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() };
+                self.toasts.push(entry.text.clone(), Some(undo), false, Instant::now());
+                Some(entry)
+            }
+            Err(e) => {
+                self.error(e);
+                None
+            }
+        }
+    }
+
+    pub fn undo_entry(&mut self, board_id: String, entry_id: String) {
+        let result = self.store.undo(&board_id, &entry_id);
+        self.reload();
+        match result {
+            Ok(e) => {
+                let undo = UndoTarget::Board { board_id, entry_id: e.id.clone() };
+                self.toasts.push(e.text, Some(undo), false, Instant::now());
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn undo_root(&mut self, entry_id: &str) {
+        let result = self.store.undo_root(entry_id);
+        self.refresh_boards();
+        match result {
+            Ok(e) => {
+                self.toasts.push(e.text, None, false, Instant::now());
+                if self.current.as_ref().is_none_or(|c| !self.boards.iter().any(|(id, _)| id == c)) {
+                    self.select_fallback();
+                }
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn undo_last(&mut self, redo: bool) {
+        let Some(board) = self.current.clone() else { return };
+        let found = if redo {
+            self.store.last_redoable(&board, Author::User)
+        } else {
+            self.store.last_undoable(&board, Author::User)
+        };
+        match found {
+            Ok(Some(e)) => self.undo_entry(board, e.id),
+            Ok(None) => self.error(if redo { "Nothing to redo" } else { "Nothing to undo" }),
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn commit_edit(&mut self) {
+        let editing = std::mem::take(&mut self.editing);
+        let Some(board) = self.ctx.as_ref().map(|c| &c.board) else { return };
+        let op = match editing {
+            Editing::None => return,
+            Editing::ColumnName { value, .. }
+            | Editing::BoardName { value, .. }
+            | Editing::NewCard { value, .. }
+            | Editing::NewColumn { value }
+                if value.trim().is_empty() =>
+            {
+                return;
+            }
+            Editing::ColumnName { column_id, value } => {
+                let name = value.trim().to_string();
+                if board.columns.iter().any(|c| c.id == column_id && c.name == name) {
+                    return;
+                }
+                Op::UpdateColumn { column_id, patch: ColumnPatch { name: Some(name), ..Default::default() } }
+            }
+            Editing::BoardName { board_id, value } => {
+                let name = value.trim().to_string();
+                if self.boards.iter().any(|(id, n)| *id == board_id && *n == name) {
+                    return;
+                }
+                self.run_op_on(&board_id, Op::RenameBoard { name });
+                self.refresh_boards();
+                return;
+            }
+            Editing::NewCard { column_id, value } => {
+                let Some(col) = board.columns.iter().find(|c| c.id == column_id) else { return };
+                let card = Card::new(value.trim(), jiff::Timestamp::now());
+                Op::AddCard { column_id, index: col.cards.len(), card }
+            }
+            Editing::NewColumn { value } => {
+                let color = PALETTE[board.columns.len() % PALETTE.len()].to_string();
+                let column = Column {
+                    id: new_id(),
+                    name: value.trim().to_string(),
+                    color,
+                    icon: None,
+                    wip_limit: None,
+                    cards: Vec::new(),
+                };
+                Op::AddColumn { column, index: board.columns.len() }
+            }
+        };
+        self.run_op(op);
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        match message {}
+        match message {
+            Message::SelectBoard(id) => self.select_board(id),
+            Message::AddBoard => match self.store.create_board("New board", Preset::Software) {
+                Ok(id) => {
+                    self.refresh_boards();
+                    self.select_board(id.clone());
+                    self.editing = Editing::BoardName { board_id: id, value: "New board".into() };
+                }
+                Err(e) => self.error(e),
+            },
+            Message::DeleteBoard(id) => {
+                match self.store.delete_board(&id) {
+                    Ok(entry) => {
+                        self.toasts.push(entry.text, Some(UndoTarget::Root(entry.id)), false, Instant::now());
+                    }
+                    Err(e) => self.error(e),
+                }
+                self.refresh_boards();
+                if self.current.as_deref() == Some(id.as_str()) {
+                    self.select_fallback();
+                }
+            }
+            Message::StartEdit(e) => self.editing = e,
+            Message::EditChanged(v) => {
+                if let Some(value) = self.editing.value_mut() {
+                    *value = v;
+                }
+            }
+            Message::CommitEdit => self.commit_edit(),
+            Message::CancelEdit => self.editing = Editing::None,
+            Message::SelectCard(id) => self.selected = id,
+            Message::DeleteCard(card_id) => {
+                if self.selected.as_ref() == Some(&card_id) {
+                    self.selected = None;
+                }
+                self.run_op(Op::RemoveCard { card_id });
+            }
+            Message::Undo => self.undo_last(false),
+            Message::Redo => self.undo_last(true),
+            Message::UndoToast(id) => match self.toasts.take(id).and_then(|t| t.undo) {
+                Some(UndoTarget::Board { board_id, entry_id }) => self.undo_entry(board_id, entry_id),
+                Some(UndoTarget::Root(entry_id)) => self.undo_root(&entry_id),
+                None => {}
+            },
+            Message::DismissToast(id) => {
+                self.toasts.take(id);
+            }
+            Message::Tick(now) => self.toasts.expire(now),
+        }
+        Task::none()
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        if self.toasts.items.is_empty() {
+            Subscription::none()
+        } else {
+            iced::time::every(Duration::from_millis(500)).map(Message::Tick)
+        }
     }
 
     pub fn view(&self) -> Element<'_, Message> {
         let name = self.ctx.as_ref().map_or("", |c| c.board.name.as_str());
         container(text(name).size(20)).padding(24).width(Fill).height(Fill).style(theme::main_area).into()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use kanban_core::model::{ChecklistItem, Card};
+    use kanban_core::ops::{CardPatch, Op};
+
+    pub fn test_app() -> (tempfile::TempDir, App) {
+        let d = tempfile::tempdir().unwrap();
+        let app = App::open(d.path().to_path_buf()).0;
+        (d, app)
+    }
+    pub fn board(app: &App) -> &kanban_core::model::Board {
+        &app.ctx.as_ref().unwrap().board
+    }
+    pub fn first_col(app: &App) -> String {
+        board(app).columns[0].id.clone()
+    }
+    pub fn card_ids(app: &App, col: usize) -> Vec<String> {
+        board(app).columns[col].cards.iter().map(|c| c.id.clone()).collect()
+    }
+    pub fn add_card(app: &mut App, col: usize, title: &str) -> String {
+        let column_id = board(app).columns[col].id.clone();
+        let index = board(app).columns[col].cards.len();
+        let card = Card::new(title, jiff::Timestamp::now());
+        let id = card.id.clone();
+        app.run_op(Op::AddCard { column_id, index, card }).unwrap();
+        id
+    }
+
+    #[test]
+    fn boot_creates_first_board() {
+        let (_d, app) = test_app();
+        assert_eq!(app.boards.len(), 1);
+        assert_eq!(app.boards[0].1, "My board");
+        assert!(app.ctx.is_some());
+    }
+
+    #[test]
+    fn add_card_via_edit_flow() {
+        let (_d, mut app) = test_app();
+        let col = first_col(&app);
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new() }));
+        let _ = app.update(Message::EditChanged("Write tests".into()));
+        let _ = app.update(Message::CommitEdit);
+        assert_eq!(board(&app).columns[0].cards[0].title, "Write tests");
+        assert!(app.toasts.items.last().unwrap().undo.is_some());
+        assert_eq!(app.editing, Editing::None);
+    }
+
+    #[test]
+    fn empty_commit_sends_nothing() {
+        let (_d, mut app) = test_app();
+        let col = first_col(&app);
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new() }));
+        let _ = app.update(Message::EditChanged("   ".into()));
+        let _ = app.update(Message::CommitEdit);
+        assert!(card_ids(&app, 0).is_empty());
+        assert!(app.toasts.items.is_empty());
+        assert_eq!(app.editing, Editing::None);
+    }
+
+    #[test]
+    fn rename_column_and_board() {
+        let (_d, mut app) = test_app();
+        let col = first_col(&app);
+        let _ = app.update(Message::StartEdit(Editing::ColumnName { column_id: col, value: "Backlog".into() }));
+        let _ = app.update(Message::CommitEdit);
+        assert_eq!(board(&app).columns[0].name, "Backlog");
+        let id = app.current.clone().unwrap();
+        let _ = app.update(Message::StartEdit(Editing::BoardName { board_id: id, value: "Work".into() }));
+        let _ = app.update(Message::CommitEdit);
+        assert_eq!(board(&app).name, "Work");
+        assert_eq!(app.boards[0].1, "Work");
+    }
+
+    #[test]
+    fn add_column_flow() {
+        let (_d, mut app) = test_app();
+        let n = board(&app).columns.len();
+        let _ = app.update(Message::StartEdit(Editing::NewColumn { value: "Review".into() }));
+        let _ = app.update(Message::CommitEdit);
+        assert_eq!(board(&app).columns.len(), n + 1);
+        assert_eq!(board(&app).columns[n].name, "Review");
+    }
+
+    #[test]
+    fn ctrl_z_then_redo() {
+        let (_d, mut app) = test_app();
+        add_card(&mut app, 0, "a");
+        let _ = app.update(Message::Undo);
+        assert!(card_ids(&app, 0).is_empty());
+        let _ = app.update(Message::Redo);
+        assert_eq!(card_ids(&app, 0).len(), 1);
+    }
+
+    #[test]
+    fn undo_from_toast() {
+        let (_d, mut app) = test_app();
+        add_card(&mut app, 0, "a");
+        let toast = app.toasts.items.last().unwrap().id;
+        let _ = app.update(Message::UndoToast(toast));
+        assert!(card_ids(&app, 0).is_empty());
+    }
+
+    #[test]
+    fn undo_refusal_shows_toast() {
+        let (_d, mut app) = test_app();
+        let _ = app.update(Message::Undo);
+        assert!(app.toasts.items.last().unwrap().error);
+
+        let id = add_card(&mut app, 0, "a");
+        let check = |done| Op::UpdateCard {
+            card_id: id.clone(),
+            patch: CardPatch { checklist: Some(vec![ChecklistItem { text: "x".into(), done }]), ..Default::default() },
+        };
+        let first = app.run_op(check(false)).unwrap();
+        app.run_op(check(true)).unwrap();
+        let n = app.toasts.items.len();
+        app.undo_entry(app.current.clone().unwrap(), first.id);
+        let last = app.toasts.items.last().unwrap();
+        assert_eq!(app.toasts.items.len(), n + 1);
+        assert!(last.error && last.text.contains("changed again"), "{}", last.text);
+    }
+
+    #[test]
+    fn deleted_board_falls_back_to_first() {
+        let (_d, mut app) = test_app();
+        let first = app.current.clone().unwrap();
+        let _ = app.update(Message::AddBoard);
+        let second = app.current.clone().unwrap();
+        assert_ne!(first, second);
+        let _ = app.update(Message::DeleteBoard(second));
+        assert_eq!(app.current.as_deref(), Some(first.as_str()));
+        assert_eq!(app.boards.len(), 1);
+        assert!(app.toasts.items.last().unwrap().undo.is_some());
+    }
+
+    #[test]
+    fn delete_last_board_creates_my_board() {
+        let (_d, mut app) = test_app();
+        let only = app.current.clone().unwrap();
+        let _ = app.update(Message::DeleteBoard(only.clone()));
+        assert_eq!(app.boards.len(), 1);
+        assert_eq!(app.boards[0].1, "My board");
+        assert_ne!(app.current.as_deref(), Some(only.as_str()));
+    }
+
+    #[test]
+    fn add_board_starts_rename() {
+        let (_d, mut app) = test_app();
+        let _ = app.update(Message::AddBoard);
+        assert_eq!(app.boards.len(), 2);
+        assert!(matches!(app.editing, Editing::BoardName { .. }));
+    }
+
+    #[test]
+    fn select_board_reports_backup() {
+        let (_d, mut app) = test_app();
+        let id = app.current.clone().unwrap();
+        let _ = app.update(Message::StartEdit(Editing::BoardName { board_id: id.clone(), value: "Q".into() }));
+        let _ = app.update(Message::CommitEdit);
+        std::fs::write(app.store.board_dir(&id).join("board.json"), b"{").unwrap();
+        let _ = app.update(Message::SelectBoard(id));
+        assert!(app.toasts.items.last().unwrap().text.contains("damaged"));
     }
 }
