@@ -199,7 +199,7 @@ mod tests {
         let _ = app.update(Message::Icon(Msg::DeleteMine(r.clone())));
         let Modal::IconPicker { picker, .. } = &app.modal else { panic!() };
         assert!(picker.error.is_some());
-        assert_eq!(picker.mine, [r.clone()]);
+        assert_eq!(picker.mine, std::slice::from_ref(&r));
         assert_eq!(crate::icons::list_custom(d.path()), [r]);
     }
 }

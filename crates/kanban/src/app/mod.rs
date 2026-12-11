@@ -1390,7 +1390,7 @@ mod review_fixes {
             }
         }
         let app = App::open(d.path().to_path_buf()).0;
-        assert_eq!(app.boards.iter().map(|b| b.0.clone()).collect::<Vec<_>>(), [second.clone()]);
+        assert_eq!(app.boards.iter().map(|b| b.0.clone()).collect::<Vec<_>>(), std::slice::from_ref(&second));
         assert_eq!(app.current.as_deref(), Some(second.as_str()));
         assert!(app.toasts.items.iter().any(|t| t.error));
         let again = App::open(d.path().to_path_buf()).0;
