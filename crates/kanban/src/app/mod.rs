@@ -2,6 +2,7 @@
 pub mod anim;
 pub mod board_view;
 pub mod card_editor;
+pub mod connect;
 pub mod context_menu;
 pub mod drag;
 pub mod keys;
@@ -97,6 +98,7 @@ pub enum Modal {
     ColorPicker { target: ColorTarget, picker: color_picker::State, back: Option<Box<Modal>> },
     IconPicker { target: IconTarget, picker: icon_picker::State, back: Option<Box<Modal>> },
     Settings(settings::State),
+    Connect(connect::State),
 }
 
 pub struct App {
@@ -129,6 +131,8 @@ pub struct App {
     /// A disk change arrived mid-drag or mid-edit; apply it once that ends.
     pub reload_pending: bool,
     pub mcp_status: crate::mcp::status::McpStatus,
+    /// `%APPDATA%` and `%LOCALAPPDATA%` (replaced in tests).
+    pub claude_dirs: (PathBuf, PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +177,8 @@ pub enum Message {
     MoveCardTo(String, String),
     ArchiveCard(String),
     CloseModal,
+    OpenConnect,
+    Connect(connect::Msg),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
 }
@@ -207,6 +213,7 @@ impl App {
             last_entry: None,
             reload_pending: false,
             mcp_status: crate::mcp::status::McpStatus::default(),
+            claude_dirs: connect::claude_dirs(),
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
@@ -380,6 +387,12 @@ impl App {
                 }
                 Err(e) => self.error(e),
             }
+        }
+    }
+
+    fn save_prefs(&mut self) {
+        if let Err(e) = self.prefs.save(self.store.data_dir()) {
+            self.error(e);
         }
     }
 
@@ -924,6 +937,7 @@ impl App {
             Modal::ColorPicker { target, picker, .. } => container(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_)))),
             Modal::IconPicker { picker, .. } => container(icon_picker::view(picker, self.store.data_dir())),
             Modal::Settings(s) => container(settings::view(self, s, b)).max_height(720.0),
+            Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
         };
         let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
         Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
@@ -1128,6 +1142,12 @@ impl App {
                 self.modal = Modal::Settings(settings::State::new(EntryKind::Priority));
             }
             Message::Settings(m) => return self.settings_msg(m),
+            Message::OpenConnect => {
+                self.column_menu = None;
+                self.context = None;
+                self.modal = Modal::Connect(connect::State::default());
+            }
+            Message::Connect(m) => return self.connect_msg(m),
             Message::ColumnMenu(id) => {
                 self.wip_text = id
                     .as_ref()

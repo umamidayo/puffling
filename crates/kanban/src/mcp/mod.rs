@@ -27,6 +27,9 @@ pub struct Server {
     seen: Arc<std::sync::Mutex<(String, String, Option<std::time::Instant>)>>,
 }
 
+/// Set by the app's Test connection, so a test run doesn't count as a Claude app connecting.
+pub const NO_HEARTBEAT: &str = "KANBAN_MCP_NO_HEARTBEAT";
+
 /// How often a busy session rewrites the heartbeat.
 const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -54,6 +57,9 @@ impl Server {
 
     /// Write the heartbeat now (`force`) or if the last write is over 30 s old. Failures don't matter.
     fn heartbeat(&self, force: bool) {
+        if std::env::var_os(NO_HEARTBEAT).is_some() {
+            return;
+        }
         let Ok(mut seen) = self.seen.lock() else { return };
         if force || seen.2.is_none_or(|t| t.elapsed() >= HEARTBEAT) {
             let name = if seen.0.is_empty() { "unknown".to_string() } else { seen.0.clone() };

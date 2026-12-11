@@ -9,6 +9,13 @@ use std::time::Instant;
 
 pub const ROW_H: f32 = 32.0;
 const ROW_GAP: f32 = 3.0;
+const CONNECTED: &str = "Claude connected";
+
+/// The sidebar's Claude pill: connected when a Claude app used the server in the last 15 minutes.
+/// shortcut: re-evaluated on redraw, so it can stay "connected" a while past 15 min on an idle window.
+pub fn claude_pill_label(s: &crate::mcp::status::McpStatus, now: jiff::Timestamp) -> &'static str {
+    if crate::mcp::status::connected_recently(s, now).is_some() { CONNECTED } else { "Connect Claude" }
+}
 pub const WIDTH: f32 = 200.0;
 
 /// One board row's content (also used for the floating copy while dragging).
@@ -83,5 +90,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     list = list.push(gap(app.boards.len()));
     list = list.push(Space::new().height(4));
     list = list.push(button(text("+ New board").size(13).color(SOFT)).style(theme::button_ghost).width(Fill).on_press(Message::AddBoard));
+    list = list.push(Space::new().height(Fill));
+    let label = claude_pill_label(&app.mcp_status, jiff::Timestamp::now());
+    let dot = if label == CONNECTED { MIDNIGHT.accent } else { MIDNIGHT.muted };
+    let pill = row![container(Space::new().width(7).height(7)).style(theme::dot(dot)), text(label).size(12)].spacing(8).align_y(Alignment::Center);
+    list = list.push(button(pill).padding([6, 12]).style(theme::chip(MIDNIGHT.accent, label == CONNECTED)).on_press(Message::OpenConnect));
     container(list).width(WIDTH).height(Fill).padding([18, 12]).style(theme::sidebar).into()
 }

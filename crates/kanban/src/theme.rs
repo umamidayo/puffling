@@ -157,6 +157,17 @@ pub fn with_glow(mut s: container::Style, amount: f32) -> container::Style {
     s
 }
 
+/// A round status dot.
+pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, 999.0), ..Default::default() }
+}
+
+/// A box for a command or JSON to copy.
+pub fn code_box(_: &Theme) -> container::Style {
+    let t = MIDNIGHT;
+    container::Style { background: Some(t.bg.into()), border: border(t.line, 1.0, 6.0), text_color: Some(t.text), ..Default::default() }
+}
+
 /// A small rounded chip in a color.
 pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
