@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub struct Server {
     store: Arc<Store>,
     dir: PathBuf,
+    prefs_dir: PathBuf,
     router: Arc<ToolRouter<Server>>,
     /// The connected client's (name, version) and when the heartbeat was last written.
     seen: Arc<std::sync::Mutex<(String, String, Option<std::time::Instant>)>>,
@@ -34,15 +35,15 @@ pub const NO_HEARTBEAT: &str = "KANBAN_MCP_NO_HEARTBEAT";
 const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Server {
-    pub fn new(dir: PathBuf) -> Result<Server, String> {
+    pub fn new(dir: PathBuf, prefs_dir: PathBuf) -> Result<Server, String> {
         let store = Store::open(dir.clone(), Author::Claude).map_err(|e| e.to_string())?;
-        Ok(Server { store: Arc::new(store), dir, router: Arc::new(Self::tools_router()), seen: Default::default() })
+        Ok(Server { store: Arc::new(store), dir, prefs_dir, router: Arc::new(Self::tools_router()), seen: Default::default() })
     }
 
     /// Prefs are re-read on every request, so the Connect Claude window applies without a restart.
     /// Unreadable prefs block Claude entirely rather than fall back to the default access.
     fn prefs(&self) -> Result<Prefs, String> {
-        Prefs::try_load(&self.dir).map_err(|e| {
+        Prefs::try_load(&self.prefs_dir).map_err(|e| {
             format!("Kanban couldn't read its settings ({e}), so Claude's access is blocked. Open the Kanban app to fix it.")
         })
     }
@@ -127,7 +128,7 @@ impl ServerHandler for Server {
 pub fn run() -> ! {
     let result = tokio::runtime::Runtime::new().map_err(|e| e.to_string()).and_then(|rt| {
         rt.block_on(async {
-            let server = Server::new(crate::paths::data_dir())?;
+            let server = Server::new(crate::paths::data_dir(), crate::paths::prefs_dir())?;
             let running = server.serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
             running.waiting().await.map_err(|e| e.to_string())?;
             Ok::<(), String>(())
@@ -149,7 +150,7 @@ pub type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
 #[cfg(test)]
 pub async fn test_client(dir: &std::path::Path) -> Client {
     let (a, b) = tokio::io::duplex(1 << 20);
-    let server = Server::new(dir.to_path_buf()).unwrap();
+    let server = Server::new(dir.to_path_buf(), dir.to_path_buf()).unwrap();
     tokio::spawn(async move {
         if let Ok(r) = server.serve(a).await {
             let _ = r.waiting().await;
@@ -208,10 +209,22 @@ mod tests {
         assert!(e.contains("settings"), "{e}");
     }
 
+    #[test]
+    fn mcp_reads_access_from_prefs_dir() {
+        let (d, _) = seeded();
+        let p = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::default();
+        prefs.mcp.level = Level::ReadOnly;
+        prefs.save(p.path()).unwrap();
+        let server = Server::new(d.path().to_path_buf(), p.path().to_path_buf()).unwrap();
+        assert_eq!(server.prefs().unwrap().mcp.level, Level::ReadOnly);
+        assert!(!d.path().join("prefs.json").exists());
+    }
+
     #[tokio::test]
     async fn tool_lists_cover_every_tool() {
         let (d, _) = seeded();
-        let all = Server::new(d.path().to_path_buf()).unwrap().all_tool_names();
+        let all = Server::new(d.path().to_path_buf(), d.path().to_path_buf()).unwrap().all_tool_names();
         assert!(all.iter().all(|n| access::allowed(Level::Full, n)));
         assert_eq!(all.len(), 34);
     }

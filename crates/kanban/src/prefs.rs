@@ -1,7 +1,7 @@
-//! App preferences, saved at `<data>/prefs.json`.
+//! App preferences, saved at `<prefs dir>/prefs.json` (see `paths::prefs_dir`), never in the data folder.
 use kanban_core::storage::{StorageError, load_json, save_json};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const RECENT_MAX: usize = 8;
 
@@ -23,17 +23,43 @@ pub struct McpPrefs {
     pub hidden_boards: Vec<String>,
 }
 
+/// The shipped themes (spec §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeName {
+    #[default]
+    Midnight,
+    Nord,
+    Forest,
+    Ember,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub recent_colors: Vec<String>,
     pub animations: bool,
     pub mcp: McpPrefs,
+    pub theme: ThemeName,
+    /// `#rrggbb`; `None` uses the theme's accent.
+    pub accent: Option<String>,
+    /// 12, 13 or 15.
+    pub text_size: u8,
+    /// Where boards live; `None` is the prefs folder itself.
+    pub data_folder: Option<PathBuf>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { recent_colors: Vec::new(), animations: true, mcp: McpPrefs::default() }
+        Prefs {
+            recent_colors: Vec::new(),
+            animations: true,
+            mcp: McpPrefs::default(),
+            theme: ThemeName::Midnight,
+            accent: None,
+            text_size: 13,
+            data_folder: None,
+        }
     }
 }
 
@@ -66,6 +92,17 @@ impl Prefs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_prefs_load_with_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("prefs.json"), r#"{"recent_colors":[],"animations":true,"mcp":{"level":"read_only","hidden_boards":["b1"]}}"#).unwrap();
+        let p = super::Prefs::try_load(d.path()).unwrap();
+        assert_eq!(p.theme, super::ThemeName::Midnight);
+        assert_eq!((p.accent, p.text_size, p.data_folder), (None, 13, None));
+        assert_eq!(p.mcp.hidden_boards, ["b1"]);
+        assert_eq!(p.mcp.level, super::Level::ReadOnly);
+    }
+
     use super::*;
 
     #[test]

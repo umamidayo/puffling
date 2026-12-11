@@ -864,7 +864,7 @@ mod t5_tests {
     #[tokio::test]
     async fn router_has_34_tools() {
         let (d, _) = seeded();
-        let all = super::super::Server::new(d.path().to_path_buf()).unwrap().all_tool_names();
+        let all = super::super::Server::new(d.path().to_path_buf(), d.path().to_path_buf()).unwrap().all_tool_names();
         assert_eq!(all.len(), 34, "{all:?}");
         let classified = |n: &String| super::super::access::READ_TOOLS.contains(&n.as_str()) || super::super::access::DELETE_TOOLS.contains(&n.as_str());
         assert_eq!(all.iter().filter(|n| classified(n)).count(), 14);

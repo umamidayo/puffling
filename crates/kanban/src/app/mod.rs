@@ -107,6 +107,8 @@ pub enum Modal {
 
 pub struct App {
     pub store: Store,
+    /// Where `prefs.json` lives (not the data folder).
+    pub prefs_dir: PathBuf,
     /// (id, name) in sidebar order.
     pub boards: Vec<(String, String)>,
     pub current: Option<String>,
@@ -218,14 +220,15 @@ pub enum Message {
 
 impl App {
     pub fn boot() -> (App, Task<Message>) {
-        App::open(data_dir())
+        App::open(data_dir(), crate::paths::prefs_dir())
     }
 
-    pub fn open(dir: PathBuf) -> (App, Task<Message>) {
-        let prefs = Prefs::load(&dir);
+    pub fn open(dir: PathBuf, prefs_dir: PathBuf) -> (App, Task<Message>) {
+        let prefs = Prefs::load(&prefs_dir);
         let store = Store::open(dir, Author::User).expect("open data folder");
         let mut app = App {
             store,
+            prefs_dir,
             boards: Vec::new(),
             current: None,
             ctx: None,
@@ -352,7 +355,7 @@ impl App {
                 // Only Claude's access settings; UI prefs aren't overwritten mid-session.
                 // An unreadable file keeps what's in memory, so the next save doesn't write defaults over it.
                 DiskEvent::Prefs => {
-                    if let Ok(p) = Prefs::try_load(self.store.data_dir()) {
+                    if let Ok(p) = Prefs::try_load(&self.prefs_dir) {
                         self.prefs.mcp = p.mcp;
                     }
                 }
@@ -441,7 +444,7 @@ impl App {
     }
 
     fn save_prefs(&mut self) {
-        if let Err(e) = self.prefs.save(self.store.data_dir()) {
+        if let Err(e) = self.prefs.save(&self.prefs_dir) {
             self.error(e);
         }
     }
@@ -872,7 +875,7 @@ impl App {
         let Modal::ColorPicker { target, back, .. } = std::mem::take(&mut self.modal) else { return };
         if let Some(hex) = value.as_deref().filter(|v| v.starts_with('#')) {
             self.prefs.push_recent(hex);
-            if let Err(e) = self.prefs.save(self.store.data_dir()) {
+            if let Err(e) = self.prefs.save(&self.prefs_dir) {
                 self.error(e);
             }
         }
@@ -1455,7 +1458,7 @@ pub(crate) mod tests {
 
     pub fn test_app() -> (tempfile::TempDir, App) {
         let d = tempfile::tempdir().unwrap();
-        let app = App::open(d.path().to_path_buf()).0;
+        let app = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
         (d, app)
     }
     pub fn board(app: &App) -> &kanban_core::model::Board {
@@ -1968,7 +1971,7 @@ mod disk_reload {
         let (_d, mut app) = test_app();
         let id = app.current.clone().unwrap();
         app.prefs.mcp.hidden_boards = vec![id.clone()];
-        app.prefs.save(app.store.data_dir()).unwrap();
+        app.prefs.save(&app.prefs_dir).unwrap();
         let dir = app.store.data_dir().to_path_buf();
         std::fs::write(dir.join("prefs.json"), "{ damaged").unwrap();
         std::fs::remove_file(dir.join("prefs.json.bak")).ok();
@@ -2036,7 +2039,7 @@ fn seed_demo() {
     use kanban_core::model::{ChecklistItem, Comment};
     use kanban_core::ops::CardPatch;
     let dir = PathBuf::from(std::env::var("KANBAN_SEED_DIR").expect("set KANBAN_SEED_DIR"));
-    let (mut app, _) = App::open(dir);
+    let (mut app, _) = App::open(dir.clone(), dir);
     let s = app.ctx.as_ref().unwrap().board.settings.clone();
     let titles = [
         ["Set up CI", "Write README", "Pick icon set", "Plan stage 3"],
@@ -2078,7 +2081,7 @@ mod review_fixes {
     #[test]
     fn unreadable_board_is_skipped_not_replaced() {
         let d = tempfile::tempdir().unwrap();
-        let mut app = App::open(d.path().to_path_buf()).0;
+        let mut app = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
         let first = app.current.clone().unwrap();
         let _ = app.update(Message::AddBoard);
         let second = app.current.clone().unwrap();
@@ -2087,11 +2090,11 @@ mod review_fixes {
                 std::fs::write(f.path(), b"garbage").unwrap();
             }
         }
-        let app = App::open(d.path().to_path_buf()).0;
+        let app = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
         assert_eq!(app.boards.iter().map(|b| b.0.clone()).collect::<Vec<_>>(), std::slice::from_ref(&second));
         assert_eq!(app.current.as_deref(), Some(second.as_str()));
         assert!(app.toasts.items.iter().any(|t| t.error));
-        let again = App::open(d.path().to_path_buf()).0;
+        let again = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
         assert_eq!(again.boards.len(), 1, "no extra My board on relaunch");
     }
 
