@@ -112,16 +112,18 @@ pub const MEDIUM: Font = Font { weight: font::Weight::Medium, ..Font::with_name(
 /// Secondary text, a step brighter than `muted`.
 pub const SOFT: Color = rgb(0x8b91a7);
 
-/// A card face: optional tint, a priority stripe on the left edge, selected outline, or the lifted look while dragged.
-pub fn card_style(tint: Option<Color>, stripe: Option<(Color, f32)>, selected: bool, lifted: bool) -> container::Style {
+/// A card face: optional tint, a priority stripe on the left edge, selected/hovered outline,
+/// and `lift` from 0 (resting) to 1 (picked up: deep shadow, accent outline).
+pub fn card_style(tint: Option<Color>, stripe: Option<(Color, f32)>, selected: bool, hovered: bool, lift: f32) -> container::Style {
     let t = MIDNIGHT;
     let bg = tint.map_or(t.card, |c| mix(t.card, c, 0.10));
     let bg = if selected { mix(bg, t.accent, 0.10) } else { bg };
-    let (border_color, width) = match (lifted, selected) {
-        (true, _) => (t.accent, 1.5),
-        (false, true) => (mix(t.line, t.accent, 0.7), 1.0),
-        _ => (t.line, 1.0),
+    let rest = match (selected, hovered) {
+        (true, _) => mix(t.line, t.accent, 0.7),
+        (false, true) => mix(t.line, t.text, 0.18),
+        _ => t.line,
     };
+    let (border_color, width) = (mix(rest, t.accent, lift), 1.0 + 0.5 * lift);
     container::Style {
         // The stripe is a hard-stopped gradient: iced borders are the same on every side.
         background: Some(match stripe {
@@ -139,11 +141,7 @@ pub fn card_style(tint: Option<Color>, stripe: Option<(Color, f32)>, selected: b
             None => bg.into(),
         }),
         border: border(border_color, width, 9.0),
-        shadow: if lifted {
-            Shadow { color: alpha(Color::BLACK, 0.55), offset: Vector::new(0.0, 14.0), blur_radius: 30.0 }
-        } else {
-            Shadow::default()
-        },
+        shadow: Shadow { color: alpha(Color::BLACK, 0.55 * lift), offset: Vector::new(0.0, 14.0 * lift), blur_radius: 30.0 * lift },
         text_color: Some(t.text),
         snap: true,
     }
@@ -159,13 +157,42 @@ pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A column: a faint wash of its color over the panel.
-pub fn column_style(color: Color) -> impl Fn(&Theme) -> container::Style {
+/// A column: a faint wash of its color over the panel. `dim` while it is being dragged.
+pub fn column_style(color: Color, dim: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(mix(MIDNIGHT.panel, color, 0.06).into()),
-        border: Border { color: MIDNIGHT.line, width: 1.0, radius: iced::border::Radius::new(12.0).bottom(6.0) },
+        background: Some(alpha(mix(MIDNIGHT.panel, color, 0.06), if dim { 0.4 } else { 1.0 }).into()),
+        border: Border {
+            color: if dim { alpha(MIDNIGHT.accent, 0.5) } else { MIDNIGHT.line },
+            width: if dim { 1.5 } else { 1.0 },
+            radius: iced::border::Radius::new(12.0).bottom(6.0),
+        },
         text_color: Some(MIDNIGHT.text),
         ..Default::default()
+    }
+}
+
+/// Where a dragged item will land.
+pub fn slot(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(alpha(MIDNIGHT.accent, 0.07).into()),
+        border: border(alpha(MIDNIGHT.accent, 0.6), 1.5, 9.0),
+        ..Default::default()
+    }
+}
+
+/// Where a dragged card came from.
+pub fn placeholder(_: &Theme) -> container::Style {
+    container::Style { border: border(alpha(MIDNIGHT.accent, 0.25), 1.0, 9.0), ..Default::default() }
+}
+
+/// The floating copy of a dragged column header or board row.
+pub fn lifted(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(MIDNIGHT.card.into()),
+        border: border(MIDNIGHT.accent, 1.5, 10.0),
+        shadow: Shadow { color: alpha(Color::BLACK, 0.55), offset: Vector::new(0.0, 14.0), blur_radius: 30.0 },
+        text_color: Some(MIDNIGHT.text),
+        snap: true,
     }
 }
 
@@ -189,16 +216,16 @@ pub fn toast(error: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A sidebar row: highlighted when it is the open board.
-pub fn side_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
+/// A sidebar row: highlighted when it is the open board, faintly when hovered.
+pub fn side_row(selected: bool, hovered: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
         let t = MIDNIGHT;
-        let bg = match (selected, status) {
+        let bg = match (selected, hovered) {
             (true, _) => Some(mix(t.side, t.accent, 0.18).into()),
-            (false, button::Status::Hovered | button::Status::Pressed) => Some(mix(t.side, t.text, 0.05).into()),
+            (false, true) => Some(mix(t.side, t.text, 0.05).into()),
             _ => None,
         };
-        button::Style { background: bg, text_color: if selected { t.text } else { SOFT }, border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
+        container::Style { background: bg, text_color: Some(if selected { t.text } else { SOFT }), border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
     }
 }
 

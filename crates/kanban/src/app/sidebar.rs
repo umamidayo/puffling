@@ -1,47 +1,86 @@
 //! The board list on the left.
+use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, Editing, Message, board_view::EDIT_ID};
 use crate::icons;
 use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT};
 use iced::widget::{Space, button, column, container, mouse_area, row, text, text_input};
-use iced::{Alignment, Element, Fill};
+use iced::{Alignment, Element, Fill, Padding, mouse};
+use std::time::Instant;
+
+pub const ROW_H: f32 = 32.0;
+const ROW_GAP: f32 = 3.0;
+pub const WIDTH: f32 = 200.0;
+
+/// One board row's content (also used for the floating copy while dragging).
+pub fn row_content<'a>(app: &'a App, id: &'a str, name: &'a str, selected: bool) -> Element<'a, Message> {
+    let icon_ref = if selected { app.ctx.as_ref().and_then(|c| c.board.icon.as_deref()) } else { None };
+    let dir = app.store.data_dir();
+    let mut label = row![].spacing(8).align_y(Alignment::Center);
+    label = label.push(icons::view(icon_ref, dir, 14.0, SOFT).unwrap_or_else(|| icons::ui("layout-dashboard", 14.0, SOFT)));
+    label = label.push(text(name).size(13).width(Fill));
+    if selected && app.drag.is_idle() {
+        label = label.push(button(icons::ui("trash-2", 13.0, MIDNIGHT.muted)).style(theme::button_ghost).padding(2).on_press(Message::DeleteBoard(id.to_string())));
+    }
+    label.into()
+}
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let dir = app.store.data_dir();
-    let mut list = column![text("BOARDS").size(11).font(SEMIBOLD).color(MIDNIGHT.muted)].spacing(3);
-    list = list.push(Space::new().height(6));
-    for (id, name) in &app.boards {
+    let now = Instant::now();
+    let gap = |idx: usize| -> Element<'_, Message> {
+        let h = app.anims.slot_size(&Target::BoardSlot(idx), ROW_H + ROW_GAP, now);
+        if h < 0.5 {
+            return Space::new().height(0).into();
+        }
+        container(container(Space::new().width(Fill).height((h - ROW_GAP).max(0.0))).style(theme::slot)).padding(Padding::ZERO.bottom(h.min(ROW_GAP))).into()
+    };
+    let dragged = match app.drag.item() {
+        Some(Item::Board { id, .. }) => Some(id.as_str()),
+        _ => None,
+    };
+
+    let mut list = column![text("BOARDS").size(11).font(SEMIBOLD).color(MIDNIGHT.muted), Space::new().height(9)];
+    for (i, (id, name)) in app.boards.iter().enumerate() {
+        list = list.push(gap(i));
         let selected = app.current.as_deref() == Some(id.as_str());
         if let Editing::BoardName { board_id, value } = &app.editing
             && board_id == id
         {
-            list = list.push(
-                text_input("Board name", value)
-                    .id(EDIT_ID)
-                    .on_input(Message::EditChanged)
-                    .on_submit(Message::CommitEdit)
-                    .size(13)
-                    .padding([5, 8])
-                    .style(theme::text_input_style),
-            );
+            let input = text_input("Board name", value)
+                .id(EDIT_ID)
+                .on_input(Message::EditChanged)
+                .on_submit(Message::CommitEdit)
+                .size(13)
+                .padding([5, 8])
+                .style(theme::text_input_style);
+            list = list.push(container(input).padding(Padding::ZERO.bottom(ROW_GAP)));
             continue;
         }
-        let icon_ref = if selected { app.ctx.as_ref().and_then(|c| c.board.icon.as_deref()) } else { None };
-        let mut label = row![].spacing(8).align_y(Alignment::Center);
-        label = label.push(icons::view(icon_ref, dir, 14.0, SOFT).unwrap_or_else(|| icons::ui("layout-dashboard", 14.0, SOFT)));
-        label = label.push(text(name).size(13).width(Fill));
-        if selected {
-            label = label.push(
-                button(icons::ui("trash-2", 13.0, MIDNIGHT.muted))
-                    .style(theme::button_ghost)
-                    .padding(2)
-                    .on_press(Message::DeleteBoard(id.clone())),
-            );
+        let row_box: Element<'_, Message> = if dragged == Some(id.as_str()) {
+            container(Space::new().width(Fill).height(ROW_H)).style(theme::placeholder).into()
+        } else {
+            let hovered = app.hovered.as_deref() == Some(id.as_str());
+            container(row_content(app, id, name, selected))
+                .padding([0, 8])
+                .height(ROW_H)
+                .width(Fill)
+                .align_y(Alignment::Center)
+                .style(theme::side_row(selected, hovered))
+                .into()
+        };
+        let mut area = mouse_area(row_box)
+            .on_press(Message::Drag(DragEvent::Press(Item::Board { id: id.clone(), from_idx: i })))
+            .on_release(Message::Drag(DragEvent::Release))
+            .on_double_click(Message::StartEdit(Editing::BoardName { board_id: id.clone(), value: name.clone() }))
+            .on_enter(Message::Hover(id.clone()))
+            .on_exit(Message::Unhover(id.clone()))
+            .interaction(mouse::Interaction::Pointer);
+        if !app.drag.is_idle() {
+            area = area.on_move(move |p| Message::Drag(DragEvent::HoverBoard { idx: i, y: p.y, height: ROW_H }));
         }
-        let row_btn = button(label).style(theme::side_row(selected)).width(Fill).padding([6, 8]).on_press(Message::SelectBoard(id.clone()));
-        let rename = Message::StartEdit(Editing::BoardName { board_id: id.clone(), value: name.clone() });
-        list = list.push(mouse_area(row_btn).on_double_click(rename));
+        list = list.push(container(area).padding(Padding::ZERO.bottom(ROW_GAP)));
     }
+    list = list.push(gap(app.boards.len()));
     list = list.push(Space::new().height(4));
     list = list.push(button(text("+ New board").size(13).color(SOFT)).style(theme::button_ghost).width(Fill).on_press(Message::AddBoard));
-    container(list).width(200).height(Fill).padding([18, 12]).style(theme::sidebar).into()
+    container(list).width(WIDTH).height(Fill).padding([18, 12]).style(theme::sidebar).into()
 }

@@ -16,6 +16,7 @@ pub enum Item {
 }
 
 /// A gap between items: slot `i` is just before item `i`; slot `len` is the end.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     CardSlot { col: usize, idx: usize },

@@ -1,4 +1,5 @@
 //! The application: state, messages, update and view.
+pub mod anim;
 pub mod board_view;
 pub mod drag;
 pub mod sidebar;
@@ -7,14 +8,17 @@ pub mod toasts;
 use crate::paths::data_dir;
 use crate::theme;
 use crate::icons;
-use iced::widget::{button, column, container, row, stack, text};
-use iced::{Alignment, Element, Fill, Subscription, Task};
+use iced::widget::{button, column, container, float, pin, row, stack, text};
+use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
 use kanban_core::model::{Author, Card, Column, PALETTE};
 use kanban_core::ops::{BoardCtx, ColumnPatch, Op};
 use kanban_core::presets::Preset;
 use kanban_core::store::{Store, StoreError};
+use anim::Anims;
+use drag::{Drag, Item, Outcome, Target};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use toasts::{Toasts, UndoTarget};
@@ -51,6 +55,13 @@ pub struct App {
     pub selected: Option<String>,
     pub editing: Editing,
     pub toasts: Toasts,
+    pub drag: Drag,
+    pub anims: Anims,
+    /// Last cursor position in window coordinates (tracked only while a drag is active).
+    pub cursor: Point,
+    pub card_heights: HashMap<String, f32>,
+    /// The card or board row under the pointer.
+    pub hovered: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +80,13 @@ pub enum Message {
     UndoToast(u64),
     DismissToast(u64),
     Tick(Instant),
+    Drag(drag::Event),
+    CursorMoved(Point),
+    /// Only wakes `view` while something animates.
+    Frame,
+    CardSize(String, f32),
+    Hover(String),
+    Unhover(String),
 }
 
 impl App {
@@ -86,6 +104,11 @@ impl App {
             selected: None,
             editing: Editing::None,
             toasts: Toasts::default(),
+            drag: Drag::default(),
+            anims: Anims::default(),
+            cursor: Point::ORIGIN,
+            card_heights: HashMap::new(),
+            hovered: None,
         };
         app.refresh_boards();
         for (id, _) in &app.boards {
@@ -260,6 +283,62 @@ impl App {
         self.run_op(op);
     }
 
+    /// The gap to show for `t`: none when dropping there would change nothing.
+    fn effective_target(&self) -> Option<Target> {
+        let (item, t) = (self.drag.item()?, self.drag.target()?);
+        let useful = match item {
+            Item::Board { from_idx, .. } => match t {
+                Target::BoardSlot(slot) => drag::board_drop_index(*from_idx, *slot).is_some(),
+                _ => false,
+            },
+            _ => drag::drop_op(item, t, &self.ctx.as_ref()?.board).is_some(),
+        };
+        useful.then(|| t.clone())
+    }
+
+    fn drag_event(&mut self, ev: drag::Event) {
+        let before = self.effective_target();
+        let outcome = self.drag.handle(ev);
+        let now = Instant::now();
+        let after = self.effective_target();
+        if before != after {
+            self.anims.set_target(after, now);
+        }
+        match outcome {
+            Outcome::None | Outcome::Started => {}
+            Outcome::Cancelled => self.anims.clear(),
+            Outcome::Click(Item::Card { id, .. }) => self.selected = Some(id),
+            Outcome::Click(Item::Board { id, .. }) => {
+                if self.current.as_ref() != Some(&id) {
+                    self.select_board(id);
+                }
+            }
+            Outcome::Click(Item::Column { .. }) => {}
+            Outcome::Drop(Item::Board { id, from_idx }, Target::BoardSlot(slot)) => {
+                self.anims.clear();
+                if let Some(to) = drag::board_drop_index(from_idx, slot) {
+                    match self.store.move_board(&id, to) {
+                        Ok(e) => {
+                            self.toasts.push(e.text, Some(UndoTarget::Root(e.id)), false, now);
+                        }
+                        Err(e) => self.error(e),
+                    }
+                    self.refresh_boards();
+                }
+            }
+            Outcome::Drop(item, target) => {
+                self.anims.clear();
+                let op = self.ctx.as_ref().and_then(|c| drag::drop_op(&item, &target, &c.board));
+                if let Some(op) = op
+                    && self.run_op(op).is_some()
+                    && let Item::Card { id, .. } = item
+                {
+                    self.anims.start_settle(id, now);
+                }
+            }
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::SelectBoard(id) => self.select_board(id),
@@ -312,21 +391,79 @@ impl App {
                 self.toasts.take(id);
             }
             Message::Tick(now) => self.toasts.expire(now),
+            Message::Drag(ev) => self.drag_event(ev),
+            Message::CursorMoved(p) => {
+                self.cursor = p;
+                self.drag_event(drag::Event::Move(p));
+            }
+            Message::Frame => {}
+            Message::CardSize(id, h) => {
+                self.card_heights.insert(id, h);
+            }
+            Message::Hover(id) => self.hovered = Some(id),
+            Message::Unhover(id) => {
+                if self.hovered.as_ref() == Some(&id) {
+                    self.hovered = None;
+                }
+            }
         }
         Task::none()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        if self.toasts.items.is_empty() {
-            Subscription::none()
-        } else {
-            iced::time::every(Duration::from_millis(500)).map(Message::Tick)
+        let mut subs = Vec::new();
+        if !self.toasts.items.is_empty() {
+            subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
         }
+        // No cursor tracking and no frame loop while nothing is moving.
+        if !self.drag.is_idle() {
+            subs.push(iced::event::listen_with(|event, _, _| match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::Drag(drag::Event::Release)),
+                Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. })
+                | Event::Window(window::Event::Unfocused) => Some(Message::Drag(drag::Event::Cancel)),
+                _ => None,
+            }));
+        }
+        if self.anims.is_animating(Instant::now()) {
+            subs.push(window::frames().map(|_| Message::Frame));
+        }
+        Subscription::batch(subs)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
         let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)];
-        stack![main, self.toast_layer()].into()
+        let mut layers = stack![main];
+        if let Some(ghost) = self.ghost() {
+            layers = layers.push(ghost);
+        }
+        layers.push(self.toast_layer()).into()
+    }
+
+    /// The floating copy of what is being dragged, under the cursor.
+    fn ghost(&self) -> Option<Element<'_, Message>> {
+        let b = &self.ctx.as_ref()?.board;
+        let dir = self.store.data_dir();
+        let (content, width): (Element<'_, Message>, f32) = match self.drag.item()? {
+            Item::Card { id, .. } => {
+                let (c, i) = b.find_card(id)?;
+                let w = board_view::inner_card_width(board_view::card_width(b.layout.card_width));
+                (board_view::card_face(self, b, &b.columns[c].cards[i], w, dir, 1.0), w)
+            }
+            Item::Column { id, .. } => {
+                let col = b.columns.iter().find(|c| c.id == *id)?;
+                let w = board_view::card_width(b.layout.card_width);
+                (container(board_view::column_header(self, col, dir)).padding(12).width(w).style(theme::lifted).into(), w)
+            }
+            Item::Board { id, .. } => {
+                let (id, name) = self.boards.iter().find(|(b, _)| b == id)?;
+                let w = sidebar::WIDTH - 24.0;
+                let content = container(sidebar::row_content(self, id, name, false)).padding([0, 8]).height(sidebar::ROW_H).align_y(Alignment::Center);
+                (container(content).width(w).style(theme::lifted).into(), w)
+            }
+        };
+        let grab = Vector::new(width / 2.0, 18.0);
+        Some(pin(float(content).scale(1.03)).x(self.cursor.x - grab.x).y(self.cursor.y - grab.y).into())
     }
 
     fn toast_layer(&self) -> Element<'_, Message> {
@@ -370,6 +507,75 @@ pub(crate) mod tests {
         let id = card.id.clone();
         app.run_op(Op::AddCard { column_id, index, card }).unwrap();
         id
+    }
+
+    fn drag(app: &mut App, item: drag::Item, hover: drag::Event) {
+        use iced::Point;
+        let _ = app.update(Message::Drag(drag::Event::Press(item)));
+        let _ = app.update(Message::CursorMoved(Point::new(0.0, 0.0)));
+        let _ = app.update(Message::CursorMoved(Point::new(30.0, 0.0)));
+        let _ = app.update(Message::Drag(hover));
+        let _ = app.update(Message::Drag(drag::Event::Release));
+    }
+
+    #[test]
+    fn drag_drop_moves_card_and_settles() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        add_card(&mut app, 0, "b");
+        let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 50.0, height: 60.0 });
+        assert_eq!(card_ids(&app, 0)[1], a);
+        assert!(app.drag.is_idle());
+        assert!(app.anims.settle(&a, Instant::now()) > 0.0);
+        let _ = app.update(Message::Undo);
+        assert_eq!(card_ids(&app, 0)[0], a);
+    }
+
+    #[test]
+    fn drag_to_own_slot_does_nothing() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        add_card(&mut app, 0, "b");
+        let toasts = app.toasts.items.len();
+        let log = std::fs::read_to_string(app.store.activity_path(app.current.as_ref().unwrap())).unwrap();
+        let item = drag::Item::Card { id: a, from_col: 0, from_idx: 0 };
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 5.0, height: 60.0 });
+        assert_eq!(app.toasts.items.len(), toasts);
+        assert_eq!(std::fs::read_to_string(app.store.activity_path(app.current.as_ref().unwrap())).unwrap(), log);
+    }
+
+    #[test]
+    fn click_on_card_selects_it() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let _ = app.update(Message::Drag(drag::Event::Press(drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 })));
+        let _ = app.update(Message::Drag(drag::Event::Release));
+        assert_eq!(app.selected.as_deref(), Some(a.as_str()));
+    }
+
+    #[test]
+    fn board_drag_reorders_and_undoes() {
+        let (_d, mut app) = test_app();
+        let first = app.boards[0].0.clone();
+        let _ = app.update(Message::AddBoard);
+        let _ = app.update(Message::CancelEdit);
+        drag(&mut app, drag::Item::Board { id: first.clone(), from_idx: 0 }, drag::Event::HoverBoard { idx: 1, y: 30.0, height: 32.0 });
+        assert_eq!(app.boards[1].0, first);
+        let toast = app.toasts.items.last().unwrap().id;
+        let _ = app.update(Message::UndoToast(toast));
+        assert_eq!(app.boards[0].0, first);
+    }
+
+    #[test]
+    fn escape_cancels_drag() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let _ = app.update(Message::Drag(drag::Event::Press(drag::Item::Card { id: a, from_col: 0, from_idx: 0 })));
+        let _ = app.update(Message::CursorMoved(iced::Point::new(0.0, 0.0)));
+        let _ = app.update(Message::CursorMoved(iced::Point::new(30.0, 0.0)));
+        let _ = app.update(Message::Drag(drag::Event::Cancel));
+        assert!(app.drag.is_idle());
     }
 
     #[test]

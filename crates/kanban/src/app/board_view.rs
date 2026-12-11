@@ -1,12 +1,14 @@
 //! The board: top bar, columns and card faces.
+use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, Editing, Message};
 use crate::icons;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, MIDNIGHT, SEMIBOLD, SOFT, mix, resolve};
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, sensor, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
 use jiff::civil::Date;
 use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column};
 use std::path::Path;
+use std::time::Instant;
 
 pub const EDIT_ID: &str = "inline-edit";
 
@@ -69,6 +71,15 @@ pub fn card_width(w: CardWidth) -> f32 {
 }
 
 const COL_PAD: f32 = 10.0;
+/// Space between cards and between columns (as padding, so gaps can grow from zero smoothly).
+const CARD_GAP: f32 = 8.0;
+const COL_GAP: f32 = 12.0;
+/// Height used before a card has reported its size.
+const DEFAULT_CARD_H: f32 = 60.0;
+
+pub fn inner_card_width(cw: f32) -> f32 {
+    cw - 2.0 * COL_PAD
+}
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let Some(ctx) = &app.ctx else {
@@ -77,6 +88,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let b = &ctx.board;
     let dir = app.store.data_dir();
     let cw = card_width(b.layout.card_width);
+    let now = Instant::now();
 
     let mut top = row![].spacing(10).align_y(Alignment::Center);
     if let Some(icon) = icons::view(b.icon.as_deref(), dir, 20.0, MIDNIGHT.text) {
@@ -84,17 +96,54 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     top = top.push(text(&b.name).size(19).font(SEMIBOLD));
 
-    let mut cols = row![].spacing(12);
-    for col in &b.columns {
-        cols = cols.push(column_view(app, b, col, cw, dir));
+    let dragging_column = match app.drag.item() {
+        Some(Item::Column { id, .. }) => Some(id.as_str()),
+        _ => None,
+    };
+    let mut cols = row![];
+    for (ci, col) in b.columns.iter().enumerate() {
+        cols = cols.push(column_gap(app, ci, cw, now));
+        let view = column_view(app, b, ci, col, cw, dir, now, dragging_column == Some(col.id.as_str()));
+        let mut area = mouse_area(container(view).padding(Padding::ZERO.right(COL_GAP)));
+        if !app.drag.is_idle() {
+            area = area.on_move(move |p| Message::Drag(DragEvent::HoverColumn { idx: ci, x: p.x, width: cw + COL_GAP }));
+        }
+        cols = cols.push(area);
     }
-    cols = cols.push(add_column(app));
+    cols = cols.push(column_gap(app, b.columns.len(), cw, now));
+    let len = b.columns.len();
+    let mut end = mouse_area(add_column(app));
+    if !app.drag.is_idle() {
+        end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
+    }
+    cols = cols.push(end);
 
-    let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12).right(12)))
+    let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
         .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
         .width(Fill)
         .height(Fill);
     column![top, board].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into()
+}
+
+/// The growing gap where a dragged column will land.
+fn column_gap(app: &App, idx: usize, cw: f32, now: Instant) -> Element<'_, Message> {
+    let w = app.anims.slot_size(&Target::ColumnSlot(idx), cw + COL_GAP, now);
+    if w < 0.5 {
+        return Space::new().width(0).into();
+    }
+    container(container(Space::new().width((w - COL_GAP).max(0.0)).height(140)).style(theme::slot))
+        .padding(Padding::ZERO.right(w.min(COL_GAP)))
+        .into()
+}
+
+/// The growing gap where a dragged card will land.
+fn card_gap(app: &App, col: usize, idx: usize, full: f32, now: Instant) -> Option<Element<'_, Message>> {
+    let h = app.anims.slot_size(&Target::CardSlot { col, idx }, full + CARD_GAP, now);
+    (h >= 0.5).then(|| {
+        container(container(Space::new().width(Fill).height((h - CARD_GAP).max(0.0))).style(theme::slot))
+            .padding(Padding::ZERO.bottom(h.min(CARD_GAP)))
+            .into()
+    })
 }
 
 fn inline_input<'a>(value: &'a str, placeholder: &'a str) -> Element<'a, Message> {
@@ -108,7 +157,8 @@ fn inline_input<'a>(value: &'a str, placeholder: &'a str) -> Element<'a, Message
         .into()
 }
 
-fn column_view<'a>(app: &'a App, b: &'a Board, col: &'a Column, cw: f32, dir: &'a Path) -> Element<'a, Message> {
+/// A column's header row (also used for the floating copy while dragging).
+pub fn column_header<'a>(app: &'a App, col: &'a Column, dir: &'a Path) -> Element<'a, Message> {
     let color = resolve(&col.color);
     let dot = container(Space::new().width(11).height(11)).style(theme::fill(color, 6.0));
 
@@ -119,10 +169,7 @@ fn column_view<'a>(app: &'a App, b: &'a Board, col: &'a Column, cw: f32, dir: &'
             if let Some(icon) = icons::view(col.icon.as_deref(), dir, 14.0, color) {
                 label = label.push(icon);
             }
-            label = label.push(text(&col.name).size(13).font(SEMIBOLD));
-            mouse_area(label)
-                .on_double_click(Message::StartEdit(Editing::ColumnName { column_id: col.id.clone(), value: col.name.clone() }))
-                .into()
+            label.push(text(&col.name).size(13).font(SEMIBOLD)).into()
         }
     };
 
@@ -134,13 +181,58 @@ fn column_view<'a>(app: &'a App, b: &'a Board, col: &'a Column, cw: f32, dir: &'
         (WipState::Over, Some(l)) => (format!("{n} / {l}"), mix(MIDNIGHT.bg, resolve("red"), 0.25), resolve("red")),
     };
     let count = container(text(count).size(11)).padding([0, 8]).style(theme::count_pill(bg, fg));
+    row![dot, container(name).width(Fill), count].spacing(8).align_y(Alignment::Center).into()
+}
 
-    let header = row![dot, container(name).width(Fill), count].spacing(8).align_y(Alignment::Center);
+#[allow(clippy::too_many_arguments)]
+fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
+    let color = resolve(&col.color);
+    let header = mouse_area(column_header(app, col, dir))
+        .on_press(Message::Drag(DragEvent::Press(Item::Column { id: col.id.clone(), from_idx: ci })))
+        .on_release(Message::Drag(DragEvent::Release))
+        .on_double_click(Message::StartEdit(Editing::ColumnName { column_id: col.id.clone(), value: col.name.clone() }))
+        .interaction(mouse::Interaction::Grab);
     let accent = container(Space::new().height(3).width(Fill)).style(theme::fill(color, 1.5));
 
-    let mut cards = column![].spacing(8);
-    for card in &col.cards {
-        cards = cards.push(card_face(app, b, card, cw - 2.0 * COL_PAD, dir));
+    let dragged = match app.drag.item() {
+        Some(Item::Card { id, .. }) => Some(id.as_str()),
+        _ => None,
+    };
+    let full = dragged.and_then(|id| app.card_heights.get(id)).copied().unwrap_or(DEFAULT_CARD_H);
+    let w = inner_card_width(cw);
+    let mut cards = column![];
+    for (i, card) in col.cards.iter().enumerate() {
+        if let Some(gap) = card_gap(app, ci, i, full, now) {
+            cards = cards.push(gap);
+        }
+        let h = app.card_heights.get(&card.id).copied().unwrap_or(DEFAULT_CARD_H);
+        let face: Element<'a, Message> = if dragged == Some(card.id.as_str()) {
+            container(Space::new().width(Fill).height(h)).style(theme::placeholder).into()
+        } else {
+            let id = card.id.clone();
+            sensor(card_face(app, b, card, w, dir, app.anims.settle(&card.id, now)))
+                .key(card.id.clone())
+                .on_show({
+                    let id = id.clone();
+                    move |s| Message::CardSize(id.clone(), s.height)
+                })
+                .on_resize(move |s| Message::CardSize(id.clone(), s.height))
+                .into()
+        };
+        let mut area = mouse_area(face)
+            .on_press(Message::Drag(DragEvent::Press(Item::Card { id: card.id.clone(), from_col: ci, from_idx: i })))
+            // A fast click delivers press and release together, before the release listener subscribes.
+            .on_release(Message::Drag(DragEvent::Release))
+            .on_enter(Message::Hover(card.id.clone()))
+            .on_exit(Message::Unhover(card.id.clone()))
+            .interaction(mouse::Interaction::Pointer);
+        if !app.drag.is_idle() {
+            area = area.on_move(move |p| Message::Drag(DragEvent::HoverCard { col: ci, idx: i, y: p.y, height: h }));
+        }
+        cards = cards.push(container(area).padding(Padding::ZERO.bottom(CARD_GAP)));
+    }
+    if let Some(gap) = card_gap(app, ci, col.cards.len(), full, now) {
+        cards = cards.push(gap);
     }
 
     let add: Element<'a, Message> = match &app.editing {
@@ -151,11 +243,16 @@ fn column_view<'a>(app: &'a App, b: &'a Board, col: &'a Column, cw: f32, dir: &'
             .on_press(Message::StartEdit(Editing::NewCard { column_id: col.id.clone(), value: String::new() }))
             .into(),
     };
+    let len = col.cards.len();
+    let mut end = mouse_area(add);
+    if !app.drag.is_idle() {
+        end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len }));
+    }
 
-    container(column![accent, header, cards, add].spacing(10))
+    container(column![accent, header, cards, end].spacing(10))
         .padding(COL_PAD)
         .width(cw)
-        .style(theme::column_style(color))
+        .style(theme::column_style(color, dim))
         .into()
 }
 
@@ -172,8 +269,8 @@ fn add_column(app: &App) -> Element<'_, Message> {
     container(inner).width(220).padding(4).style(|t| container::Style { background: None, ..theme::panel(t) }).into()
 }
 
-/// One card face. `width` is the card's outer width (used for the priority stripe).
-pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir: &'a Path) -> Element<'a, Message> {
+/// One card face, `width` px wide. `lift` 0..1 is how picked-up it looks (drag ghost = 1, settling after a drop).
+pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir: &'a Path, lift: f32) -> Element<'a, Message> {
     let s = &b.settings;
     let find = |list: &'a [kanban_core::model::Entry], id: &Option<String>| id.as_ref().and_then(|id| list.iter().find(|e| e.id == *id));
     let ty = find(&s.types, &card.card_type);
@@ -237,14 +334,15 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     }
 
     let selected = app.selected.as_deref() == Some(card.id.as_str());
+    let hovered = app.hovered.as_deref() == Some(card.id.as_str());
     let tint = card.color.as_deref().map(resolve);
     let stripe = pri.map(|p| (resolve(&p.color), width));
     let pad = if compact { Padding::from([6, 9]).left(12) } else { Padding::from([10, 12]).left(14) };
-    let face = container(body)
+    container(body)
         .padding(pad)
-        .width(Fill)
-        .style(move |_| theme::card_style(tint, stripe, selected, false));
-    mouse_area(face).on_press(Message::SelectCard(Some(card.id.clone()))).interaction(mouse::Interaction::Pointer).into()
+        .width(width)
+        .style(move |_| theme::card_style(tint, stripe, selected, hovered, lift))
+        .into()
 }
 
 #[cfg(test)]
