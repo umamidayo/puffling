@@ -1,6 +1,7 @@
 //! Every change to a board is an `Op`. `apply` performs it and returns the op that reverses it.
 mod cards;
 mod settings;
+pub mod docs;
 
 use crate::model::{ArchivedCard, Author, Board, ChecklistItem, Comment, Entry, EntryKind, Layout, Settings};
 use jiff::{Timestamp, civil::Date};
@@ -114,6 +115,8 @@ pub enum Op {
     SetLayout { layout: Layout },
     RenameBoard { name: String },
     SetBoardIcon { icon: Option<String> },
+    WriteDoc { title: String, text: Option<String> },
+    RenameDoc { from: String, to: String },
     Batch { ops: Vec<Op> },
 }
 
@@ -167,6 +170,8 @@ fn apply_inner(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Resul
             let old = std::mem::replace(&mut ctx.board.icon, icon.clone());
             Ok(Some(Op::SetBoardIcon { icon: old }))
         }
+        WriteDoc { title, text } => docs::write_doc(ctx, title, text.as_deref()),
+        RenameDoc { from, to } => docs::rename_doc(ctx, from, to),
         Batch { ops } => batch(ctx, ops, by, now),
     }
 }
