@@ -83,10 +83,10 @@ pub fn list_custom(data_dir: &Path) -> Vec<String> {
     files.into_iter().map(|f| f.1).collect()
 }
 
-/// Delete one of the user's icons. Boards, columns and entries using it show no icon.
+/// Move one of the user's icons to the Recycle Bin.
 pub fn delete_custom(data_dir: &Path, icon_ref: &str) -> std::io::Result<()> {
     let file = custom_file(icon_ref).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a custom icon"))?;
-    std::fs::remove_file(data_dir.join("icons").join(file))
+    trash::delete(data_dir.join("icons").join(file)).map_err(std::io::Error::other)
 }
 
 pub enum IconHandle {

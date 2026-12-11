@@ -120,6 +120,20 @@ impl Store {
         Ok(out)
     }
 
+    /// Like `list_boards`, but a board that can't be read is skipped and its id returned
+    /// in the second list instead of failing the whole list.
+    pub fn list_boards_lenient(&self) -> Result<(Vec<(String, String)>, Vec<String>), StoreError> {
+        let (mut ok, mut bad) = (Vec::new(), Vec::new());
+        for id in self.load_index()?.order {
+            match self.load_board(&id) {
+                Ok(ctx) => ok.push((id, ctx.board.name)),
+                Err(StoreError::BoardNotFound(_)) => {}
+                Err(_) => bad.push(id),
+            }
+        }
+        Ok((ok, bad))
+    }
+
     /// Read a board without locking (for display).
     pub fn load_board(&self, id: &str) -> Result<BoardCtx, StoreError> {
         self.load_board_checked(id).map(|(ctx, _)| ctx)

@@ -183,4 +183,23 @@ mod tests {
         assert!(picker.error.is_some());
         assert!(picker.mine.is_empty());
     }
+
+    #[test]
+    fn icon_in_use_is_not_deleted() {
+        let (d, mut app) = test_app();
+        let src = d.path().join("a.png");
+        ::image::RgbaImage::from_pixel(8, 8, ::image::Rgba([1, 2, 3, 255])).save_with_format(&src, ::image::ImageFormat::Png).unwrap();
+        let id = app.current.clone().unwrap();
+        let _ = app.update(Message::OpenIconPicker(IconTarget::Board(id.clone())));
+        let _ = app.update(Message::Icon(Msg::Chosen(Some(src))));
+        let Modal::IconPicker { picker, .. } = &app.modal else { panic!() };
+        let r = picker.mine[0].clone();
+        let _ = app.update(Message::Icon(Msg::Pick(r.clone())));
+        let _ = app.update(Message::OpenIconPicker(IconTarget::Board(id)));
+        let _ = app.update(Message::Icon(Msg::DeleteMine(r.clone())));
+        let Modal::IconPicker { picker, .. } = &app.modal else { panic!() };
+        assert!(picker.error.is_some());
+        assert_eq!(picker.mine, [r.clone()]);
+        assert_eq!(crate::icons::list_custom(d.path()), [r]);
+    }
 }

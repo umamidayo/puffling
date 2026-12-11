@@ -60,6 +60,21 @@ pub enum ColorTarget {
     Entry(kanban_core::model::EntryKind, String),
 }
 
+/// Boards, columns and entries (on any board, readable ones) that show this icon.
+fn icon_uses(store: &Store, icon_ref: &str) -> usize {
+    let Ok((boards, _)) = store.list_boards_lenient() else { return 0 };
+    let is = |i: &Option<String>| i.as_deref() == Some(icon_ref);
+    boards
+        .iter()
+        .filter_map(|(id, _)| store.load_board(id).ok())
+        .map(|ctx| {
+            let b = ctx.board;
+            let entries = [EntryKind::Type, EntryKind::Priority, EntryKind::Tag].iter().flat_map(|k| b.settings.list(*k).iter()).filter(|e| is(&e.icon)).count();
+            usize::from(is(&b.icon)) + b.columns.iter().filter(|c| is(&c.icon)).count() + entries
+        })
+        .sum()
+}
+
 /// What an icon picker will change.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IconTarget {
@@ -172,18 +187,37 @@ impl App {
         (app, Task::none())
     }
 
-    fn refresh_boards(&mut self) {
-        match self.store.list_boards() {
-            Ok(b) => self.boards = b,
-            Err(e) => self.error(e),
+    /// Reload the sidebar list. Returns the ids of boards that couldn't be read,
+    /// or `None` when the list itself couldn't be read.
+    fn refresh_boards(&mut self) -> Option<Vec<String>> {
+        match self.store.list_boards_lenient() {
+            Ok((b, bad)) => {
+                self.boards = b;
+                Some(bad)
+            }
+            Err(e) => {
+                self.error(e);
+                None
+            }
         }
     }
 
-    /// Select the first board, creating "My board" when there is none.
+    /// Select the first board, creating "My board" only when there truly is none.
     fn select_fallback(&mut self) {
-        if self.boards.is_empty() {
+        let unreadable = match self.refresh_boards() {
+            Some(bad) => bad,
+            None => return,
+        };
+        if !unreadable.is_empty() {
+            let n = unreadable.len();
+            let text = if n == 1 { "1 board couldn't be read and is hidden".to_string() } else { format!("{n} boards couldn't be read and are hidden") };
+            self.toasts.push(text, None, true, Instant::now());
+        }
+        if self.boards.is_empty() && unreadable.is_empty() {
             match self.store.create_board("My board", Preset::Software) {
-                Ok(_) => self.refresh_boards(),
+                Ok(_) => {
+                    self.refresh_boards();
+                }
                 Err(e) => return self.error(e),
             }
         }
@@ -591,6 +625,11 @@ impl App {
                 return Task::none();
             }
             Msg::DeleteMine(r) => {
+                let uses = icon_uses(&self.store, &r);
+                if uses > 0 {
+                    picker.error = Some(format!("That icon is used in {uses} place{}. Change those first.", if uses == 1 { "" } else { "s" }));
+                    return Task::none();
+                }
                 match icons::delete_custom(self.store.data_dir(), &r) {
                     Ok(()) => picker.mine.retain(|x| *x != r),
                     Err(e) => picker.error = Some(format!("Couldn't delete that icon: {e}")),
@@ -762,8 +801,10 @@ impl App {
         Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
     }
 
+    /// A text field has the keyboard: inline edits, and the column menu's WIP field
+    /// (text inputs don't capture arrows or Ctrl+Z, so shortcuts would leak through).
     pub fn text_focused(&self) -> bool {
-        self.editing != Editing::None
+        self.editing != Editing::None || self.column_menu.is_some()
     }
 
     /// (column, index) of the selected card.
@@ -853,6 +894,7 @@ impl App {
                     self.refresh_boards();
                     self.select_board(id.clone());
                     self.editing = Editing::BoardName { board_id: id, value: "New board".into() };
+                    return iced::widget::operation::focus(board_view::EDIT_ID);
                 }
                 Err(e) => self.error(e),
             },
@@ -945,7 +987,13 @@ impl App {
                 self.column_menu = None;
                 self.run_op(Op::RemoveColumn { column_id });
             }
-            Message::CloseModal => self.close_modal(),
+            Message::CloseModal => {
+                // A stray click outside the card editor must not throw away unsaved edits.
+                let dirty = matches!(&self.modal, Modal::CardEditor(s) if card_editor::save_ops(&s.original, &s.finished()).is_some());
+                if !dirty {
+                    self.close_modal();
+                }
+            }
             Message::Hover(id) => self.hovered = Some(id),
             Message::Unhover(id) => {
                 if self.hovered.as_ref() == Some(&id) {
@@ -1320,4 +1368,62 @@ fn seed_demo() {
     let col = app.ctx.as_ref().unwrap().board.columns[1].id.clone();
     app.run_op(Op::UpdateColumn { column_id: col, patch: ColumnPatch { wip_limit: Some(Some(4)), ..Default::default() } });
     app.store.create_board("Personal", Preset::Personal).unwrap();
+
+}
+
+/// Final review fixes.
+#[cfg(test)]
+mod review_fixes {
+    use super::tests::{add_card, board, test_app};
+    use super::*;
+
+    #[test]
+    fn unreadable_board_is_skipped_not_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let mut app = App::open(d.path().to_path_buf()).0;
+        let first = app.current.clone().unwrap();
+        let _ = app.update(Message::AddBoard);
+        let second = app.current.clone().unwrap();
+        for f in std::fs::read_dir(app.store.board_dir(&first)).unwrap().flatten() {
+            if f.file_name().to_string_lossy().starts_with("board.json") {
+                std::fs::write(f.path(), b"garbage").unwrap();
+            }
+        }
+        let app = App::open(d.path().to_path_buf()).0;
+        assert_eq!(app.boards.iter().map(|b| b.0.clone()).collect::<Vec<_>>(), [second.clone()]);
+        assert_eq!(app.current.as_deref(), Some(second.as_str()));
+        assert!(app.toasts.items.iter().any(|t| t.error));
+        let again = App::open(d.path().to_path_buf()).0;
+        assert_eq!(again.boards.len(), 1, "no extra My board on relaunch");
+    }
+
+    #[test]
+    fn scrim_click_keeps_a_changed_draft() {
+        let (_d, mut app) = test_app();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id.clone());
+        let _ = app.update(Message::Card(card_editor::Msg::Title("Changed".into())));
+        let _ = app.update(Message::CloseModal);
+        assert!(matches!(app.modal, Modal::CardEditor(_)));
+        let _ = app.update(Message::Card(card_editor::Msg::Title("a".into())));
+        let _ = app.update(Message::CloseModal);
+        assert!(matches!(app.modal, Modal::None));
+    }
+
+    #[test]
+    fn shortcuts_ignored_in_wip_field() {
+        let (_d, mut app) = test_app();
+        add_card(&mut app, 0, "a");
+        let col = board(&app).columns[0].id.clone();
+        let _ = app.update(Message::ColumnMenu(Some(col)));
+        let _ = app.update(Message::RawKey(keyboard::Key::Character("z".into()), keyboard::Modifiers::CTRL));
+        assert_eq!(board(&app).columns[0].cards.len(), 1);
+    }
+
+    #[test]
+    fn new_board_focuses_its_name() {
+        let (_d, mut app) = test_app();
+        let task = app.update(Message::AddBoard);
+        assert!(task.units() > 0);
+    }
 }
