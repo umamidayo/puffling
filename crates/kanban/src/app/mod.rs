@@ -239,7 +239,7 @@ impl App {
         let (dir, missing) = crate::paths::resolve_data_dir(env, &prefs_dir);
         let (mut app, task) = App::open(dir, prefs_dir);
         if let Some(m) = missing {
-            app.error(format!("Data folder {} wasn't found; showing the default folder.", m.display()));
+            app.error(format!("Data folder {} wasn't found or can't be written; showing the default folder.", m.display()));
         }
         (app, task)
     }
@@ -247,17 +247,20 @@ impl App {
     /// Shows the boards in `folder` (`None`: the default) and remembers the choice. Boards aren't moved.
     pub fn switch_data_folder(&mut self, folder: Option<PathBuf>) -> Result<(), String> {
         let dir = folder.clone().unwrap_or_else(|| self.prefs_dir.clone());
-        if dir == self.store.data_dir() {
+        let choice = folder.filter(|f| *f != self.prefs_dir);
+        let same_folder = dir == self.store.data_dir();
+        if same_folder && self.prefs.data_folder == choice {
             return Ok(());
         }
-        let probe = dir.join(".kanban-write-test");
-        std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(&probe, b""))
-            .and_then(|_| std::fs::remove_file(&probe))
-            .map_err(|e| format!("Kanban can't use {}: {e}", dir.display()))?;
+        crate::paths::writable(&dir).map_err(|e| format!("Kanban can't use {}: {e}", dir.display()))?;
         let mut prefs = self.prefs.clone();
-        prefs.data_folder = folder.filter(|f| *f != self.prefs_dir);
+        prefs.data_folder = choice;
         prefs.save(&self.prefs_dir).map_err(|e| format!("Couldn't save the choice: {e}"))?;
+        // Already showing it (e.g. after falling back from a missing folder): only the choice changes.
+        if same_folder {
+            self.prefs = prefs;
+            return Ok(());
+        }
         let (mut app, _) = App::open(dir, self.prefs_dir.clone());
         app.modal = std::mem::take(&mut self.modal);
         *self = app;

@@ -23,6 +23,8 @@ pub struct Server {
     store: Arc<Store>,
     dir: PathBuf,
     prefs_dir: PathBuf,
+    /// The data folder choice in the prefs when this server started; a change needs a restart.
+    started_with: Option<PathBuf>,
     router: Arc<ToolRouter<Server>>,
     /// The connected client's (name, version) and when the heartbeat was last written.
     seen: Arc<std::sync::Mutex<(String, String, Option<std::time::Instant>)>>,
@@ -37,15 +39,21 @@ const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
 impl Server {
     pub fn new(dir: PathBuf, prefs_dir: PathBuf) -> Result<Server, String> {
         let store = Store::open(dir.clone(), Author::Claude).map_err(|e| e.to_string())?;
-        Ok(Server { store: Arc::new(store), dir, prefs_dir, router: Arc::new(Self::tools_router()), seen: Default::default() })
+        let started_with = Prefs::load(&prefs_dir).data_folder;
+        Ok(Server { store: Arc::new(store), dir, prefs_dir, started_with, router: Arc::new(Self::tools_router()), seen: Default::default() })
     }
 
     /// Prefs are re-read on every request, so the Connect Claude window applies without a restart.
     /// Unreadable prefs block Claude entirely rather than fall back to the default access.
     fn prefs(&self) -> Result<Prefs, String> {
-        Prefs::try_load(&self.prefs_dir).map_err(|e| {
+        let prefs = Prefs::try_load(&self.prefs_dir).map_err(|e| {
             format!("Kanban couldn't read its settings ({e}), so Claude's access is blocked. Open the Kanban app to fix it.")
-        })
+        })?;
+        // Otherwise Claude would keep editing boards in the folder the app no longer shows.
+        if prefs.data_folder != self.started_with {
+            return Err("Kanban's data folder was changed. Restart Claude so it uses the new folder.".into());
+        }
+        Ok(prefs)
     }
 
     fn hidden(&self) -> Result<Vec<String>, String> {
@@ -219,6 +227,17 @@ mod tests {
         let server = Server::new(d.path().to_path_buf(), p.path().to_path_buf()).unwrap();
         assert_eq!(server.prefs().unwrap().mcp.level, Level::ReadOnly);
         assert!(!d.path().join("prefs.json").exists());
+    }
+
+    #[test]
+    fn mcp_refuses_after_data_folder_changes() {
+        let (d, _) = seeded();
+        let other = tempfile::tempdir().unwrap();
+        let server = Server::new(d.path().to_path_buf(), d.path().to_path_buf()).unwrap();
+        assert!(server.prefs().is_ok());
+        Prefs { data_folder: Some(other.path().to_path_buf()), ..Default::default() }.save(d.path()).unwrap();
+        let e = server.prefs().unwrap_err();
+        assert!(e.contains("Restart"), "{e}");
     }
 
     #[tokio::test]

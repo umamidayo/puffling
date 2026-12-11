@@ -167,7 +167,7 @@ fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         buttons = buttons.push(button(text("Use default").size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, false)).on_press(msg(Msg::ResetFolder)));
     }
     let mut col = column![
-        row![label("Data folder", "Boards aren't moved: Kanban shows the boards in the folder you pick. Claude picks up the change in a new chat."), buttons]
+        row![label("Data folder", "Boards aren't moved: Kanban shows the boards in the folder you pick. Restart Claude afterwards so it uses the new folder."), buttons]
             .spacing(12)
             .align_y(Alignment::Center),
         path,
@@ -252,6 +252,8 @@ mod tests {
 
     #[test]
     fn animations_toggle_reaches_anims() {
+        // Holds the lock: every Preferences change re-applies the (default) look.
+        let _g = lock();
         let (d, mut app) = test_app();
         let _ = app.update(Message::OpenPrefs);
         let _ = app.update(Message::Prefs(Msg::Animations(false)));
@@ -306,6 +308,29 @@ mod tests {
         assert!(last.contains(&gone.display().to_string()), "{last}");
         // The choice is kept, so the drive coming back restores it.
         assert_eq!(Prefs::load(d.path()).data_folder, Some(gone));
+    }
+
+    #[test]
+    fn use_default_clears_missing_folder() {
+        let d = tempfile::tempdir().unwrap();
+        Prefs { data_folder: Some(d.path().join("gone")), ..Default::default() }.save(d.path()).unwrap();
+        let (mut app, _) = crate::app::App::start(None, d.path().to_path_buf());
+        app.switch_data_folder(None).unwrap();
+        assert_eq!(Prefs::load(d.path()).data_folder, None);
+        assert_eq!(app.prefs.data_folder, None);
+    }
+
+    #[test]
+    fn unwritable_saved_folder_falls_back_with_notice() {
+        let d = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // A folder named like the write probe makes writing it fail.
+        std::fs::create_dir(other.path().join(".kanban-write-test")).unwrap();
+        Prefs { data_folder: Some(other.path().to_path_buf()), ..Default::default() }.save(d.path()).unwrap();
+        let (app, _) = crate::app::App::start(None, d.path().to_path_buf());
+        assert_eq!(app.store.data_dir(), d.path());
+        let last = &app.toasts.items.last().unwrap().text;
+        assert!(last.contains(&other.path().display().to_string()), "{last}");
     }
 
     #[test]

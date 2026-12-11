@@ -23,7 +23,7 @@ pub fn resolve_data_dir(env: Option<OsString>, prefs_dir: &Path) -> (PathBuf, Op
         return (PathBuf::from(dir), None);
     }
     match crate::prefs::Prefs::load(prefs_dir).data_folder {
-        Some(f) if f.is_dir() => (f, None),
+        Some(f) if f.is_dir() && writable(&f).is_ok() => (f, None),
         Some(f) => (prefs_dir.to_path_buf(), Some(f)),
         None => (prefs_dir.to_path_buf(), None),
     }
@@ -53,6 +53,14 @@ pub fn folder_warning_in(p: &Path, onedrive_roots: &[PathBuf]) -> Option<&'stati
         return Some("This folder is in Dropbox. Syncing can clash with Kanban's saves and leave conflict copies.");
     }
     None
+}
+
+/// Creates `dir` if needed and checks a file can be written there.
+pub fn writable(dir: &Path) -> std::io::Result<()> {
+    let probe = dir.join(".kanban-write-test");
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(&probe, b"")?;
+    std::fs::remove_file(&probe)
 }
 
 pub fn data_dir() -> PathBuf {
