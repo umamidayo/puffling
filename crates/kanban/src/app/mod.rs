@@ -1080,6 +1080,7 @@ impl App {
                 _ => None,
             }));
         }
+        subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
         if self.anims.is_animating(Instant::now()) {
             subs.push(window::frames().map(|_| Message::Frame));
         }
@@ -1098,11 +1099,7 @@ impl App {
         if let Some((t, at)) = &self.context {
             layers = layers.push(context_menu::view(self, t, *at));
         }
-        layers = layers.push(self.toast_layer());
-        if !self.maximized {
-            layers = layers.push(titlebar::edges());
-        }
-        layers.into()
+        layers.push(self.toast_layer()).into()
     }
 
     /// The floating copy of what is being dragged, under the cursor.

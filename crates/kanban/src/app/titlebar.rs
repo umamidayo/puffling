@@ -1,23 +1,27 @@
-//! The app's own title bar and window resize edges (the window has no Windows decorations).
+//! The app's own title bar (the window has no Windows decorations).
+//!
+//! Moving and resizing are left to Windows: a hook answers `WM_NCHITTEST` with "caption"
+//! over the bar and "edge" on the border (see `hit_test`), which also gives Aero Snap and
+//! double-click maximize. Asking winit to start a drag from an iced press didn't work.
 use super::Message;
 use crate::icons;
 use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT};
-use iced::widget::{Space, button, column, container, mouse_area, row, text};
-use iced::{Alignment, Element, Fill, Task, mouse, window};
-
-pub use iced::window::Direction;
+use iced::widget::{button, container, row, text};
+use iced::{Alignment, Element, Fill, Task, window};
 
 pub const HEIGHT: f32 = 34.0;
-/// Width of the invisible resize zones along the window border.
+/// Width of the resize border, in logical pixels.
 const EDGE: f32 = 5.0;
+/// Width of one window button; the three of them stay clickable at the bar's right end.
+const BUTTON_W: f32 = 46.0;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Msg {
-    Drag,
+    /// The window opened: install the hit-test hook.
+    Opened(window::Id),
     ToggleMaximize,
     Minimize,
     Close,
-    Resize(Direction),
     /// The window was resized: ask whether it is maximized now.
     Resized,
     Maximized(bool),
@@ -26,13 +30,104 @@ pub enum Msg {
 /// The window command for a message; `Maximized` is state and handled by the app.
 pub fn task(msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Drag => window::latest().and_then(window::drag),
+        Msg::Opened(id) => window::run(id, |w| native::install(w)).discard(),
         Msg::ToggleMaximize => window::latest().and_then(window::toggle_maximize),
         Msg::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
         Msg::Close => iced::exit(),
-        Msg::Resize(d) => window::latest().and_then(move |id| window::drag_resize(id, d)),
         Msg::Resized => window::latest().and_then(window::is_maximized).map(|m| Message::Window(Msg::Maximized(m))),
         Msg::Maximized(_) => Task::none(),
+    }
+}
+
+/// What part of the window a point is, as Windows' `WM_NCHITTEST` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    Client,
+    Caption,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// `x`, `y`, `w`, `h` in physical pixels of the client area; `scale` = DPI / 96.
+/// Maximized windows have no resize border.
+pub fn hit_test(x: f32, y: f32, w: f32, h: f32, scale: f32, maximized: bool) -> Hit {
+    if !maximized {
+        let e = EDGE * scale;
+        let corner = 2.0 * e;
+        let (left, right, top, bottom) = (x < e, x >= w - e, y < e, y >= h - e);
+        let (near_left, near_right, near_top, near_bottom) = (x < corner, x >= w - corner, y < corner, y >= h - corner);
+        match () {
+            _ if (top && near_left) || (left && near_top) => return Hit::TopLeft,
+            _ if (top && near_right) || (right && near_top) => return Hit::TopRight,
+            _ if (bottom && near_left) || (left && near_bottom) => return Hit::BottomLeft,
+            _ if (bottom && near_right) || (right && near_bottom) => return Hit::BottomRight,
+            _ if left => return Hit::Left,
+            _ if right => return Hit::Right,
+            _ if top => return Hit::Top,
+            _ if bottom => return Hit::Bottom,
+            _ => {}
+        }
+    }
+    if y < HEIGHT * scale && x < w - 3.0 * BUTTON_W * scale { Hit::Caption } else { Hit::Client }
+}
+
+#[cfg(windows)]
+mod native {
+    use super::{Hit, hit_test};
+    use iced::window::raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+        if msg == WM_NCHITTEST {
+            // SAFETY: plain Win32 calls on our own live window, with out-params we own.
+            unsafe {
+                let mut p = POINT { x: (lp & 0xffff) as i16 as i32, y: ((lp >> 16) & 0xffff) as i16 as i32 };
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                if ScreenToClient(hwnd, &mut p) != 0 && GetClientRect(hwnd, &mut r) != 0 {
+                    let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                    let hit = hit_test(p.x as f32, p.y as f32, r.right as f32, r.bottom as f32, scale, IsZoomed(hwnd) != 0);
+                    return match hit {
+                        Hit::Client => HTCLIENT,
+                        Hit::Caption => HTCAPTION,
+                        Hit::Left => HTLEFT,
+                        Hit::Right => HTRIGHT,
+                        Hit::Top => HTTOP,
+                        Hit::Bottom => HTBOTTOM,
+                        Hit::TopLeft => HTTOPLEFT,
+                        Hit::TopRight => HTTOPRIGHT,
+                        Hit::BottomLeft => HTBOTTOMLEFT,
+                        Hit::BottomRight => HTBOTTOMRIGHT,
+                    } as LRESULT;
+                }
+            }
+        }
+        // SAFETY: forwarding the message we were given to the next handler in the chain.
+        unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+    }
+
+    /// Runs on the window's own thread (iced's `window::run`), as subclassing requires.
+    pub fn install(w: &dyn iced::window::Window) -> bool {
+        let Ok(handle) = w.window_handle() else { return false };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else { return false };
+        // SAFETY: the handle is our live window; the subclass proc lives for the program.
+        unsafe { SetWindowSubclass(h.hwnd.get(), Some(subclass), 1, 0) != 0 }
+    }
+}
+
+#[cfg(not(windows))]
+mod native {
+    pub fn install(_: &dyn iced::window::Window) -> bool {
+        false
     }
 }
 
@@ -52,9 +147,8 @@ pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
     let title = row![icons::ui("kanban", 15.0, MIDNIGHT.accent), text("Kanban").size(12).font(SEMIBOLD).color(SOFT)]
         .spacing(8)
         .align_y(Alignment::Center);
-    let grip = mouse_area(container(title).padding([0, 12]).width(Fill).height(HEIGHT).align_y(Alignment::Center))
-        .on_press(win(Msg::Drag))
-        .on_double_click(win(Msg::ToggleMaximize));
+    // Presses here never reach iced: Windows treats this area as the caption.
+    let grip = container(title).padding([0, 12]).width(Fill).height(HEIGHT).align_y(Alignment::Center);
     let bar = row![
         grip,
         control("minus", Msg::Minimize, false),
@@ -62,21 +156,6 @@ pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
         control("x", Msg::Close, true),
     ];
     container(bar).width(Fill).height(HEIGHT).style(theme::sidebar).into()
-}
-
-fn zone<'a>(d: Direction, cursor: mouse::Interaction, w: impl Into<iced::Length>, h: impl Into<iced::Length>) -> Element<'a, Message> {
-    mouse_area(Space::new().width(w).height(h)).on_press(win(Msg::Resize(d))).interaction(cursor).into()
-}
-
-/// Invisible resize zones on the window border, laid over everything else.
-pub fn edges<'a>() -> Element<'a, Message> {
-    use mouse::Interaction::{ResizingDiagonallyDown as Down, ResizingDiagonallyUp as Up, ResizingHorizontally as H, ResizingVertically as V};
-    column![
-        row![zone(Direction::NorthWest, Down, EDGE, EDGE), zone(Direction::North, V, Fill, EDGE), zone(Direction::NorthEast, Up, EDGE, EDGE)],
-        row![zone(Direction::West, H, EDGE, Fill), Space::new().width(Fill).height(Fill), zone(Direction::East, H, EDGE, Fill)].height(Fill),
-        row![zone(Direction::SouthWest, Up, EDGE, EDGE), zone(Direction::South, V, Fill, EDGE), zone(Direction::SouthEast, Down, EDGE, EDGE)],
-    ]
-    .into()
 }
 
 #[cfg(test)]
@@ -88,7 +167,7 @@ mod tests {
     #[test]
     fn window_controls_issue_tasks() {
         let (_d, mut app) = test_app();
-        for m in [Msg::Drag, Msg::Minimize, Msg::ToggleMaximize, Msg::Close, Msg::Resize(Direction::East), Msg::Resized] {
+        for m in [Msg::Opened(window::Id::unique()), Msg::Minimize, Msg::ToggleMaximize, Msg::Close, Msg::Resized] {
             assert!(app.update(Message::Window(m)).units() > 0, "{m:?}");
         }
     }
@@ -103,5 +182,39 @@ mod tests {
         let _ = app.update(Message::Window(Msg::Maximized(false)));
         assert!(!app.maximized);
         let _ = app.view();
+    }
+
+    #[test]
+    fn hit_test_regions() {
+        let t = |x, y| hit_test(x, y, 1280.0, 800.0, 1.0, false);
+        assert_eq!(t(100.0, 10.0), Hit::Caption);
+        assert_eq!(t(1260.0, 10.0), Hit::Client, "window buttons stay clickable");
+        assert_eq!(t(100.0, 100.0), Hit::Client);
+        assert_eq!(t(1278.0, 400.0), Hit::Right);
+        assert_eq!(t(1.0, 400.0), Hit::Left);
+        assert_eq!(t(600.0, 798.0), Hit::Bottom);
+        assert_eq!(t(100.0, 2.0), Hit::Top);
+        assert_eq!(t(1.0, 1.0), Hit::TopLeft);
+        assert_eq!(t(1278.0, 798.0), Hit::BottomRight);
+        assert_eq!(t(1278.0, 1.0), Hit::TopRight);
+        assert_eq!(t(1.0, 798.0), Hit::BottomLeft);
+    }
+
+    #[test]
+    fn hit_test_maximized_has_no_edges() {
+        let t = |x, y| hit_test(x, y, 1280.0, 800.0, 1.0, true);
+        assert_eq!(t(1278.0, 400.0), Hit::Client);
+        assert_eq!(t(100.0, 2.0), Hit::Caption);
+        assert_eq!(t(1.0, 1.0), Hit::Caption);
+    }
+
+    #[test]
+    fn hit_test_scales_with_dpi() {
+        let t = |x, y| hit_test(x, y, 1920.0, 1200.0, 1.5, false);
+        assert_eq!(t(100.0, 45.0), Hit::Caption);
+        assert_eq!(t(100.0, 55.0), Hit::Client);
+        assert_eq!(t(1920.0 - 3.0 * 46.0 * 1.5 - 5.0, 20.0), Hit::Caption);
+        assert_eq!(t(1920.0 - 3.0 * 46.0 * 1.5 + 5.0, 20.0), Hit::Client);
+        assert_eq!(t(1914.0, 600.0), Hit::Right);
     }
 }
