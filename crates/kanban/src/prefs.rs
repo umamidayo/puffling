@@ -40,7 +40,16 @@ impl Default for Prefs {
 impl Prefs {
     /// Missing or unreadable prefs give the defaults.
     pub fn load(dir: &Path) -> Prefs {
-        load_json(&dir.join("prefs.json")).unwrap_or_default()
+        Self::try_load(dir).unwrap_or_default()
+    }
+
+    /// Defaults only when there's no prefs file yet; any other failure is an error, because
+    /// Claude's access level and hidden boards must not silently fall back to defaults.
+    pub fn try_load(dir: &Path) -> Result<Prefs, StorageError> {
+        match load_json(&dir.join("prefs.json")) {
+            Err(StorageError::NotFound(_)) => Ok(Prefs::default()),
+            other => other,
+        }
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), StorageError> {

@@ -283,7 +283,7 @@ fn ids(settings: &kanban_core::model::Settings, kind: EntryKind, keys: &[String]
 impl Server {
     #[tool(description = "List the boards Claude can see, as [{id, name}].")]
     async fn list_boards(&self) -> ToolResult {
-        let hidden = self.hidden();
+        let hidden = self.hidden()?;
         let boards = self.store.list_boards().map_err(|e| e.to_string())?;
         let v: Vec<_> = boards
             .into_iter()

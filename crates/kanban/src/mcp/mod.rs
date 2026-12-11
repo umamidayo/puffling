@@ -40,17 +40,20 @@ impl Server {
     }
 
     /// Prefs are re-read on every request, so the Connect Claude window applies without a restart.
-    fn prefs(&self) -> Prefs {
-        Prefs::load(&self.dir)
+    /// Unreadable prefs block Claude entirely rather than fall back to the default access.
+    fn prefs(&self) -> Result<Prefs, String> {
+        Prefs::try_load(&self.dir).map_err(|e| {
+            format!("Kanban couldn't read its settings ({e}), so Claude's access is blocked. Open the Kanban app to fix it.")
+        })
     }
 
-    fn hidden(&self) -> Vec<String> {
-        self.prefs().mcp.hidden_boards
+    fn hidden(&self) -> Result<Vec<String>, String> {
+        Ok(self.prefs()?.mcp.hidden_boards)
     }
 
     /// A visible board by id or name, loaded.
     fn board(&self, key: &str) -> Result<(String, BoardCtx), String> {
-        let id = resolve::board(&self.store, &self.hidden(), key)?;
+        let id = resolve::board(&self.store, &self.hidden()?, key)?;
         let ctx = self.store.load_board(&id).map_err(|e| e.to_string())?;
         Ok((id, ctx))
     }
@@ -95,15 +98,21 @@ impl ServerHandler for Server {
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        let level = self.prefs().mcp.level;
-        let tools = self.router.list_all().into_iter().filter(|t| access::allowed(level, &t.name)).collect();
+        let tools = match self.prefs() {
+            Ok(p) => self.router.list_all().into_iter().filter(|t| access::allowed(p.mcp.level, &t.name)).collect(),
+            Err(_) => Vec::new(),
+        };
         Ok(ListToolsResult { tools, ..Default::default() })
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         self.heartbeat(false);
         // A client may call from a tool list cached before the level changed: refuse, don't trust the list.
-        if !access::allowed(self.prefs().mcp.level, &request.name) {
+        let level = match self.prefs() {
+            Ok(p) => p.mcp.level,
+            Err(msg) => return Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(msg)]).into()),
+        };
+        if !access::allowed(level, &request.name) {
             let msg = format!(
                 "Kanban's access level for Claude doesn't allow {}. Change it in the app's Connect Claude window.",
                 request.name
@@ -183,6 +192,20 @@ mod tests {
         let names: Vec<String> = c.list_all_tools().await.unwrap().into_iter().map(|t| t.name.to_string()).collect();
         assert!(names.contains(&"list_boards".into()));
         assert!(names.iter().all(|n| access::READ_TOOLS.contains(&n.as_str())));
+    }
+
+    #[tokio::test]
+    async fn unreadable_prefs_block_claude() {
+        let (d, _) = seeded();
+        let c = test_client(d.path()).await;
+        let mut p = Prefs::load(d.path());
+        p.mcp.level = Level::ReadOnly;
+        p.save(d.path()).unwrap();
+        std::fs::write(d.path().join("prefs.json"), "{ damaged").unwrap();
+        std::fs::remove_file(d.path().join("prefs.json.bak")).ok();
+        assert!(c.list_all_tools().await.unwrap().is_empty());
+        let e = call(&c, "list_boards", serde_json::json!({})).await.unwrap_err();
+        assert!(e.contains("settings"), "{e}");
     }
 
     #[tokio::test]

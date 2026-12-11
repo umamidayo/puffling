@@ -305,7 +305,12 @@ impl App {
                 }
                 DiskEvent::Status => self.mcp_status = crate::mcp::status::load(self.store.data_dir()),
                 // Only Claude's access settings; UI prefs aren't overwritten mid-session.
-                DiskEvent::Prefs => self.prefs.mcp = Prefs::load(self.store.data_dir()).mcp,
+                // An unreadable file keeps what's in memory, so the next save doesn't write defaults over it.
+                DiskEvent::Prefs => {
+                    if let Ok(p) = Prefs::try_load(self.store.data_dir()) {
+                        self.prefs.mcp = p.mcp;
+                    }
+                }
                 DiskEvent::Board(id) if self.current.as_ref() == Some(&id) => {
                     if self.drag.is_idle() && self.editing == Editing::None {
                         self.disk_reload();
@@ -690,9 +695,9 @@ impl App {
                     return;
                 }
                 let op = card_editor::save_ops(&s.original, &s.finished());
-                self.modal = Modal::None;
-                if let Some(op) = op {
-                    self.run_op(op);
+                // If the save fails (say Claude archived the card meanwhile), keep the editor and its text open.
+                if op.is_none_or(|op| self.run_op(op).is_some()) {
+                    self.modal = Modal::None;
                 }
             }
             Msg::Cancel => self.close_modal(),
@@ -1567,6 +1572,33 @@ mod disk_reload {
         assert!(t.text.starts_with("Claude: "), "{}", t.text);
         let _ = app.update(Message::UndoToast(t.id));
         assert_eq!(card_ids(&app, 0), [a]);
+    }
+
+    #[test]
+    fn unreadable_prefs_keep_claude_settings() {
+        let (_d, mut app) = test_app();
+        let id = app.current.clone().unwrap();
+        app.prefs.mcp.hidden_boards = vec![id.clone()];
+        app.prefs.save(app.store.data_dir()).unwrap();
+        let dir = app.store.data_dir().to_path_buf();
+        std::fs::write(dir.join("prefs.json"), "{ damaged").unwrap();
+        std::fs::remove_file(dir.join("prefs.json.bak")).ok();
+        let _ = app.update(Message::Disk(vec![DiskEvent::Prefs]));
+        assert_eq!(app.prefs.mcp.hidden_boards, vec![id]);
+    }
+
+    #[test]
+    fn editor_stays_open_when_claude_archives_its_card() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        app.open_card(a.clone());
+        let _ = app.update(Message::Card(card_editor::Msg::Title("typed text".into())));
+        let id = app.current.clone().unwrap();
+        claude(&app).execute(&id, Op::ArchiveCard { card_id: a }).unwrap();
+        disk(&mut app);
+        let _ = app.update(Message::Card(card_editor::Msg::Save));
+        let Modal::CardEditor(s) = &app.modal else { panic!("editor closed, typed text lost") };
+        assert_eq!(s.draft.title, "typed text");
     }
 
     #[test]
