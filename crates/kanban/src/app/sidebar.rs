@@ -2,7 +2,7 @@
 use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, Editing, Message, board_view::EDIT_ID};
 use crate::icons;
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT};
+use crate::theme::{self, tok, SEMIBOLD, SOFT, ts};
 use iced::widget::{Space, button, column, container, mouse_area, row, text, text_input};
 use iced::{Alignment, Element, Fill, Padding, mouse};
 use std::time::Instant;
@@ -24,9 +24,9 @@ pub fn row_content<'a>(app: &'a App, id: &'a str, name: &'a str, selected: bool)
     let dir = app.store.data_dir();
     let mut label = row![].spacing(8).align_y(Alignment::Center);
     label = label.push(icons::view(icon_ref, dir, 14.0, SOFT).unwrap_or_else(|| icons::ui("layout-dashboard", 14.0, SOFT)));
-    label = label.push(text(name).size(13).width(Fill));
+    label = label.push(text(name).size(ts(13.0)).width(Fill));
     if selected && app.drag.is_idle() {
-        label = label.push(button(icons::ui("trash-2", 13.0, MIDNIGHT.muted)).style(theme::button_ghost).padding(2).on_press(Message::DeleteBoard(id.to_string())));
+        label = label.push(button(icons::ui("trash-2", 13.0, tok().muted)).style(theme::button_ghost).padding(2).on_press(Message::DeleteBoard(id.to_string())));
     }
     label.into()
 }
@@ -45,7 +45,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ => None,
     };
 
-    let mut list = column![text("BOARDS").size(11).font(SEMIBOLD).color(MIDNIGHT.muted), Space::new().height(9)];
+    let mut list = column![text("BOARDS").size(ts(11.0)).font(SEMIBOLD).color(tok().muted), Space::new().height(9)];
     for (i, (id, name)) in app.boards.iter().enumerate() {
         list = list.push(gap(i));
         let selected = app.current.as_deref() == Some(id.as_str());
@@ -56,7 +56,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .id(EDIT_ID)
                 .on_input(Message::EditChanged)
                 .on_submit(Message::CommitEdit)
-                .size(13)
+                .size(ts(13.0))
                 .padding([5, 8])
                 .style(theme::text_input_style);
             list = list.push(container(input).padding(Padding::ZERO.bottom(ROW_GAP)));
@@ -89,11 +89,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     list = list.push(gap(app.boards.len()));
     list = list.push(Space::new().height(4));
-    list = list.push(button(text("+ New board").size(13).color(SOFT)).style(theme::button_ghost).width(Fill).on_press(Message::AddBoard));
+    list = list.push(button(text("+ New board").size(ts(13.0)).color(SOFT)).style(theme::button_ghost).width(Fill).on_press(Message::AddBoard));
     list = list.push(Space::new().height(Fill));
     let label = claude_pill_label(&app.mcp_status, jiff::Timestamp::now());
-    let dot = if label == CONNECTED { MIDNIGHT.accent } else { MIDNIGHT.muted };
-    let pill = row![container(Space::new().width(7).height(7)).style(theme::dot(dot)), text(label).size(12)].spacing(8).align_y(Alignment::Center);
-    list = list.push(button(pill).padding([6, 12]).style(theme::chip(MIDNIGHT.accent, label == CONNECTED)).on_press(Message::OpenConnect));
+    let dot = if label == CONNECTED { tok().accent } else { tok().muted };
+    let pill = row![container(Space::new().width(7).height(7)).style(theme::dot(dot)), text(label).size(ts(12.0))].spacing(8).align_y(Alignment::Center);
+    list = list.push(button(pill).padding([6, 12]).style(theme::chip(tok().accent, label == CONNECTED)).on_press(Message::OpenConnect));
     container(list).width(WIDTH).height(Fill).padding([18, 12]).style(theme::sidebar).into()
 }

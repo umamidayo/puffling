@@ -1,6 +1,6 @@
 //! The Activity panel: every change by you or Claude, newest first, each with Undo.
 use super::{App, BoardTab, Message};
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT};
+use crate::theme::{self, tok, SEMIBOLD, SOFT, ts};
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::activity::ActivityEntry;
@@ -78,12 +78,12 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
         return None;
     }
     let undo_label = last_undoable(app).map(|e| format!("Undo: {}", e.text));
-    let undo = button(text(undo_label.clone().unwrap_or_else(|| "Nothing to undo".into())).size(12))
+    let undo = button(text(undo_label.clone().unwrap_or_else(|| "Nothing to undo".into())).size(ts(12.0)))
         .padding([4, 10])
         .style(theme::button_ghost)
         .on_press_maybe(undo_label.map(|_| msg(Msg::UndoLast)));
     let head = row![
-        text("Activity").size(15).font(SEMIBOLD).width(Fill),
+        text("Activity").size(ts(15.0)).font(SEMIBOLD).width(Fill),
         button(crate::icons::ui("x", 15.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(Msg::Toggle)),
     ]
     .align_y(Alignment::Center);
@@ -91,18 +91,18 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
     let mut list = column![].spacing(4);
     for e in rows(app) {
         let (name, color) = match e.by {
-            Author::User => ("You", MIDNIGHT.text),
-            Author::Claude => ("Claude", MIDNIGHT.accent),
+            Author::User => ("You", tok().text),
+            Author::Claude => ("Claude", tok().accent),
         };
         let line = column![
-            row![text(name).size(11).font(SEMIBOLD).color(color), text(super::card_editor::ago(e.at)).size(11).color(MIDNIGHT.muted)].spacing(8),
-            text(&e.text).size(12),
+            row![text(name).size(ts(11.0)).font(SEMIBOLD).color(color), text(super::card_editor::ago(e.at)).size(ts(11.0)).color(tok().muted)].spacing(8),
+            text(&e.text).size(ts(12.0)),
         ]
         .spacing(2)
         .width(Fill);
         let mut r = row![line].spacing(6).align_y(Alignment::Center);
         if app.log_undoable.contains(&e.id) {
-            r = r.push(button(text("Undo").size(11)).padding([2, 8]).style(theme::button_ghost).on_press(msg(Msg::Undo(e.id.clone()))));
+            r = r.push(button(text("Undo").size(ts(11.0))).padding([2, 8]).style(theme::button_ghost).on_press(msg(Msg::Undo(e.id.clone()))));
         }
         let mut area = mouse_area(container(r).padding([6, 8]).width(Fill));
         if let Some(card) = &e.card_id {
@@ -111,7 +111,7 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
         list = list.push(area);
     }
     if app.log.len() > SHOWN {
-        list = list.push(text("Older entries are in activity.jsonl").size(11).color(MIDNIGHT.muted));
+        list = list.push(text("Older entries are in activity.jsonl").size(ts(11.0)).color(tok().muted));
     }
     let body = column![head, undo, scrollable(list).height(Fill)].spacing(10).padding([16, 14]);
     Some(container(container(body).width(WIDTH)).width(w).height(Fill).clip(true).style(theme::sidebar).into())

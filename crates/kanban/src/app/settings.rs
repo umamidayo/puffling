@@ -2,7 +2,7 @@
 use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, ColorTarget, IconTarget, Message};
 use crate::icons;
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT, resolve};
+use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::model::{Board, Entry, EntryKind};
@@ -87,7 +87,7 @@ fn cards(n: usize) -> String {
 fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entry) -> Element<'a, Message> {
     let kind = s.tab;
     let color = resolve(&e.color);
-    let handle = mouse_area(container(icons::ui("grip-vertical", 14.0, MIDNIGHT.muted)).padding(4))
+    let handle = mouse_area(container(icons::ui("grip-vertical", 14.0, tok().muted)).padding(4))
         .on_press(Message::Drag(DragEvent::Press(Item::Entry { id: e.id.clone(), from_idx: i })))
         .on_release(Message::Drag(DragEvent::Release))
         .interaction(mouse::Interaction::Grab);
@@ -97,7 +97,7 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
         .on_press(Message::OpenColorPicker(ColorTarget::Entry(kind, e.id.clone())));
     let mut r = row![handle, swatch].spacing(10).align_y(Alignment::Center);
     if kind == EntryKind::Type {
-        let icon = icons::view(e.icon.as_deref(), app.store.data_dir(), 15.0, color).unwrap_or_else(|| icons::ui("image-plus", 15.0, MIDNIGHT.muted));
+        let icon = icons::view(e.icon.as_deref(), app.store.data_dir(), 15.0, color).unwrap_or_else(|| icons::ui("image-plus", 15.0, tok().muted));
         r = r.push(button(icon).padding(3).style(theme::button_ghost).on_press(Message::OpenIconPicker(IconTarget::Entry(kind, e.id.clone()))));
     }
     let name: Element<'a, Message> = match &s.renaming {
@@ -105,16 +105,16 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
             .on_input(|v| msg(Msg::RenameText(v)))
             .on_submit(msg(Msg::CommitRename))
             .id(super::board_view::EDIT_ID)
-            .size(13)
+            .size(ts(13.0))
             .padding([3, 6])
             .style(theme::text_input_style)
             .into(),
-        _ => button(text(&e.name).size(13)).padding([3, 6]).style(theme::button_ghost).on_press(msg(Msg::StartRename(e.id.clone()))).into(),
+        _ => button(text(&e.name).size(ts(13.0))).padding([3, 6]).style(theme::button_ghost).on_press(msg(Msg::StartRename(e.id.clone()))).into(),
     };
     let n = usage(b, kind, &e.id);
     r = r.push(container(name).width(Fill));
-    r = r.push(text(if n == 0 { "unused".into() } else { format!("used by {}", cards(n)) }).size(12).color(MIDNIGHT.muted));
-    r = r.push(button(icons::ui("trash-2", 13.0, MIDNIGHT.muted)).padding(4).style(theme::button_ghost).on_press(msg(Msg::Delete(e.id.clone()))));
+    r = r.push(text(if n == 0 { "unused".into() } else { format!("used by {}", cards(n)) }).size(ts(12.0)).color(tok().muted));
+    r = r.push(button(icons::ui("trash-2", 13.0, tok().muted)).padding(4).style(theme::button_ghost).on_press(msg(Msg::Delete(e.id.clone()))));
     let mut area = mouse_area(container(r).height(ROW_H).align_y(Alignment::Center)).on_release(Message::Drag(DragEvent::Release));
     if app.drag.is_dragging() {
         area = area.on_move(move |p| Message::Drag(DragEvent::HoverEntry { idx: i, y: p.y, height: ROW_H }));
@@ -124,9 +124,9 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
         c = c.push(
             container(
                 row![
-                    text(format!("“{}” is used by {}. Remove it from them?", e.name, cards(n))).size(12).width(Fill),
-                    button(text("Remove").size(12).color(resolve("red"))).style(theme::button_ghost).on_press(msg(Msg::ConfirmDelete)),
-                    button(text("Keep").size(12)).style(theme::button_ghost).on_press(msg(Msg::CancelDelete)),
+                    text(format!("“{}” is used by {}. Remove it from them?", e.name, cards(n))).size(ts(12.0)).width(Fill),
+                    button(text("Remove").size(ts(12.0)).color(resolve("red"))).style(theme::button_ghost).on_press(msg(Msg::ConfirmDelete)),
+                    button(text("Keep").size(ts(12.0))).style(theme::button_ghost).on_press(msg(Msg::CancelDelete)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -140,16 +140,16 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
 
 /// An accent line where a dragged entry would land.
 fn drop_line<'a>() -> Element<'a, Message> {
-    container(Space::new().height(2).width(Fill)).style(theme::fill(MIDNIGHT.accent, 1.0)).into()
+    container(Space::new().height(2).width(Fill)).style(theme::fill(tok().accent, 1.0)).into()
 }
 
 pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message> {
     let mut tabs = row![].spacing(8).align_y(Alignment::Center);
     for k in [EntryKind::Type, EntryKind::Priority, EntryKind::Tag] {
-        tabs = tabs.push(button(text(plural(k)).size(13)).padding([4, 12]).style(theme::chip(MIDNIGHT.accent, s.tab == k)).on_press(msg(Msg::Tab(k))));
+        tabs = tabs.push(button(text(plural(k)).size(ts(13.0))).padding([4, 12]).style(theme::chip(tok().accent, s.tab == k)).on_press(msg(Msg::Tab(k))));
     }
     let head = row![
-        text("Board settings").size(16).font(SEMIBOLD).width(Fill),
+        text("Board settings").size(ts(16.0)).font(SEMIBOLD).width(Fill),
         button(icons::ui("x", 16.0, SOFT)).style(theme::button_ghost).padding(6).on_press(msg(Msg::Close)),
     ]
     .align_y(Alignment::Center);
@@ -174,28 +174,28 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         text_input("Add one, then Enter", &s.new_name)
             .on_input(|v| msg(Msg::NewName(v)))
             .on_submit(msg(Msg::Add))
-            .size(13)
+            .size(ts(13.0))
             .padding([5, 8])
             .style(theme::text_input_style),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
     if let Some(e) = &s.error {
-        add = add.push(text(e).size(12).color(resolve("red")));
+        add = add.push(text(e).size(ts(12.0)).color(resolve("red")));
     }
 
-    let mut presets = row![text("Start over from a preset").size(12).color(MIDNIGHT.muted).width(Fill)].spacing(6).align_y(Alignment::Center);
+    let mut presets = row![text("Start over from a preset").size(ts(12.0)).color(tok().muted).width(Fill)].spacing(6).align_y(Alignment::Center);
     for (p, name) in [(Preset::Software, "Software"), (Preset::Personal, "Personal"), (Preset::Simple, "Simple")] {
-        presets = presets.push(button(text(name).size(12)).padding([3, 10]).style(theme::chip(MIDNIGHT.accent, s.confirm_preset == Some(p))).on_press(msg(Msg::Preset(p))));
+        presets = presets.push(button(text(name).size(ts(12.0))).padding([3, 10]).style(theme::chip(tok().accent, s.confirm_preset == Some(p))).on_press(msg(Msg::Preset(p))));
     }
     let mut bottom = column![presets].spacing(8);
     if s.confirm_preset.is_some() {
         bottom = bottom.push(
             container(
                 row![
-                    text("Replaces all priorities, types and tags. Cards keep their other fields.").size(12).width(Fill),
-                    button(text("Replace").size(12).color(resolve("red"))).style(theme::button_ghost).on_press(msg(Msg::ConfirmPreset)),
-                    button(text("Keep").size(12)).style(theme::button_ghost).on_press(msg(Msg::CancelPreset)),
+                    text("Replaces all priorities, types and tags. Cards keep their other fields.").size(ts(12.0)).width(Fill),
+                    button(text("Replace").size(ts(12.0)).color(resolve("red"))).style(theme::button_ghost).on_press(msg(Msg::ConfirmPreset)),
+                    button(text("Keep").size(ts(12.0))).style(theme::button_ghost).on_press(msg(Msg::CancelPreset)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),

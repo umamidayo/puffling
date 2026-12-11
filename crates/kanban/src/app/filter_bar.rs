@@ -1,6 +1,6 @@
 //! The filter panel under the top bar: priority, type, tag, due date and "Touched by Claude".
 use super::{App, Message};
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT, resolve};
+use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
 use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Fill};
 use kanban_core::model::{Entry, Settings};
@@ -65,15 +65,15 @@ impl App {
 pub fn button_view(app: &App) -> Element<'_, Message> {
     let n = active_count(&app.filter);
     let label = if n == 0 { "Filter".to_string() } else { format!("Filter · {n}") };
-    button(text(label).size(13))
+    button(text(label).size(ts(13.0)))
         .padding([5, 10])
-        .style(theme::chip(MIDNIGHT.accent, app.filter_open || n > 0))
+        .style(theme::chip(tok().accent, app.filter_open || n > 0))
         .on_press(msg(Msg::Toggle))
         .into()
 }
 
 fn chip<'a>(label: String, color: iced::Color, on: bool, m: Msg) -> Element<'a, Message> {
-    button(text(label).size(12)).padding([3, 10]).style(theme::chip(color, on)).on_press(msg(m)).into()
+    button(text(label).size(ts(12.0))).padding([3, 10]).style(theme::chip(color, on)).on_press(msg(m)).into()
 }
 
 fn group<'a>(
@@ -88,8 +88,8 @@ fn group<'a>(
         let v = Some(e.id.clone());
         chips = chips.push(chip(e.name.clone(), resolve(&e.color), chosen.contains(&v), make(v)));
     }
-    chips = chips.push(chip(none.into(), MIDNIGHT.muted, chosen.contains(&None), make(None)));
-    row![text(title).size(12).color(SOFT).width(80), chips.wrap()].align_y(Alignment::Center).into()
+    chips = chips.push(chip(none.into(), tok().muted, chosen.contains(&None), make(None)));
+    row![text(title).size(ts(12.0)).color(SOFT).width(80), chips.wrap()].align_y(Alignment::Center).into()
 }
 
 /// The panel, shown under the top bar while open.
@@ -98,21 +98,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let (s, f) = (&ctx.board.settings, &app.filter);
     let mut due = row![].spacing(6);
     for (d, label) in [(DueFilter::Overdue, "Overdue"), (DueFilter::Next7Days, "Next 7 days"), (DueFilter::NoDate, "No date")] {
-        due = due.push(chip(label.into(), MIDNIGHT.accent, f.due == Some(d), Msg::Due(d)));
+        due = due.push(chip(label.into(), tok().accent, f.due == Some(d), Msg::Due(d)));
     }
     let panel = column![
         row![
-            text("Filters").size(13).font(SEMIBOLD).width(Fill),
-            button(text("Clear all").size(12)).style(theme::button_ghost).on_press(msg(Msg::Clear)),
+            text("Filters").size(ts(13.0)).font(SEMIBOLD).width(Fill),
+            button(text("Clear all").size(ts(12.0))).style(theme::button_ghost).on_press(msg(Msg::Clear)),
         ]
         .align_y(Alignment::Center),
         group("Priority", &s.priorities, "No priority", &f.priorities, Msg::Priority),
         group("Type", &s.types, "No type", &f.types, Msg::Type),
         group("Tag", &s.tags, "No tag", &f.tags, Msg::Tag),
-        row![text("Due").size(12).color(SOFT).width(80), due].align_y(Alignment::Center),
+        row![text("Due").size(ts(12.0)).color(SOFT).width(80), due].align_y(Alignment::Center),
         row![
-            text("Claude").size(12).color(SOFT).width(80),
-            chip("Touched by Claude".into(), MIDNIGHT.accent, f.touched_by_claude, Msg::Claude),
+            text("Claude").size(ts(12.0)).color(SOFT).width(80),
+            chip("Touched by Claude".into(), tok().accent, f.touched_by_claude, Msg::Claude),
         ]
         .align_y(Alignment::Center),
     ]

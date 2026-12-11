@@ -220,7 +220,15 @@ pub enum Message {
 
 impl App {
     pub fn boot() -> (App, Task<Message>) {
-        App::open(data_dir(), crate::paths::prefs_dir())
+        let (app, task) = App::open(data_dir(), crate::paths::prefs_dir());
+        app.apply_look();
+        (app, task)
+    }
+
+    /// Makes the saved theme, accent and text size the active look.
+    pub fn apply_look(&self) {
+        let accent = self.prefs.accent.as_deref().map(theme::resolve);
+        theme::apply(self.prefs.theme, accent, self.prefs.text_size);
     }
 
     pub fn open(dir: PathBuf, prefs_dir: PathBuf) -> (App, Task<Message>) {
@@ -1420,7 +1428,7 @@ impl App {
             Item::Entry { id, .. } => {
                 let Modal::Settings(s) = &self.modal else { return None };
                 let e = b.settings.list(s.tab).iter().find(|e| e.id == *id)?;
-                let content = row![container(Space::new().width(12).height(12)).style(theme::fill(theme::resolve(&e.color), 6.0)), text(&e.name).size(13)]
+                let content = row![container(Space::new().width(12).height(12)).style(theme::fill(theme::resolve(&e.color), 6.0)), text(&e.name).size(theme::ts(13.0))]
                     .spacing(10)
                     .align_y(Alignment::Center);
                 (container(content).padding([8, 12]).width(240).style(theme::lifted).into(), 240.0)
@@ -1439,11 +1447,11 @@ impl App {
     fn toast_layer(&self) -> Element<'_, Message> {
         let mut list = column![].spacing(8).align_x(Alignment::Center);
         for t in self.toasts.visible() {
-            let mut r = row![text(&t.text).size(13)].spacing(14).align_y(Alignment::Center);
+            let mut r = row![text(&t.text).size(theme::ts(13.0))].spacing(14).align_y(Alignment::Center);
             if t.undo.is_some() {
-                r = r.push(button(text("Undo").size(13).font(theme::SEMIBOLD)).style(theme::button_link).padding(0).on_press(Message::UndoToast(t.id)));
+                r = r.push(button(text("Undo").size(theme::ts(13.0)).font(theme::SEMIBOLD)).style(theme::button_link).padding(0).on_press(Message::UndoToast(t.id)));
             }
-            r = r.push(button(icons::ui("x", 13.0, theme::MIDNIGHT.muted)).style(theme::button_ghost).padding(2).on_press(Message::DismissToast(t.id)));
+            r = r.push(button(icons::ui("x", 13.0, theme::tok().muted)).style(theme::button_ghost).padding(2).on_press(Message::DismissToast(t.id)));
             list = list.push(container(r).padding([8, 14]).max_width(560).style(theme::toast(t.error)));
         }
         container(list).width(Fill).height(Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(20).into()

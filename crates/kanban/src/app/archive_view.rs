@@ -1,6 +1,6 @@
 //! The Archive tab: archived cards, newest first, searchable, with Restore and Delete forever.
 use super::{App, Message};
-use crate::theme::{self, MIDNIGHT, SOFT, resolve};
+use crate::theme::{self, tok, SOFT, resolve, ts};
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Padding};
 use kanban_core::model::ArchivedCard;
@@ -51,31 +51,31 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let list = rows(app);
     if list.is_empty() {
         let empty = if app.ctx.as_ref().is_some_and(|c| c.archive.is_empty()) { "No archived cards" } else { "No archived cards match the search" };
-        return container(text(empty).size(13).color(MIDNIGHT.muted)).padding(24).into();
+        return container(text(empty).size(ts(13.0)).color(tok().muted)).padding(24).into();
     }
     let mut col = column![].spacing(6).padding(Padding::ZERO.right(18));
     for a in list {
         let id = &a.card.id;
         let actions: Element<'_, Message> = if app.purge_ask.as_deref() == Some(id.as_str()) {
             row![
-                text("Delete forever? This can't be undone.").size(12).color(resolve("red")),
-                button(text("Delete").size(12)).padding([4, 10]).style(theme::chip(resolve("red"), true)).on_press(msg(Msg::Purge(id.clone()))),
-                button(text("Cancel").size(12)).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::CancelPurge)),
+                text("Delete forever? This can't be undone.").size(ts(12.0)).color(resolve("red")),
+                button(text("Delete").size(ts(12.0))).padding([4, 10]).style(theme::chip(resolve("red"), true)).on_press(msg(Msg::Purge(id.clone()))),
+                button(text("Cancel").size(ts(12.0))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::CancelPurge)),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .into()
         } else {
             row![
-                button(text("Restore").size(12)).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::Restore(id.clone()))),
-                button(text("Delete forever").size(12).color(resolve("red"))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::AskPurge(id.clone()))),
+                button(text("Restore").size(ts(12.0))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::Restore(id.clone()))),
+                button(text("Delete forever").size(ts(12.0)).color(resolve("red"))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::AskPurge(id.clone()))),
             ]
             .spacing(4)
             .into()
         };
         let info = column![
-            super::board_view::highlighted(app, &a.card.title, 14.0, theme::MEDIUM, MIDNIGHT.text),
-            text(format!("from {} · archived {}", a.from_column_name, super::card_editor::ago(a.archived_at))).size(12).color(SOFT),
+            super::board_view::highlighted(app, &a.card.title, 14.0, theme::MEDIUM, tok().text),
+            text(format!("from {} · archived {}", a.from_column_name, super::card_editor::ago(a.archived_at))).size(ts(12.0)).color(SOFT),
         ]
         .spacing(3)
         .width(Fill);

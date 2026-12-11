@@ -1,7 +1,7 @@
 //! Right-click menus for cards, column headers and sidebar boards.
 use super::{App, ColorTarget, Editing, IconTarget, Message};
 use crate::icons;
-use crate::theme::{self, MIDNIGHT, resolve};
+use crate::theme::{self, tok, resolve, ts};
 use iced::widget::{Space, button, column, container, mouse_area, pin, row, stack, text};
 use iced::{Alignment, Element, Fill, Point};
 
@@ -73,11 +73,11 @@ pub fn view<'a>(app: &'a App, t: &Target, at: Point) -> Element<'a, Message> {
     let mut list = column![].spacing(1);
     for it in items(app, t) {
         let color = match (&it.msg, it.danger) {
-            (None, _) => MIDNIGHT.muted,
+            (None, _) => tok().muted,
             (Some(_), true) => resolve("red"),
-            (Some(_), false) => MIDNIGHT.text,
+            (Some(_), false) => tok().text,
         };
-        let content = row![icons::ui(it.icon, 13.0, color), text(it.label).size(13).color(color)].spacing(9).align_y(Alignment::Center);
+        let content = row![icons::ui(it.icon, 13.0, color), text(it.label).size(ts(13.0)).color(color)].spacing(9).align_y(Alignment::Center);
         list = list.push(button(content).width(Fill).padding([5, 10]).style(theme::button_ghost).on_press_maybe(it.msg.map(|m| Message::ContextAction(Box::new(m)))));
     }
     let menu = container(list).padding(4).width(WIDTH).style(theme::lifted);

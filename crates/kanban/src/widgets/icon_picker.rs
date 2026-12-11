@@ -1,7 +1,7 @@
 //! The icon picker dialog: the built-in Lucide set with search, and the user's own icons.
 use crate::app::Message;
 use crate::icons;
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT, resolve};
+use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill};
 use std::path::{Path, PathBuf};
@@ -62,7 +62,7 @@ fn msg(m: Msg) -> Message {
 }
 
 fn tab_button(label: &str, on: bool, t: Tab) -> Element<'_, Message> {
-    button(text(label).size(13)).padding([4, 12]).style(theme::chip(MIDNIGHT.accent, on)).on_press(msg(Msg::Tab(t))).into()
+    button(text(label).size(ts(13.0))).padding([4, 12]).style(theme::chip(tok().accent, on)).on_press(msg(Msg::Tab(t))).into()
 }
 
 fn grid<'a>(cells: Vec<Element<'a, Message>>) -> Element<'a, Message> {
@@ -79,7 +79,7 @@ pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
         tab_button("Built-in", s.tab == Tab::BuiltIn, Tab::BuiltIn),
         tab_button("My icons", s.tab == Tab::Mine, Tab::Mine),
         Space::new().width(Fill),
-        button(text("No icon").size(13)).style(theme::button_ghost).on_press(msg(Msg::NoIcon)),
+        button(text("No icon").size(ts(13.0))).style(theme::button_ghost).on_press(msg(Msg::NoIcon)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -92,10 +92,10 @@ pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
                 .map(|name| button(icons::ui(name, 20.0, SOFT)).padding(8).style(theme::button_ghost).on_press(msg(Msg::Pick(format!("builtin:{name}")))).into())
                 .collect();
             let mut c = column![
-                text_input("Search icons (bug, rocket, star…)", &s.query).on_input(|q| msg(Msg::Query(q))).size(13).padding([5, 8]).style(theme::text_input_style),
+                text_input("Search icons (bug, rocket, star…)", &s.query).on_input(|q| msg(Msg::Query(q))).size(ts(13.0)).padding([5, 8]).style(theme::text_input_style),
             ]
             .spacing(10);
-            c = c.push(if s.results.is_empty() { Element::from(text("No icons match").size(13).color(MIDNIGHT.muted)) } else { scrollable(grid(cells)).height(260).into() });
+            c = c.push(if s.results.is_empty() { Element::from(text("No icons match").size(ts(13.0)).color(tok().muted)) } else { scrollable(grid(cells)).height(260).into() });
             c.into()
         }
         Tab::Mine => {
@@ -106,7 +106,7 @@ pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
                     let icon = icons::view(Some(r), data_dir, 24.0, SOFT).unwrap_or_else(|| Space::new().width(24).height(24).into());
                     column![
                         button(icon).padding(6).style(theme::button_ghost).on_press(msg(Msg::Pick(r.clone()))),
-                        button(icons::ui("trash-2", 11.0, MIDNIGHT.muted)).padding(2).style(theme::button_ghost).on_press(msg(Msg::DeleteMine(r.clone()))),
+                        button(icons::ui("trash-2", 11.0, tok().muted)).padding(2).style(theme::button_ghost).on_press(msg(Msg::DeleteMine(r.clone()))),
                     ]
                     .align_x(Alignment::Center)
                     .into()
@@ -114,23 +114,23 @@ pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
                 .collect();
             let mut c = column![
                 row![
-                    button(text("Upload…").size(13)).style(theme::button_primary).padding([5, 14]).on_press(msg(Msg::Upload)),
-                    text("PNG, JPG, ICO or SVG, up to 2 MB").size(12).color(MIDNIGHT.muted),
+                    button(text("Upload…").size(ts(13.0))).style(theme::button_primary).padding([5, 14]).on_press(msg(Msg::Upload)),
+                    text("PNG, JPG, ICO or SVG, up to 2 MB").size(ts(12.0)).color(tok().muted),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center)
             ]
             .spacing(10);
             if let Some(e) = &s.error {
-                c = c.push(text(e).size(12).color(resolve("red")));
+                c = c.push(text(e).size(ts(12.0)).color(resolve("red")));
             }
-            c = c.push(if s.mine.is_empty() { Element::from(text("No icons yet").size(13).color(MIDNIGHT.muted)) } else { scrollable(grid(cells)).height(220).into() });
+            c = c.push(if s.mine.is_empty() { Element::from(text("No icons yet").size(ts(13.0)).color(tok().muted)) } else { scrollable(grid(cells)).height(220).into() });
             c.into()
         }
     };
 
-    let actions = row![Space::new().width(Fill), button(text("Cancel").size(13)).style(theme::button_ghost).on_press(msg(Msg::Cancel))];
-    container(column![text("Icon").size(15).font(SEMIBOLD), tabs, body, actions].spacing(12)).padding(20).width(400).into()
+    let actions = row![Space::new().width(Fill), button(text("Cancel").size(ts(13.0))).style(theme::button_ghost).on_press(msg(Msg::Cancel))];
+    container(column![text("Icon").size(ts(15.0)).font(SEMIBOLD), tabs, body, actions].spacing(12)).padding(20).width(400).into()
 }
 
 #[cfg(test)]

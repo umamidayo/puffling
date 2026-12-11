@@ -2,7 +2,7 @@
 use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, BoardTab, Editing, Message};
 use crate::icons;
-use crate::theme::{self, CARD_WIDTH, MEDIUM, MIDNIGHT, SEMIBOLD, SOFT, mix, resolve};
+use crate::theme::{self, CARD_WIDTH, MEDIUM, tok, SEMIBOLD, SOFT, mix, resolve, ts};
 use iced::widget::{Space, button, column, container, mouse_area, pick_list, row, scrollable, sensor, text, text_input, tooltip};
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
 use jiff::civil::Date;
@@ -26,9 +26,9 @@ pub fn highlighted<'a>(app: &App, s: &str, size: f32, font: iced::Font, color: C
     let query = app.filter.text.as_deref().unwrap_or("");
     let hits = kanban_core::search::find_ranges(s, query);
     if hits.is_empty() {
-        return text(s.to_string()).size(size).font(font).color(color).into();
+        return text(s.to_string()).size(ts(size)).font(font).color(color).into();
     }
-    let mark = Color { a: 0.35, ..MIDNIGHT.accent };
+    let mark = Color { a: 0.35, ..tok().accent };
     let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> = Vec::new();
     let mut at = 0;
     for r in hits {
@@ -41,7 +41,7 @@ pub fn highlighted<'a>(app: &App, s: &str, size: f32, font: iced::Font, color: C
     if at < s.len() {
         spans.push(iced::widget::span(s[at..].to_string()));
     }
-    iced::widget::rich_text(spans).size(size).font(font).color(color).into()
+    iced::widget::rich_text(spans).size(ts(size)).font(font).color(color).into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,31 +125,31 @@ pub fn inner_card_width(cw: f32) -> f32 {
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let Some(ctx) = &app.ctx else {
-        return container(text("No board open").color(MIDNIGHT.muted)).padding(24).into();
+        return container(text("No board open").color(tok().muted)).padding(24).into();
     };
     let b = &ctx.board;
     let dir = app.store.data_dir();
     let cw = card_width(b.layout.card_width);
     let now = Instant::now();
 
-    let icon = icons::view(b.icon.as_deref(), dir, 20.0, MIDNIGHT.text).unwrap_or_else(|| icons::ui("image-plus", 18.0, MIDNIGHT.muted));
+    let icon = icons::view(b.icon.as_deref(), dir, 20.0, tok().text).unwrap_or_else(|| icons::ui("image-plus", 18.0, tok().muted));
     let icon = button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenIconPicker(super::IconTarget::Board(b.id.clone())));
-    let settings = button(row![icons::ui("sliders-horizontal", 14.0, SOFT), text("Settings").size(13).color(SOFT)].spacing(6).align_y(Alignment::Center))
+    let settings = button(row![icons::ui("sliders-horizontal", 14.0, SOFT), text("Settings").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
         .padding([5, 10])
         .style(theme::button_ghost)
         .on_press(Message::OpenSettings);
     let search = text_input("Search cards", app.filter.text.as_deref().unwrap_or(""))
         .id(SEARCH_ID)
         .on_input(Message::SearchChanged)
-        .size(13)
+        .size(ts(13.0))
         .padding([5, 8])
         .width(220)
         .style(theme::text_input_style);
     let tab = |t: BoardTab, label: String| {
-        button(text(label).size(13)).padding([4, 12]).style(theme::chip(MIDNIGHT.accent, app.tab == t)).on_press(Message::Tab(t))
+        button(text(label).size(ts(13.0))).padding([4, 12]).style(theme::chip(tok().accent, app.tab == t)).on_press(Message::Tab(t))
     };
     let tabs = row![tab(BoardTab::Board, "Board".into()), tab(BoardTab::Archive, format!("Archive ({})", ctx.archive.len()))].spacing(6);
-    let mut top = row![icon, text(&b.name).size(19).font(SEMIBOLD), tabs, Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
+    let mut top = row![icon, text(&b.name).size(ts(19.0)).font(SEMIBOLD), tabs, Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
     let on_board = app.tab == BoardTab::Board;
     // Always present (empty when off): inserting it on the first keystroke would shift the search
     // box to a new slot in the widget tree and drop its focus.
@@ -159,13 +159,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else {
         String::new()
     };
-    top = top.push(text(count).size(12).color(MIDNIGHT.muted));
+    top = top.push(text(count).size(ts(12.0)).color(tok().muted));
     if on_board {
         top = top.push(lanes_picker(b)).push(super::filter_bar::button_view(app));
     }
-    let activity = button(row![icons::ui("activity", 14.0, SOFT), text("Activity").size(13).color(SOFT)].spacing(6).align_y(Alignment::Center))
+    let activity = button(row![icons::ui("activity", 14.0, SOFT), text("Activity").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
         .padding([5, 10])
-        .style(theme::chip(MIDNIGHT.accent, app.activity_open))
+        .style(theme::chip(tok().accent, app.activity_open))
         .on_press(Message::Activity(super::activity_panel::Msg::Toggle));
     let top = top.push(search).push(activity).push(settings);
     if !on_board {
@@ -242,7 +242,7 @@ fn inline_input<'a>(value: &'a str, placeholder: &'a str) -> Element<'a, Message
         .id(EDIT_ID)
         .on_input(Message::EditChanged)
         .on_submit(Message::CommitEdit)
-        .size(13)
+        .size(ts(13.0))
         .padding([4, 8])
         .style(theme::text_input_style)
         .into()
@@ -263,20 +263,20 @@ pub fn column_header<'a>(app: &'a App, col: &'a Column, dir: &'a Path) -> Elemen
             if let Some(icon) = icons::view(col.icon.as_deref(), dir, 14.0, color) {
                 label = label.push(icon);
             }
-            label.push(text(&col.name).size(13).font(SEMIBOLD)).into()
+            label.push(text(&col.name).size(ts(13.0)).font(SEMIBOLD)).into()
         }
     };
 
     let n = col.cards.len();
     let (count, bg, fg) = match (wip_state(n, col.wip_limit), col.wip_limit) {
-        (WipState::None, _) | (_, None) => (n.to_string(), MIDNIGHT.bg, SOFT),
-        (WipState::Under, Some(l)) => (format!("{n} / {l}"), MIDNIGHT.bg, SOFT),
+        (WipState::None, _) | (_, None) => (n.to_string(), tok().bg, SOFT),
+        (WipState::Under, Some(l)) => (format!("{n} / {l}"), tok().bg, SOFT),
         (WipState::At, Some(l)) => (format!("{n} / {l}"), Color::from_rgb8(0x3a, 0x2e, 0x10), Color::from_rgb8(0xfd, 0xe6, 0x8a)),
-        (WipState::Over, Some(l)) => (format!("{n} / {l}"), mix(MIDNIGHT.bg, resolve("red"), 0.25), resolve("red")),
+        (WipState::Over, Some(l)) => (format!("{n} / {l}"), mix(tok().bg, resolve("red"), 0.25), resolve("red")),
     };
-    let count = container(text(count).size(11)).padding([0, 8]).style(theme::count_pill(bg, fg));
+    let count = container(text(count).size(ts(11.0))).padding([0, 8]).style(theme::count_pill(bg, fg));
     let open = app.column_menu.as_deref() == Some(col.id.as_str());
-    let menu = button(icons::ui("ellipsis", 15.0, if open { MIDNIGHT.text } else { MIDNIGHT.muted }))
+    let menu = button(icons::ui("ellipsis", 15.0, if open { tok().text } else { tok().muted }))
         .padding([0, 4])
         .style(theme::button_ghost)
         .on_press(Message::ColumnMenu((!open).then(|| col.id.clone())));
@@ -287,11 +287,11 @@ pub fn column_header<'a>(app: &'a App, col: &'a Column, dir: &'a Path) -> Elemen
 fn column_menu<'a>(app: &'a App, col: &'a Column) -> Element<'a, Message> {
     let wip = super::settings::parse_wip(&app.wip_text);
     let mut wip_row = row![
-        text("WIP limit").size(12).color(SOFT).width(Fill),
+        text("WIP limit").size(ts(12.0)).color(SOFT).width(Fill),
         text_input("None", &app.wip_text)
             .on_input(Message::WipText)
             .on_submit_maybe(wip.ok().map(|w| Message::SetWip(col.id.clone(), w)))
-            .size(12)
+            .size(ts(12.0))
             .padding([3, 6])
             .width(64)
             .style(theme::text_input_style),
@@ -299,21 +299,21 @@ fn column_menu<'a>(app: &'a App, col: &'a Column) -> Element<'a, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
     if wip.is_err() {
-        wip_row = wip_row.push(text("1 or more").size(11).color(resolve("red")));
+        wip_row = wip_row.push(text("1 or more").size(ts(11.0)).color(resolve("red")));
     }
-    let item = |icon: &'a str, label: &'a str, color: Color| row![icons::ui(icon, 13.0, color), text(label).size(12).color(color)].spacing(8).align_y(Alignment::Center);
+    let item = |icon: &'a str, label: &'a str, color: Color| row![icons::ui(icon, 13.0, color), text(label).size(ts(12.0)).color(color)].spacing(8).align_y(Alignment::Center);
     let empty = col.cards.is_empty();
-    let archive = button(item("archive", "Archive all cards", if empty { MIDNIGHT.muted } else { MIDNIGHT.text }))
+    let archive = button(item("archive", "Archive all cards", if empty { tok().muted } else { tok().text }))
         .width(Fill)
         .style(theme::button_ghost)
         .on_press_maybe((!empty).then(|| Message::ArchiveColumn(col.id.clone())));
-    let icon = button(item("image-plus", "Icon…", MIDNIGHT.text)).width(Fill).style(theme::button_ghost).on_press(Message::OpenIconPicker(super::IconTarget::Column(col.id.clone())));
+    let icon = button(item("image-plus", "Icon…", tok().text)).width(Fill).style(theme::button_ghost).on_press(Message::OpenIconPicker(super::IconTarget::Column(col.id.clone())));
     let delete: Element<'a, Message> = if empty {
         button(item("trash-2", "Delete column", resolve("red"))).width(Fill).style(theme::button_ghost).on_press(Message::DeleteColumn(col.id.clone())).into()
     } else {
         tooltip(
-            button(item("trash-2", "Delete column", MIDNIGHT.muted)).width(Fill).style(theme::button_ghost),
-            container(text("Move or archive its cards first").size(12)).padding([4, 8]).style(theme::toast(false)),
+            button(item("trash-2", "Delete column", tok().muted)).width(Fill).style(theme::button_ghost),
+            container(text("Move or archive its cards first").size(ts(12.0))).padding([4, 8]).style(theme::toast(false)),
             tooltip::Position::Bottom,
         )
         .into()
@@ -339,7 +339,7 @@ fn column_head<'a>(app: &'a App, ci: usize, col: &'a Column, dir: &'a Path) -> i
         let n = col.cards.len() - col.wip_limit.unwrap_or(0) as usize;
         column![
             container(Space::new().height(2).width(Fill)).style(theme::fill(resolve("red"), 1.0)),
-            text(format!("{n} over the limit")).size(12).color(resolve("red")),
+            text(format!("{n} over the limit")).size(ts(12.0)).color(resolve("red")),
         ]
         .spacing(4)
     });
@@ -418,7 +418,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
     }
     if li.is_none() && next_slot == 0 && !col.cards.is_empty() {
         let n = col.cards.len();
-        cards = cards.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(12).color(MIDNIGHT.muted));
+        cards = cards.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(ts(12.0)).color(tok().muted));
     }
     cards
 }
@@ -427,7 +427,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
 fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, li: Option<usize>, lane: Option<Option<String>>) -> Element<'a, Message> {
     let add: Element<'a, Message> = match &app.editing {
         Editing::NewCard { column_id, value, lane: l } if *column_id == col.id && *l == lane => inline_input(value, "Card title, then Enter"),
-        _ => button(text("+ Add card").size(13))
+        _ => button(text("+ Add card").size(ts(13.0)))
             .style(theme::button_ghost)
             .width(Fill)
             .on_press(Message::StartEdit(Editing::NewCard { column_id: col.id.clone(), value: String::new(), lane }))
@@ -467,7 +467,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         let count: usize = buckets.iter().map(|col| col[li].len()).sum();
         let collapsed = app.lane_collapsed(&lane.key);
         let chevron = icons::ui(if collapsed { "chevron-right" } else { "chevron-down" }, 14.0, SOFT);
-        let head = row![chevron, text(lane.name.clone()).size(13).font(SEMIBOLD), text(count.to_string()).size(12).color(MIDNIGHT.muted)].spacing(8).align_y(Alignment::Center);
+        let head = row![chevron, text(lane.name.clone()).size(ts(13.0)).font(SEMIBOLD), text(count.to_string()).size(ts(12.0)).color(tok().muted)].spacing(8).align_y(Alignment::Center);
         body = body.push(button(head).padding([4, 6]).style(theme::button_ghost).on_press(Message::ToggleLane(lane.key.clone())));
         if collapsed {
             continue;
@@ -504,7 +504,7 @@ fn lanes_picker(b: &Board) -> Element<'_, Message> {
 fn add_column(app: &App) -> Element<'_, Message> {
     let inner: Element<'_, Message> = match &app.editing {
         Editing::NewColumn { value } => inline_input(value, "Column name, then Enter"),
-        _ => button(text("+ Add column").size(13).color(MIDNIGHT.muted))
+        _ => button(text("+ Add column").size(ts(13.0)).color(tok().muted))
             .style(theme::button_ghost)
             .width(Fill)
             .padding(12)
@@ -528,7 +528,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     {
         head = head.push(icon);
     }
-    head = head.push(container(highlighted(app, &card.title, 14.0, MEDIUM, MIDNIGHT.text)).width(Fill));
+    head = head.push(container(highlighted(app, &card.title, 14.0, MEDIUM, tok().text)).width(Fill));
     let mut body = column![head].spacing(6);
 
     let lines = match b.layout.card_height {
@@ -542,13 +542,13 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
 
     let mut chips = row![].spacing(6).align_y(Alignment::Center);
     if let Some(p) = pri {
-        chips = chips.push(text(p.name.to_uppercase()).size(10).font(SEMIBOLD).color(resolve(&p.color)));
+        chips = chips.push(text(p.name.to_uppercase()).size(ts(10.0)).font(SEMIBOLD).color(resolve(&p.color)));
     }
     for tag in card.tags.iter().filter_map(|id| s.tags.iter().find(|t| t.id == *id)) {
-        chips = chips.push(container(text(&tag.name).size(10)).padding([1, 8]).style(theme::pill(resolve(&tag.color))));
+        chips = chips.push(container(text(&tag.name).size(ts(10.0))).padding([1, 8]).style(theme::pill(resolve(&tag.color))));
     }
     if card.last_moved_by == Author::Claude {
-        chips = chips.push(container(text("Claude").size(10)).padding([1, 8]).style(theme::pill(MIDNIGHT.accent)));
+        chips = chips.push(container(text("Claude").size(ts(10.0))).padding([1, 8]).style(theme::pill(tok().accent)));
     }
 
     let mut right = row![].spacing(8).align_y(Alignment::Center);
@@ -561,18 +561,18 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     };
     if let (Some(due), Some(c)) = (card.due, due_color) {
         let label = due.strftime("%b %-d").to_string();
-        right = right.push(container(text(label).size(10).color(c)).padding([1, 7]).style(theme::count_pill(MIDNIGHT.bg, c)));
+        right = right.push(container(text(label).size(ts(10.0)).color(c)).padding([1, 7]).style(theme::count_pill(tok().bg, c)));
     }
     if !card.comments.is_empty() {
-        right = right.push(row![icons::ui("message-square", 11.0, SOFT), text(card.comments.len()).size(10).color(SOFT)].spacing(3).align_y(Alignment::Center));
+        right = right.push(row![icons::ui("message-square", 11.0, SOFT), text(card.comments.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));
     }
     if let Some((done, total)) = checklist_progress(&card.checklist) {
         let frac = done as f32 / total as f32;
         let bar = container(container(Space::new().width(38.0 * frac).height(4)).style(theme::fill(resolve("green"), 2.0)))
             .width(38)
             .height(4)
-            .style(theme::fill(MIDNIGHT.bg, 2.0));
-        right = right.push(row![text(format!("{done}/{total}")).size(10).color(SOFT), bar].spacing(4).align_y(Alignment::Center));
+            .style(theme::fill(tok().bg, 2.0));
+        right = right.push(row![text(format!("{done}/{total}")).size(ts(10.0)).color(SOFT), bar].spacing(4).align_y(Alignment::Center));
     }
     if !compact || pri.is_some() || !card.tags.is_empty() || card.due.is_some() {
         body = body.push(row![chips.wrap(), Space::new().width(Fill), right].spacing(6).align_y(Alignment::Center));

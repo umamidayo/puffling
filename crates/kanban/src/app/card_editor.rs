@@ -1,6 +1,6 @@
 //! The card editor dialog.
 use super::Message;
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT, resolve};
+use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
 use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Padding};
 use jiff::civil::Date;
@@ -124,12 +124,12 @@ fn card_msg(m: Msg) -> Message {
 }
 
 fn label(t: &str) -> Element<'_, Message> {
-    text(t).size(11).font(SEMIBOLD).color(MIDNIGHT.muted).into()
+    text(t).size(ts(11.0)).font(SEMIBOLD).color(tok().muted).into()
 }
 
 /// A selectable chip (type, priority, tag).
 fn chip<'a>(name: &'a str, color: &str, on: bool, msg: Msg) -> Element<'a, Message> {
-    button(text(name).size(12)).padding([3, 10]).style(theme::chip(resolve(color), on)).on_press(card_msg(msg)).into()
+    button(text(name).size(ts(12.0))).padding([3, 10]).style(theme::chip(resolve(color), on)).on_press(card_msg(msg)).into()
 }
 
 fn entry_row<'a>(s: &'a State, kind: EntryKind, list: &'a [Entry], selected: &dyn Fn(&str) -> bool, pick: &dyn Fn(&Entry) -> Msg, none: Option<Msg>) -> Element<'a, Message> {
@@ -144,12 +144,12 @@ fn entry_row<'a>(s: &'a State, kind: EntryKind, list: &'a [Entry], selected: &dy
         Some((k, value)) if *k == kind => text_input("Name, then Enter", value)
             .on_input(|v| card_msg(Msg::NewEntryName(v)))
             .on_submit(card_msg(Msg::CommitNewEntry))
-            .size(12)
+            .size(ts(12.0))
             .padding([3, 8])
             .width(140)
             .style(theme::text_input_style)
             .into(),
-        _ => Element::from(button(text("+ New…").size(12)).padding([3, 10]).style(theme::button_ghost).on_press(card_msg(Msg::StartNewEntry(kind)))),
+        _ => Element::from(button(text("+ New…").size(ts(12.0))).padding([3, 10]).style(theme::button_ghost).on_press(card_msg(Msg::StartNewEntry(kind)))),
     });
     r.wrap().into()
 }
@@ -158,18 +158,18 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
     let st = &b.settings;
     let d = &s.draft;
 
-    let title = text_input("Card title", &d.title).on_input(|v| card_msg(Msg::Title(v))).size(18).padding([6, 10]).style(theme::text_input_style);
+    let title = text_input("Card title", &d.title).on_input(|v| card_msg(Msg::Title(v))).size(ts(18.0)).padding([6, 10]).style(theme::text_input_style);
     let close = button(crate::icons::ui("x", 16.0, SOFT)).style(theme::button_ghost).padding(6).on_press(card_msg(Msg::Cancel));
 
     let ty = entry_row(s, EntryKind::Type, &st.types, &|id| d.card_type.as_deref() == Some(id), &|e| Msg::SetType(Some(e.id.clone())), Some(Msg::SetType(None)));
     let pri = entry_row(s, EntryKind::Priority, &st.priorities, &|id| d.priority.as_deref() == Some(id), &|e| Msg::SetPriority(Some(e.id.clone())), Some(Msg::SetPriority(None)));
     let tags = entry_row(s, EntryKind::Tag, &st.tags, &|id| d.tags.iter().any(|t| t == id), &|e| Msg::ToggleTag(e.id.clone()), None);
 
-    let mut due = row![text_input("YYYY-MM-DD", &s.due_text).on_input(|v| card_msg(Msg::Due(v))).size(13).padding([4, 8]).width(130).style(theme::text_input_style)]
+    let mut due = row![text_input("YYYY-MM-DD", &s.due_text).on_input(|v| card_msg(Msg::Due(v))).size(ts(13.0)).padding([4, 8]).width(130).style(theme::text_input_style)]
         .spacing(10)
         .align_y(Alignment::Center);
     if s.due().is_err() {
-        due = due.push(text("Use YYYY-MM-DD").size(12).color(resolve("red")));
+        due = due.push(text("Use YYYY-MM-DD").size(ts(12.0)).color(resolve("red")));
     }
 
     let mut colors = row![chip("None", "slate", d.color.is_none(), Msg::SetColor(None))].spacing(6).align_y(Alignment::Center);
@@ -185,7 +185,7 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
     if let Some(c) = d.color.as_deref().filter(|c| c.starts_with('#')) {
         colors = colors.push(container(Space::new().width(14).height(14)).style(theme::fill(resolve(c), 7.0)));
     }
-    let more = button(text("More…").size(12)).padding([3, 10]).style(theme::button_ghost).on_press(Message::OpenColorPicker(super::ColorTarget::Card(s.card_id.clone())));
+    let more = button(text("More…").size(ts(12.0))).padding([3, 10]).style(theme::button_ghost).on_press(Message::OpenColorPicker(super::ColorTarget::Card(s.card_id.clone())));
     colors = colors.push(more);
 
     let fields = column![
@@ -201,15 +201,15 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
         .placeholder("Notes, links, steps…")
         .height(120)
         .padding(10)
-        .size(13);
+        .size(ts(13.0));
 
     let mut checks = column![].spacing(4);
     for (i, item) in d.checklist.iter().enumerate() {
         checks = checks.push(
             row![
                 checkbox(item.done).on_toggle(move |_| card_msg(Msg::CheckToggle(i))),
-                text_input("", &item.text).on_input(move |v| card_msg(Msg::CheckText(i, v))).size(13).padding([3, 6]).style(theme::text_input_style),
-                button(crate::icons::ui("x", 12.0, MIDNIGHT.muted)).style(theme::button_ghost).padding(3).on_press(card_msg(Msg::CheckRemove(i))),
+                text_input("", &item.text).on_input(move |v| card_msg(Msg::CheckText(i, v))).size(ts(13.0)).padding([3, 6]).style(theme::text_input_style),
+                button(crate::icons::ui("x", 12.0, tok().muted)).style(theme::button_ghost).padding(3).on_press(card_msg(Msg::CheckRemove(i))),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -219,7 +219,7 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
         text_input("Add an item, then Enter", &s.new_check)
             .on_input(|v| card_msg(Msg::NewCheck(v)))
             .on_submit(card_msg(Msg::CheckAdd))
-            .size(13)
+            .size(ts(13.0))
             .padding([4, 8])
             .style(theme::text_input_style),
     );
@@ -230,30 +230,30 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
             kanban_core::model::Author::User => "You",
             kanban_core::model::Author::Claude => "Claude",
         };
-        comments = comments.push(column![text(format!("{who} · {}", ago(c.at))).size(11).color(MIDNIGHT.muted), text(&c.text).size(13)].spacing(2));
+        comments = comments.push(column![text(format!("{who} · {}", ago(c.at))).size(ts(11.0)).color(tok().muted), text(&c.text).size(ts(13.0))].spacing(2));
     }
     comments = comments.push(
         row![
-            text_input("Write a comment…", &s.new_comment).on_input(|v| card_msg(Msg::NewComment(v))).on_submit(card_msg(Msg::PostComment)).size(13).padding([5, 8]).style(theme::text_input_style),
-            button(text("Post").size(13)).style(theme::button_primary).padding([5, 12]).on_press_maybe((!s.new_comment.trim().is_empty()).then(|| card_msg(Msg::PostComment))),
+            text_input("Write a comment…", &s.new_comment).on_input(|v| card_msg(Msg::NewComment(v))).on_submit(card_msg(Msg::PostComment)).size(ts(13.0)).padding([5, 8]).style(theme::text_input_style),
+            button(text("Post").size(ts(13.0))).style(theme::button_primary).padding([5, 12]).on_press_maybe((!s.new_comment.trim().is_empty()).then(|| card_msg(Msg::PostComment))),
         ]
         .spacing(8),
     );
 
     let mut history = column![].spacing(3);
     for (t, when) in &s.history {
-        history = history.push(row![text(t).size(12).color(SOFT).width(Fill), text(when).size(11).color(MIDNIGHT.muted)].spacing(8));
+        history = history.push(row![text(t).size(ts(12.0)).color(SOFT).width(Fill), text(when).size(ts(11.0)).color(tok().muted)].spacing(8));
     }
     if s.history.is_empty() {
-        history = history.push(text("No changes yet").size(12).color(MIDNIGHT.muted));
+        history = history.push(text("No changes yet").size(ts(12.0)).color(tok().muted));
     }
 
     let actions = row![
-        button(text("Archive").size(13)).style(theme::button_ghost).on_press(card_msg(Msg::Archive)),
-        button(text("Delete").size(13).color(resolve("red"))).style(theme::button_ghost).on_press(card_msg(Msg::Delete)),
+        button(text("Archive").size(ts(13.0))).style(theme::button_ghost).on_press(card_msg(Msg::Archive)),
+        button(text("Delete").size(ts(13.0)).color(resolve("red"))).style(theme::button_ghost).on_press(card_msg(Msg::Delete)),
         Space::new().width(Fill),
-        button(text("Cancel").size(13)).style(theme::button_ghost).on_press(card_msg(Msg::Cancel)),
-        button(text("Save").size(13)).style(theme::button_primary).padding([6, 16]).on_press_maybe(s.can_save().then(|| card_msg(Msg::Save))),
+        button(text("Cancel").size(ts(13.0))).style(theme::button_ghost).on_press(card_msg(Msg::Cancel)),
+        button(text("Save").size(ts(13.0))).style(theme::button_primary).padding([6, 16]).on_press_maybe(s.can_save().then(|| card_msg(Msg::Save))),
     ]
     .spacing(8)
     .align_y(Alignment::Center);

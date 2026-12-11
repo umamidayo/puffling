@@ -5,7 +5,7 @@
 //! double-click maximize. Asking winit to start a drag from an iced press didn't work.
 use super::Message;
 use crate::icons;
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT};
+use crate::theme::{self, tok, SEMIBOLD, SOFT, ts};
 use iced::widget::{button, container, row, text};
 use iced::{Alignment, Element, Fill, Task, window};
 
@@ -144,7 +144,7 @@ fn control<'a>(icon: &'a str, msg: Msg, close: bool) -> Element<'a, Message> {
 }
 
 pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
-    let title = row![icons::ui("kanban", 15.0, MIDNIGHT.accent), text("Kanban").size(12).font(SEMIBOLD).color(SOFT)]
+    let title = row![icons::ui("kanban", 15.0, tok().accent), text("Kanban").size(ts(12.0)).font(SEMIBOLD).color(SOFT)]
         .spacing(8)
         .align_y(Alignment::Center);
     // Presses here never reach iced: Windows treats this area as the caption.

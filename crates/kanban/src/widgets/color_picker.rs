@@ -1,7 +1,7 @@
 //! The color picker dialog: palette, recent colors, a saturation/brightness square, a hue strip and hex input.
 use crate::app::Message;
 use crate::color::{hsv_to_rgb, parse_hex, rgb_to_hsv, to_hex};
-use crate::theme::{self, MIDNIGHT, SEMIBOLD, resolve};
+use crate::theme::{self, tok, SEMIBOLD, resolve, ts};
 use iced::widget::canvas::{self, Fill, Frame, Geometry, Gradient, Path, Stroke, gradient};
 use iced::widget::{Space, button, column, container, row, text, text_input};
 use iced::{Alignment, Color, Element, Fill as FillLen, Point, Rectangle, Renderer, Size, Theme, mouse};
@@ -40,7 +40,7 @@ impl State {
         let rgb = match (palette, current.and_then(parse_hex)) {
             (Some(p), _) => rgb_of(resolve(p)),
             (None, Some(rgb)) => rgb,
-            _ => rgb_of(MIDNIGHT.accent),
+            _ => rgb_of(tok().accent),
         };
         let (hue, sat, val) = rgb_to_hsv(rgb);
         State { hue, sat, val, hex_input: to_hex(rgb), palette }
@@ -105,37 +105,37 @@ pub fn view<'a>(s: &'a State, recent: &'a [String], clearable: bool) -> Element<
     for p in PALETTE {
         pal = pal.push(swatch(resolve(p), s.palette == Some(p), Msg::Palette(p)));
     }
-    let mut body = column![text("Color").size(15).font(SEMIBOLD), pal].spacing(12);
+    let mut body = column![text("Color").size(ts(15.0)).font(SEMIBOLD), pal].spacing(12);
     if !recent.is_empty() {
         let mut r = row![].spacing(7);
         for hex in recent {
             let on = s.palette.is_none() && parse_hex(&s.hex_input).map(to_hex).as_ref() == Some(hex);
             r = r.push(swatch(resolve(hex), on, Msg::Recent(hex.clone())));
         }
-        body = body.push(column![text("RECENT").size(11).font(SEMIBOLD).color(MIDNIGHT.muted), r].spacing(6));
+        body = body.push(column![text("RECENT").size(ts(11.0)).font(SEMIBOLD).color(tok().muted), r].spacing(6));
     }
     body = body.push(canvas(SvSquare { hue: s.hue, sat: s.sat, val: s.val }).width(FillLen).height(160));
     body = body.push(canvas(HueStrip { hue: s.hue }).width(FillLen).height(14));
 
-    let preview = s.value().map_or(MIDNIGHT.muted, |v| resolve(&v));
+    let preview = s.value().map_or(tok().muted, |v| resolve(&v));
     let mut hex_row = row![
         container(Space::new().width(28).height(28)).style(theme::fill(preview, 7.0)),
-        text_input("#rrggbb", &s.hex_input).on_input(|v| msg(Msg::Hex(v))).on_submit(msg(Msg::Apply)).size(13).padding([5, 8]).style(theme::text_input_style),
+        text_input("#rrggbb", &s.hex_input).on_input(|v| msg(Msg::Hex(v))).on_submit(msg(Msg::Apply)).size(ts(13.0)).padding([5, 8]).style(theme::text_input_style),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
     if s.value().is_none() {
-        hex_row = hex_row.push(text("Not a color").size(12).color(resolve("red")));
+        hex_row = hex_row.push(text("Not a color").size(ts(12.0)).color(resolve("red")));
     }
     body = body.push(hex_row);
 
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if clearable {
-        actions = actions.push(button(text("No color").size(13)).style(theme::button_ghost).on_press(msg(Msg::Clear)));
+        actions = actions.push(button(text("No color").size(ts(13.0))).style(theme::button_ghost).on_press(msg(Msg::Clear)));
     }
     actions = actions.push(Space::new().width(FillLen));
-    actions = actions.push(button(text("Cancel").size(13)).style(theme::button_ghost).on_press(msg(Msg::Cancel)));
-    actions = actions.push(button(text("Apply").size(13)).style(theme::button_primary).padding([6, 16]).on_press_maybe(s.value().map(|_| msg(Msg::Apply))));
+    actions = actions.push(button(text("Cancel").size(ts(13.0))).style(theme::button_ghost).on_press(msg(Msg::Cancel)));
+    actions = actions.push(button(text("Apply").size(ts(13.0))).style(theme::button_primary).padding([6, 16]).on_press_maybe(s.value().map(|_| msg(Msg::Apply))));
     body.push(actions).padding(20).width(300).into()
 }
 
