@@ -2,7 +2,7 @@
 use super::Message;
 use crate::theme::{self, MIDNIGHT, SEMIBOLD, SOFT, resolve};
 use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text, text_editor, text_input};
-use iced::{Alignment, Element, Fill, Length, Padding};
+use iced::{Alignment, Element, Fill, Padding};
 use jiff::civil::Date;
 use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE};
 use kanban_core::ops::{CardPatch, Op};
@@ -269,7 +269,7 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
     .spacing(18)
     .padding(Padding::new(22.0).right(30));
 
-    column![scrollable(body).height(Length::Shrink), container(actions).padding([12, 22])].into()
+    column![scrollable(body).height(Fill), container(actions).padding([12, 22])].into()
 }
 
 #[cfg(test)]

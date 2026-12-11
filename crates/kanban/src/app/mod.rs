@@ -809,7 +809,7 @@ impl App {
         let b = &self.ctx.as_ref()?.board;
         let dialog = match &self.modal {
             Modal::None => return None,
-            Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).max_height(760.0),
+            Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).height(Fill).max_height(760.0),
             Modal::ColorPicker { target, picker, .. } => container(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_)))),
             Modal::IconPicker { picker, .. } => container(icon_picker::view(picker, self.store.data_dir())),
             Modal::Settings(s) => container(settings::view(self, s, b)).max_height(720.0),
