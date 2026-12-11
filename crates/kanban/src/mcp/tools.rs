@@ -224,6 +224,55 @@ pub struct RestoreArg {
     pub position: Option<usize>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct NewEntryArg {
+    /// Board id or name.
+    pub board: String,
+    pub name: String,
+    /// A palette name (violet, blue, cyan, green, yellow, orange, red, pink, slate) or #rrggbb.
+    pub color: Option<String>,
+    /// Types only: "builtin:<lucide icon name>".
+    pub icon: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct UpdateEntryArg {
+    /// Board id or name.
+    pub board: String,
+    /// Id or current name.
+    pub entry: String,
+    pub name: Option<String>,
+    pub color: Option<String>,
+    /// Types only; null removes the icon.
+    #[serde(default, deserialize_with = "double")]
+    pub icon: Option<Option<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct EntryArg {
+    /// Board id or name.
+    pub board: String,
+    /// Id or name.
+    pub entry: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct WriteDocArg {
+    /// Board id or name.
+    pub board: String,
+    /// Page title (an existing page is matched case-insensitively).
+    pub title: String,
+    pub markdown: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ColumnArg {
+    /// Board id or name.
+    pub board: String,
+    /// Column id or name.
+    pub column: String,
+}
+
 fn ids(settings: &kanban_core::model::Settings, kind: EntryKind, keys: &[String]) -> Result<Vec<Option<String>>, String> {
     keys.iter()
         .map(|k| if k.trim().eq_ignore_ascii_case("none") { Ok(None) } else { resolve::entry(settings, kind, k).map(Some) })
@@ -462,6 +511,157 @@ impl Server {
         let to_column = a.column.map(|c| resolve::column(&ctx.board, &c)).transpose()?;
         done(&self.exec(&id, Op::RestoreCard { card_id, to_column, to_index: a.position })?, serde_json::json!({}))
     }
+
+    #[tool(description = "Add a priority (last = least important). Returns its id.")]
+    async fn add_priority(&self, Parameters(a): Parameters<NewEntryArg>) -> ToolResult {
+        self.add_entry(EntryKind::Priority, a)
+    }
+    #[tool(description = "Add a card type. Returns its id.")]
+    async fn add_type(&self, Parameters(a): Parameters<NewEntryArg>) -> ToolResult {
+        self.add_entry(EntryKind::Type, a)
+    }
+    #[tool(description = "Add a tag. Returns its id.")]
+    async fn add_tag(&self, Parameters(a): Parameters<NewEntryArg>) -> ToolResult {
+        self.add_entry(EntryKind::Tag, a)
+    }
+    #[tool(description = "Rename or recolor a priority.")]
+    async fn update_priority(&self, Parameters(a): Parameters<UpdateEntryArg>) -> ToolResult {
+        self.update_entry(EntryKind::Priority, a)
+    }
+    #[tool(description = "Rename, recolor or re-icon a card type.")]
+    async fn update_type(&self, Parameters(a): Parameters<UpdateEntryArg>) -> ToolResult {
+        self.update_entry(EntryKind::Type, a)
+    }
+    #[tool(description = "Rename or recolor a tag.")]
+    async fn update_tag(&self, Parameters(a): Parameters<UpdateEntryArg>) -> ToolResult {
+        self.update_entry(EntryKind::Tag, a)
+    }
+    #[tool(description = "Delete a priority; cards using it lose it (undoable).")]
+    async fn delete_priority(&self, Parameters(a): Parameters<EntryArg>) -> ToolResult {
+        self.delete_entry(EntryKind::Priority, a)
+    }
+    #[tool(description = "Delete a card type; cards using it lose it (undoable).")]
+    async fn delete_type(&self, Parameters(a): Parameters<EntryArg>) -> ToolResult {
+        self.delete_entry(EntryKind::Type, a)
+    }
+    #[tool(description = "Delete a tag; cards using it lose it (undoable).")]
+    async fn delete_tag(&self, Parameters(a): Parameters<EntryArg>) -> ToolResult {
+        self.delete_entry(EntryKind::Tag, a)
+    }
+
+    #[tool(description = "Write a whole doc page as Markdown (creates it if new).")]
+    async fn write_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
+        let (id, title, _) = self.doc_title(&a.board, &a.title)?;
+        done(&self.exec(&id, Op::WriteDoc { title, text: Some(a.markdown) })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Add Markdown to the end of a doc page (creates it if new).")]
+    async fn append_to_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
+        let (id, title, existing) = self.doc_title(&a.board, &a.title)?;
+        let text = match existing {
+            Some(old) if !old.is_empty() => format!("{old}\n\n{}", a.markdown),
+            _ => a.markdown,
+        };
+        done(&self.exec(&id, Op::WriteDoc { title, text: Some(text) })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Delete a card for good (undoable from the app's activity). Prefer archive_card.")]
+    async fn delete_card(&self, Parameters(a): Parameters<CardArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let card_id = resolve::card(&ctx.board, &a.card)?;
+        done(&self.exec(&id, Op::RemoveCard { card_id })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Delete an empty column.")]
+    async fn delete_column(&self, Parameters(a): Parameters<ColumnArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let column_id = resolve::column(&ctx.board, &a.column)?;
+        let col = &ctx.board.columns[ctx.board.column_index(&column_id).ok_or("column vanished")?];
+        if !col.cards.is_empty() {
+            let n = col.cards.len();
+            return Err(format!("Column {} still has {n} card{}; move or archive them first", col.name, if n == 1 { "" } else { "s" }));
+        }
+        done(&self.exec(&id, Op::RemoveColumn { column_id })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Delete a board (it goes to the Recycle Bin).")]
+    async fn delete_board(&self, Parameters(a): Parameters<BoardArg>) -> ToolResult {
+        let (id, _) = self.board(&a.board)?;
+        let e = self.store.delete_board(&id).map_err(|e| e.to_string())?;
+        json(&serde_json::json!({"done": e.text}))
+    }
+
+    #[tool(description = "Delete a doc page.")]
+    async fn delete_doc(&self, Parameters(a): Parameters<DocArg>) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let titles = docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?;
+        let title = resolve::doc(&titles, &a.title)?;
+        done(&self.exec(&id, Op::WriteDoc { title, text: None })?, serde_json::json!({}))
+    }
+}
+
+/// Shared bodies of the priority/type/tag tools.
+impl Server {
+    fn name_free(list: &[kanban_core::model::Entry], name: &str, except: Option<&str>) -> Result<(), String> {
+        match list.iter().find(|e| e.name.trim().eq_ignore_ascii_case(name.trim()) && Some(e.id.as_str()) != except) {
+            Some(e) => Err(format!("\"{}\" already exists (id {})", e.name, e.id)),
+            None => Ok(()),
+        }
+    }
+
+    fn add_entry(&self, kind: EntryKind, a: NewEntryArg) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let list = ctx.board.settings.list(kind);
+        let name = a.name.trim();
+        if name.is_empty() {
+            return Err(format!("A {} needs a name", resolve::kind_name(kind)));
+        }
+        Self::name_free(list, name, None)?;
+        let entry = kanban_core::model::Entry {
+            id: new_id(),
+            name: name.into(),
+            color: a.color.unwrap_or_else(|| PALETTE[list.len() % PALETTE.len()].into()),
+            icon: if kind == EntryKind::Type { a.icon } else { None },
+        };
+        let eid = entry.id.clone();
+        done(&self.exec(&id, Op::AddEntry { kind, entry, index: list.len(), restore_on: Vec::new() })?, serde_json::json!({"id": eid}))
+    }
+
+    fn update_entry(&self, kind: EntryKind, a: UpdateEntryArg) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let entry_id = resolve::entry(&ctx.board.settings, kind, &a.entry)?;
+        if let Some(n) = &a.name {
+            Self::name_free(ctx.board.settings.list(kind), n, Some(&entry_id))?;
+        }
+        let icon = if kind == EntryKind::Type { a.icon } else { None };
+        if a.name.is_none() && a.color.is_none() && icon.is_none() {
+            return Err("Nothing to change: give name, color or icon".into());
+        }
+        let op = Op::UpdateEntry { kind, entry_id, name: a.name.map(|n| n.trim().into()), color: a.color, icon };
+        done(&self.exec(&id, op)?, serde_json::json!({}))
+    }
+
+    fn delete_entry(&self, kind: EntryKind, a: EntryArg) -> ToolResult {
+        let (id, ctx) = self.board(&a.board)?;
+        let entry_id = resolve::entry(&ctx.board.settings, kind, &a.entry)?;
+        done(&self.exec(&id, Op::RemoveEntry { kind, entry_id })?, serde_json::json!({}))
+    }
+
+    /// (board id, the page's existing title or the new one, its current text).
+    fn doc_title(&self, board: &str, title: &str) -> Result<(String, String, Option<String>), String> {
+        let (id, ctx) = self.board(board)?;
+        if title.trim().is_empty() {
+            return Err("A doc page needs a title".into());
+        }
+        let titles = docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?;
+        match resolve::doc(&titles, title) {
+            Ok(t) => {
+                let text = docs::read_doc(&ctx.docs_dir, &t).map_err(|e| e.to_string())?;
+                Ok((id, t, Some(text)))
+            }
+            Err(_) => Ok((id, title.trim().into(), None)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -640,5 +840,98 @@ mod write_tests {
         let last = kanban_core::activity::read(&user.activity_path(&id)).unwrap().pop().unwrap();
         user.undo(&id, &last.id).unwrap();
         assert_eq!(board(d.path(), &id).columns[0].cards[0].title, "x");
+    }
+}
+
+#[cfg(test)]
+mod t5_tests {
+    use super::super::test_client;
+    use super::super::tests::{call, seeded};
+    use crate::prefs::{Level, Prefs};
+    use kanban_core::model::{Author, Board};
+    use kanban_core::store::Store;
+    use serde_json::json;
+
+    fn board(dir: &std::path::Path, id: &str) -> Board {
+        Store::open(dir.to_path_buf(), Author::User).unwrap().load_board(id).unwrap().board
+    }
+    fn full(dir: &std::path::Path) {
+        let mut p = Prefs::load(dir);
+        p.mcp.level = Level::Full;
+        p.save(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn router_has_34_tools() {
+        let (d, _) = seeded();
+        let all = super::super::Server::new(d.path().to_path_buf()).unwrap().all_tool_names();
+        assert_eq!(all.len(), 34, "{all:?}");
+        let classified = |n: &String| super::super::access::READ_TOOLS.contains(&n.as_str()) || super::super::access::DELETE_TOOLS.contains(&n.as_str());
+        assert_eq!(all.iter().filter(|n| classified(n)).count(), 14);
+    }
+
+    #[tokio::test]
+    async fn forbidden_call_refused_even_if_unlisted() {
+        let (d, id) = seeded();
+        let col = board(d.path(), &id).columns[0].name.clone();
+        let c = test_client(d.path()).await;
+        call(&c, "create_card", json!({"board": "Work", "column": col, "title": "keep"})).await.unwrap();
+        let e = call(&c, "delete_card", json!({"board": "Work", "card": "keep"})).await.unwrap_err();
+        assert!(e.contains("Connect Claude"), "{e}");
+        assert_eq!(board(d.path(), &id).columns[0].cards.len(), 1);
+        full(d.path());
+        call(&c, "delete_card", json!({"board": "Work", "card": "keep"})).await.unwrap();
+        assert!(board(d.path(), &id).columns[0].cards.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_column_nonempty_refused() {
+        let (d, id) = seeded();
+        full(d.path());
+        let col = board(d.path(), &id).columns[0].name.clone();
+        let c = test_client(d.path()).await;
+        call(&c, "create_card", json!({"board": "Work", "column": col, "title": "x"})).await.unwrap();
+        let e = call(&c, "delete_column", json!({"board": "Work", "column": col})).await.unwrap_err();
+        assert!(e.contains("still has 1 card"), "{e}");
+        call(&c, "archive_card", json!({"board": "Work", "card": "x"})).await.unwrap();
+        call(&c, "delete_column", json!({"board": "Work", "column": col})).await.unwrap();
+        assert!(board(d.path(), &id).columns.iter().all(|k| k.name != col));
+    }
+
+    #[tokio::test]
+    async fn append_to_doc_creates_then_appends() {
+        let (d, _) = seeded();
+        let c = test_client(d.path()).await;
+        call(&c, "append_to_doc", json!({"board": "Work", "title": "Log", "markdown": "one"})).await.unwrap();
+        call(&c, "append_to_doc", json!({"board": "Work", "title": "log", "markdown": "two"})).await.unwrap();
+        let doc = call(&c, "read_doc", json!({"board": "Work", "title": "Log"})).await.unwrap();
+        assert_eq!(doc["markdown"], "one\n\ntwo");
+        call(&c, "write_doc", json!({"board": "Work", "title": "Log", "markdown": "fresh"})).await.unwrap();
+        assert_eq!(call(&c, "read_doc", json!({"board": "Work", "title": "Log"})).await.unwrap()["markdown"], "fresh");
+        full(d.path());
+        call(&c, "delete_doc", json!({"board": "Work", "title": "log"})).await.unwrap();
+        assert_eq!(call(&c, "list_docs", json!({"board": "Work"})).await.unwrap(), json!([]));
+    }
+
+    #[tokio::test]
+    async fn add_tag_then_use_by_name() {
+        let (d, id) = seeded();
+        let col = board(d.path(), &id).columns[0].name.clone();
+        let c = test_client(d.path()).await;
+        call(&c, "add_tag", json!({"board": "Work", "name": "Backend"})).await.unwrap();
+        assert!(call(&c, "add_tag", json!({"board": "Work", "name": "backend"})).await.unwrap_err().contains("already"));
+        call(&c, "update_tag", json!({"board": "Work", "entry": "backend", "name": "API", "color": "#112233"})).await.unwrap();
+        call(&c, "create_card", json!({"board": "Work", "column": col, "title": "x", "tags": ["api"]})).await.unwrap();
+        let b = board(d.path(), &id);
+        let tag = b.settings.tags.iter().find(|t| t.name == "API").unwrap();
+        assert_eq!(tag.color, "#112233");
+        assert_eq!(b.columns[0].cards[0].tags, vec![tag.id.clone()]);
+        full(d.path());
+        call(&c, "delete_tag", json!({"board": "Work", "entry": "API"})).await.unwrap();
+        assert!(board(d.path(), &id).columns[0].cards[0].tags.is_empty());
+        call(&c, "add_type", json!({"board": "Work", "name": "Spike", "icon": "builtin:rocket"})).await.unwrap();
+        call(&c, "add_priority", json!({"board": "Work", "name": "Someday"})).await.unwrap();
+        call(&c, "delete_board", json!({"board": "Work"})).await.unwrap();
+        assert_eq!(call(&c, "list_boards", json!({})).await.unwrap(), json!([]));
     }
 }

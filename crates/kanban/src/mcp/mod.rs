@@ -155,8 +155,8 @@ mod tests {
     async fn tool_lists_cover_every_tool() {
         let (d, _) = seeded();
         let all = Server::new(d.path().to_path_buf()).unwrap().all_tool_names();
-        // count = 34 after Task 5
-        assert!(!all.is_empty());
+        assert!(all.iter().all(|n| access::allowed(Level::Full, n)));
+        assert_eq!(all.len(), 34);
     }
 
     #[tokio::test]
