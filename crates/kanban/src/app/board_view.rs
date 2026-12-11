@@ -1,6 +1,6 @@
 //! The board: top bar, columns and card faces.
 use super::drag::{Event as DragEvent, Item, Target};
-use super::{App, Editing, Message};
+use super::{App, BoardTab, Editing, Message};
 use crate::icons;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, MIDNIGHT, SEMIBOLD, SOFT, mix, resolve};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip};
@@ -21,7 +21,7 @@ pub fn shown_counts(app: &App) -> (usize, usize) {
 }
 
 /// `s` with search hits highlighted (accent at 35%), as rich text.
-fn highlighted<'a>(app: &App, s: &str, size: f32, font: iced::Font, color: Color) -> Element<'a, Message> {
+pub fn highlighted<'a>(app: &App, s: &str, size: f32, font: iced::Font, color: Color) -> Element<'a, Message> {
     let query = app.filter.text.as_deref().unwrap_or("");
     let hits = kanban_core::search::find_ranges(s, query);
     if hits.is_empty() {
@@ -144,12 +144,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding([5, 8])
         .width(220)
         .style(theme::text_input_style);
-    let mut top = row![icon, text(&b.name).size(19).font(SEMIBOLD).width(Fill)].spacing(8).align_y(Alignment::Center);
-    if app.filter.is_active() {
+    let tab = |t: BoardTab, label: String| {
+        button(text(label).size(13)).padding([4, 12]).style(theme::chip(MIDNIGHT.accent, app.tab == t)).on_press(Message::Tab(t))
+    };
+    let tabs = row![tab(BoardTab::Board, "Board".into()), tab(BoardTab::Archive, format!("Archive ({})", ctx.archive.len()))].spacing(6);
+    let mut top = row![icon, text(&b.name).size(19).font(SEMIBOLD), tabs, Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
+    let on_board = app.tab == BoardTab::Board;
+    if on_board && app.filter.is_active() {
         let (shown, total) = shown_counts(app);
         top = top.push(text(format!("Showing {shown} of {total}")).size(12).color(MIDNIGHT.muted));
     }
-    let top = top.push(super::filter_bar::button_view(app)).push(search).push(settings);
+    if on_board {
+        top = top.push(super::filter_bar::button_view(app));
+    }
+    let top = top.push(search).push(settings);
+    if !on_board {
+        return column![top, super::archive_view::view(app)].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
+    }
 
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),

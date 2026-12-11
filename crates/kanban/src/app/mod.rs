@@ -1,6 +1,7 @@
 //! The application: state, messages, update and view.
 pub mod anim;
 pub mod board_view;
+pub mod archive_view;
 pub mod card_editor;
 pub mod connect;
 pub mod filter_bar;
@@ -139,6 +140,16 @@ pub struct App {
     /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
     pub search_focused: bool,
     pub filter_open: bool,
+    pub tab: BoardTab,
+    /// The archived card whose "Delete forever?" confirmation is showing.
+    pub purge_ask: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardTab {
+    #[default]
+    Board,
+    Archive,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +198,8 @@ pub enum Message {
     Connect(connect::Msg),
     SearchChanged(String),
     Filter(filter_bar::Msg),
+    Tab(BoardTab),
+    Archive(archive_view::Msg),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
 }
@@ -225,6 +238,8 @@ impl App {
             filter: Default::default(),
             search_focused: false,
             filter_open: false,
+            tab: BoardTab::Board,
+            purge_ask: None,
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
@@ -287,6 +302,8 @@ impl App {
                 self.selected = None;
                 self.editing = Editing::None;
                 self.filter = Default::default();
+                self.tab = BoardTab::Board;
+                self.purge_ask = None;
             }
             Err(e) => self.error(e),
         }
@@ -428,8 +445,9 @@ impl App {
         self.reload();
         match result {
             Ok(entry) => {
-                let undo = UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() };
-                self.toasts.push(entry.text.clone(), Some(undo), false, Instant::now());
+                // No Undo button for a change that can't be undone (Delete forever).
+                let undo = entry.inverse.is_some().then(|| UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() });
+                self.toasts.push(entry.text.clone(), undo, false, Instant::now());
                 Some(entry)
             }
             Err(e) => {
@@ -1100,6 +1118,12 @@ impl App {
         }
         match message {
             Message::Filter(m) => self.filter_msg(m),
+            Message::Tab(t) => {
+                self.tab = t;
+                self.purge_ask = None;
+                self.filter_open = false;
+            }
+            Message::Archive(m) => self.archive_msg(m),
             Message::SearchChanged(v) => {
                 self.search_focused = true;
                 self.filter.text = (!v.is_empty()).then_some(v);
