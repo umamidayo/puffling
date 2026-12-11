@@ -59,10 +59,11 @@ mod tests {
         Entry { id: id.into(), name: name.into(), color: "violet".into(), icon: None }
     }
     fn settings() -> Settings {
-        let mut s = Settings::default();
-        s.priorities = vec![entry("p1", "High"), entry("p2", "Low")];
-        s.tags = vec![entry("a", "A"), entry("b", "B"), entry("c", "C")];
-        s
+        Settings {
+            priorities: vec![entry("p1", "High"), entry("p2", "Low")],
+            tags: vec![entry("a", "A"), entry("b", "B"), entry("c", "C")],
+            ..Default::default()
+        }
     }
 
     #[test]
