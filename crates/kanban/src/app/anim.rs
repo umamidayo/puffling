@@ -6,19 +6,22 @@ use std::time::{Duration, Instant};
 
 const SLOT: Duration = Duration::from_millis(150);
 const SETTLE: Duration = Duration::from_millis(180);
+/// Claude's violet glow on a card it changed (spec §5.2).
+const GLOW: Duration = Duration::from_millis(1100);
 
 #[derive(Debug)]
 pub struct Anims {
     slot: Option<(Target, Animation<bool>)>,
     closing: Option<(Target, Animation<bool>)>,
     settle: Option<(String, Animation<bool>)>,
+    glows: Vec<(String, Animation<bool>)>,
     /// Off: everything jumps to its end state (Preferences, stage 5).
     pub enabled: bool,
 }
 
 impl Default for Anims {
     fn default() -> Self {
-        Anims { slot: None, closing: None, settle: None, enabled: true }
+        Anims { slot: None, closing: None, settle: None, glows: Vec::new(), enabled: true }
     }
 }
 
@@ -82,10 +85,25 @@ impl Anims {
         }
     }
 
+    /// Start (or restart) a card's glow.
+    pub fn glow(&mut self, card_id: String, now: Instant) {
+        self.glows.retain(|(id, a)| *id != card_id && a.is_animating(now));
+        // Animations off: no glow at all, the toast and the "Claude" tag still say what happened.
+        if self.enabled {
+            self.glows.push((card_id, self.anim(GLOW).go(true, now)));
+        }
+    }
+
+    /// 1.0 when a glow starts, fading to 0.0.
+    pub fn glow_amount(&self, card_id: &str, now: Instant) -> f32 {
+        self.glows.iter().find(|(id, _)| id == card_id).map_or(0.0, |(_, a)| a.interpolate(1.0, 0.0, now))
+    }
+
     pub fn is_animating(&self, now: Instant) -> bool {
         self.slot.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.closing.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.settle.as_ref().is_some_and(|s| s.1.is_animating(now))
+            || self.glows.iter().any(|g| g.1.is_animating(now))
     }
 }
 

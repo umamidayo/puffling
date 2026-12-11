@@ -8,6 +8,8 @@ pub mod keys;
 pub mod settings;
 pub mod sidebar;
 pub mod titlebar;
+pub mod reload;
+pub mod watch;
 pub mod toasts;
 
 use crate::paths::data_dir;
@@ -122,6 +124,11 @@ pub struct App {
     pub maximized: bool,
     /// The open right-click menu and where it opened.
     pub context: Option<(context_menu::Target, Point)>,
+    /// The newest activity entry seen for the current board.
+    pub last_entry: Option<String>,
+    /// A disk change arrived mid-drag or mid-edit; apply it once that ends.
+    pub reload_pending: bool,
+    pub mcp_status: crate::mcp::status::McpStatus,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +173,8 @@ pub enum Message {
     MoveCardTo(String, String),
     ArchiveCard(String),
     CloseModal,
+    /// Files changed in the data folder.
+    Disk(Vec<watch::DiskEvent>),
 }
 
 impl App {
@@ -195,7 +204,11 @@ impl App {
             wip_text: String::new(),
             maximized: false,
             context: None,
+            last_entry: None,
+            reload_pending: false,
+            mcp_status: crate::mcp::status::McpStatus::default(),
         };
+        app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
         for (id, _) in &app.boards {
             let _ = app.store.trim_activity(id);
@@ -251,11 +264,109 @@ impl App {
                     self.toasts.push(msg, None, true, Instant::now());
                 }
                 self.ctx = Some(ctx);
+                self.last_entry = self.newest_entry(&id);
                 self.current = Some(id);
                 self.selected = None;
                 self.editing = Editing::None;
             }
             Err(e) => self.error(e),
+        }
+    }
+
+    fn activity(&self, board_id: &str) -> Vec<ActivityEntry> {
+        kanban_core::activity::read(&self.store.activity_path(board_id)).unwrap_or_default()
+    }
+
+    fn newest_entry(&self, board_id: &str) -> Option<String> {
+        self.activity(board_id).last().map(|e| e.id.clone())
+    }
+
+    fn on_disk(&mut self, events: Vec<watch::DiskEvent>) {
+        use watch::DiskEvent;
+        for e in events {
+            match e {
+                DiskEvent::All => {
+                    let mut all = vec![DiskEvent::Boards, DiskEvent::Status, DiskEvent::Prefs];
+                    all.extend(self.current.clone().map(DiskEvent::Board));
+                    self.on_disk(all);
+                }
+                DiskEvent::Boards => {
+                    self.refresh_boards();
+                    if self.current.as_ref().is_some_and(|c| !self.boards.iter().any(|(id, _)| id == c)) {
+                        self.select_fallback();
+                    }
+                }
+                DiskEvent::Status => self.mcp_status = crate::mcp::status::load(self.store.data_dir()),
+                // Only Claude's access settings; UI prefs aren't overwritten mid-session.
+                DiskEvent::Prefs => self.prefs.mcp = Prefs::load(self.store.data_dir()).mcp,
+                DiskEvent::Board(id) if self.current.as_ref() == Some(&id) => {
+                    if self.drag.is_idle() && self.editing == Editing::None {
+                        self.disk_reload();
+                    } else {
+                        self.reload_pending = true;
+                    }
+                }
+                DiskEvent::Board(_) => {
+                    self.refresh_boards();
+                }
+            }
+        }
+    }
+
+    /// Reload the open board from disk and say who changed it: silent for our own writes, a violet
+    /// glow and "Claude: …" toasts with Undo for Claude's, one grey toast for anything else.
+    fn disk_reload(&mut self) {
+        self.reload_pending = false;
+        let Some(id) = self.current.clone() else { return };
+        let ctx = match self.store.load_board(&id) {
+            Ok(c) => c,
+            Err(StoreError::BoardNotFound(_)) => {
+                self.refresh_boards();
+                return self.select_fallback();
+            }
+            // Mid-write or unreadable: the next change event tries again.
+            Err(_) => return,
+        };
+        let log = self.activity(&id);
+        let fresh = kanban_core::activity::entries_after(&log, self.last_entry.as_deref());
+        let now = Instant::now();
+        let old = self.ctx.as_ref().map(|c| c.board.clone());
+        let changed = old.as_ref().map_or_else(Vec::new, |o| reload::changed_cards(o, &ctx.board));
+        let differs = self.ctx.as_ref() != Some(&ctx);
+        match reload::classify(fresh, self.store.write_id()) {
+            _ if fresh.is_empty() && !differs => {}
+            reload::Source::Own => {}
+            reload::Source::Claude(entries) => {
+                let on_board = |c: &String| ctx.board.find_card(c).is_some();
+                let mut glow: Vec<String> = changed;
+                glow.extend(entries.iter().filter_map(|e| e.card_id.clone()).filter(on_board));
+                for c in glow {
+                    self.anims.glow(c, now);
+                }
+                let skip = entries.len().saturating_sub(3);
+                for e in entries.into_iter().skip(skip) {
+                    let undo = UndoTarget::Board { board_id: id.clone(), entry_id: e.id.clone() };
+                    self.toasts.push(format!("Claude: {}", e.text), Some(undo), false, now);
+                }
+            }
+            reload::Source::Outside => {
+                if differs {
+                    self.toasts.push("Changed outside the app".into(), None, false, now);
+                }
+            }
+        }
+        self.last_entry = log.last().map(|e| e.id.clone());
+        if differs {
+            if let Some(sel) = &self.selected
+                && ctx.board.find_card(sel).is_none()
+            {
+                self.selected = None;
+            }
+            self.ctx = Some(ctx);
+        }
+        let names: Vec<(String, String)> = self.boards.clone();
+        if names.iter().any(|(b, n)| *b == id && self.ctx.as_ref().is_some_and(|c| c.board.name != *n)) {
+            self.refresh_boards();
         }
     }
 
@@ -907,6 +1018,15 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        // A disk change that arrived mid-drag or mid-edit lands once that's over.
+        if self.reload_pending && self.drag.is_idle() && self.editing == Editing::None {
+            self.disk_reload();
+        }
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::AddBoard => match self.store.create_board("New board", Preset::Software) {
                 Ok(id) => {
@@ -1032,6 +1152,7 @@ impl App {
                 self.column_menu = None;
                 self.run_op(Op::RemoveColumn { column_id });
             }
+            Message::Disk(events) => self.on_disk(events),
             Message::CloseModal => {
                 // A stray click outside the card editor must not throw away unsaved edits.
                 let dirty = matches!(&self.modal, Modal::CardEditor(s) if card_editor::save_ops(&s.original, &s.finished()).is_some());
@@ -1080,6 +1201,7 @@ impl App {
                 _ => None,
             }));
         }
+        subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
         subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
         if self.anims.is_animating(Instant::now()) {
             subs.push(window::frames().map(|_| Message::Frame));
@@ -1383,6 +1505,84 @@ pub(crate) mod tests {
         std::fs::write(app.store.board_dir(&id).join("board.json"), b"{").unwrap();
         app.select_board(id);
         assert!(app.toasts.items.last().unwrap().text.contains("damaged"));
+    }
+}
+
+#[cfg(test)]
+mod disk_reload {
+    use super::tests::{add_card, board, card_ids, test_app};
+    use super::*;
+    use watch::DiskEvent;
+
+    fn claude(app: &App) -> Store {
+        Store::open(app.store.data_dir().to_path_buf(), Author::Claude).unwrap()
+    }
+    fn disk(app: &mut App) {
+        let id = app.current.clone().unwrap();
+        let _ = app.update(Message::Disk(vec![DiskEvent::Board(id)]));
+    }
+
+    #[test]
+    fn own_write_is_silent() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let toasts = app.toasts.items.len();
+        disk(&mut app);
+        assert_eq!(app.toasts.items.len(), toasts);
+        assert_eq!(app.anims.glow_amount(&a, Instant::now()), 0.0);
+    }
+
+    #[test]
+    fn claude_change_glows_and_toasts_with_undo() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        disk(&mut app);
+        let id = app.current.clone().unwrap();
+        let to = board(&app).columns[1].id.clone();
+        claude(&app).execute(&id, Op::MoveCard { card_id: a.clone(), to_column: to, to_index: 0 }).unwrap();
+        disk(&mut app);
+        assert_eq!(card_ids(&app, 1), std::slice::from_ref(&a));
+        assert!(app.anims.glow_amount(&a, Instant::now()) > 0.0);
+        let t = app.toasts.items.last().unwrap().clone();
+        assert!(t.text.starts_with("Claude: "), "{}", t.text);
+        let _ = app.update(Message::UndoToast(t.id));
+        assert_eq!(card_ids(&app, 0), [a]);
+    }
+
+    #[test]
+    fn outside_change_is_grey_without_undo() {
+        let (_d, mut app) = test_app();
+        add_card(&mut app, 0, "a");
+        disk(&mut app);
+        let id = app.current.clone().unwrap();
+        let path = app.store.board_dir(&id).join("board.json");
+        let text = std::fs::read_to_string(&path).unwrap().replace("\"a\"", "\"renamed\"");
+        std::fs::write(&path, text).unwrap();
+        disk(&mut app);
+        assert_eq!(board(&app).columns[0].cards[0].title, "renamed");
+        let t = app.toasts.items.last().unwrap();
+        assert_eq!(t.text, "Changed outside the app");
+        assert!(t.undo.is_none() && !t.error);
+    }
+
+    #[test]
+    fn reload_waits_for_drag() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let b = add_card(&mut app, 0, "b");
+        disk(&mut app);
+        let id = app.current.clone().unwrap();
+        let _ = app.update(Message::Drag(drag::Event::Press(drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 })));
+        let _ = app.update(Message::CursorMoved(Point::new(0.0, 0.0)));
+        let _ = app.update(Message::CursorMoved(Point::new(30.0, 0.0)));
+        assert!(!app.drag.is_idle());
+        claude(&app).execute(&id, Op::UpdateCard { card_id: b.clone(), patch: CardPatch { title: Some("B!".into()), ..Default::default() } }).unwrap();
+        disk(&mut app);
+        assert_eq!(board(&app).columns[0].cards[1].title, "b", "no reload mid-drag");
+        let _ = app.update(Message::Drag(drag::Event::HoverCard { col: 1, idx: 0, y: 10.0, height: 60.0 }));
+        let _ = app.update(Message::Drag(drag::Event::Release));
+        assert_eq!(card_ids(&app, 1), [a], "the drop landed");
+        assert_eq!(board(&app).columns[0].cards[0].title, "B!", "Claude's change applied after the drop");
     }
 }
 

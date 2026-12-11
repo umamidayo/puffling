@@ -388,13 +388,14 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
 
     let selected = app.selected.as_deref() == Some(card.id.as_str());
     let hovered = app.hovered.as_deref() == Some(card.id.as_str());
+    let glow = app.anims.glow_amount(&card.id, std::time::Instant::now());
     let tint = card.color.as_deref().map(resolve);
     let stripe = pri.map(|p| (resolve(&p.color), width));
     let pad = if compact { Padding::from([6, 9]).left(12) } else { Padding::from([10, 12]).left(14) };
     container(body)
         .padding(pad)
         .width(width)
-        .style(move |_| theme::card_style(tint, stripe, selected, hovered, lift))
+        .style(move |_| theme::with_glow(theme::card_style(tint, stripe, selected, hovered, lift), glow))
         .into()
 }
 

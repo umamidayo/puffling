@@ -147,6 +147,16 @@ pub fn card_style(tint: Option<Color>, stripe: Option<(Color, f32)>, selected: b
     }
 }
 
+/// Claude's violet glow over a card's style; `amount` fades from 1 to 0.
+pub fn with_glow(mut s: container::Style, amount: f32) -> container::Style {
+    if amount > 0.0 {
+        let violet = rgb(0xa78bfa);
+        s.border.color = mix(s.border.color, violet, amount);
+        s.shadow = Shadow { color: alpha(violet, 0.6 * amount), offset: Vector::ZERO, blur_radius: 18.0 * amount };
+    }
+    s
+}
+
 /// A small rounded chip in a color.
 pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
