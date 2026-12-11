@@ -1,5 +1,6 @@
 //! `kanban mcp`: a stdio MCP server over the same core ops the UI uses (spec §8).
 pub mod access;
+pub mod connect;
 pub mod out;
 pub mod resolve;
 pub mod status;
