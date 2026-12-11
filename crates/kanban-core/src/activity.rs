@@ -54,6 +54,14 @@ pub(crate) fn read_as<O: DeserializeOwned>(path: &Path) -> Result<Vec<ActivityEn
     Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
 }
 
+/// The entries after `last_id`; all of them when it's `None` or no longer in the log (trimmed).
+pub fn entries_after<'a>(entries: &'a [ActivityEntry], last_id: Option<&str>) -> &'a [ActivityEntry] {
+    match last_id.and_then(|id| entries.iter().position(|e| e.id == id)) {
+        Some(i) => &entries[i + 1..],
+        None => entries,
+    }
+}
+
 /// A board's activity, oldest first. Lines that don't parse are skipped.
 pub fn read(path: &Path) -> Result<Vec<ActivityEntry>, StorageError> {
     read_as(path)
@@ -101,6 +109,22 @@ mod tests {
             kind: "remove_card".into(), op: Op::RemoveCard { card_id: "a".into() }, inverse: None, undoes: None,
         }
     }
+    #[test]
+    fn entries_after_unknown_id_returns_all() {
+        let e: Vec<_> = ["a", "b"].iter().map(|i| sample_entry(i)).collect();
+        assert_eq!(entries_after(&e, None).len(), 2);
+        assert_eq!(entries_after(&e, Some("zz")).len(), 2);
+    }
+
+    #[test]
+    fn entries_after_returns_tail() {
+        let e: Vec<_> = ["a", "b", "c"].iter().map(|i| sample_entry(i)).collect();
+        let tail = entries_after(&e, Some("b"));
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].id, "c");
+        assert!(entries_after(&e, Some("c")).is_empty());
+    }
+
     fn sample_entry(id: &str) -> ActivityEntry {
         entry_at(id, jiff::Timestamp::now())
     }

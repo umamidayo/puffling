@@ -8,3 +8,4 @@ pub mod activity;
 pub mod describe;
 pub mod store;
 pub mod undo;
+pub mod search;
