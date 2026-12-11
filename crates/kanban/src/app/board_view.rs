@@ -223,8 +223,8 @@ fn column_gap(app: &App, idx: usize, cw: f32, now: Instant) -> Element<'_, Messa
 }
 
 /// The growing gap where a dragged card will land.
-fn card_gap(app: &App, col: usize, idx: usize, full: f32, now: Instant) -> Option<Element<'_, Message>> {
-    let h = app.anims.slot_size(&Target::CardSlot { col, idx }, full + CARD_GAP, now);
+fn card_gap(app: &App, col: usize, idx: usize, lane: Option<usize>, full: f32, now: Instant) -> Option<Element<'_, Message>> {
+    let h = app.anims.slot_size(&Target::CardSlot { col, idx, lane }, full + CARD_GAP, now);
     (h >= 0.5).then(|| {
         container(container(Space::new().width(Fill).height((h - CARD_GAP).max(0.0))).style(theme::slot))
             .padding(Padding::ZERO.bottom(h.min(CARD_GAP)))
@@ -346,9 +346,10 @@ pub fn lane_cards<'a>(app: &App, col: &'a Column, by: LaneBy, key: Option<&str>)
     col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c) && lanes::lane_of(c, by).map(String::as_str) == key).collect()
 }
 
-/// The column's cards (only lane `lane`'s when given), with drop gaps.
+/// The column's cards (only those of lane `(index, by, key)` when given), with drop gaps.
 #[allow(clippy::too_many_arguments)]
-fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, lane: Option<(LaneBy, Option<&str>)>) -> iced::widget::Column<'a, Message> {
+fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, lane: Option<(usize, LaneBy, Option<&str>)>) -> iced::widget::Column<'a, Message> {
+    let li = lane.map(|l| l.0);
     let dragged = match app.drag.item() {
         Some(Item::Card { id, .. }) => Some(id.as_str()),
         _ => None,
@@ -356,7 +357,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
     let full = dragged.and_then(|id| app.card_heights.get(id)).copied().unwrap_or(DEFAULT_CARD_H);
     let w = inner_card_width(cw);
     let shown: Vec<(usize, &Card)> = match lane {
-        Some((by, key)) => lane_cards(app, col, by, key),
+        Some((_, by, key)) => lane_cards(app, col, by, key),
         None => col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)).collect(),
     };
     let mut cards = column![];
@@ -365,7 +366,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
     let mut next_slot = 0;
     for (i, card) in shown {
         for slot in next_slot..=i {
-            if let Some(gap) = card_gap(app, ci, slot, full, now) {
+            if let Some(gap) = card_gap(app, ci, slot, li, full, now) {
                 cards = cards.push(gap);
             }
         }
@@ -393,12 +394,12 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
             .on_exit(Message::Unhover(card.id.clone()))
             .interaction(mouse::Interaction::Pointer);
         if !app.drag.is_idle() {
-            area = area.on_move(move |p| Message::Drag(DragEvent::HoverCard { col: ci, idx: i, y: p.y, height: h }));
+            area = area.on_move(move |p| Message::Drag(DragEvent::HoverCard { col: ci, idx: i, y: p.y, height: h, lane: li }));
         }
         cards = cards.push(container(area).padding(Padding::ZERO.bottom(CARD_GAP)));
     }
     for slot in next_slot..=col.cards.len() {
-        if let Some(gap) = card_gap(app, ci, slot, full, now) {
+        if let Some(gap) = card_gap(app, ci, slot, li, full, now) {
             cards = cards.push(gap);
         }
     }
@@ -410,7 +411,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
 }
 
 /// "+ Add card" (or its input while typing) at the end of a column or lane cell.
-fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, lane: Option<Option<String>>) -> Element<'a, Message> {
+fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, li: Option<usize>, lane: Option<Option<String>>) -> Element<'a, Message> {
     let add: Element<'a, Message> = match &app.editing {
         Editing::NewCard { column_id, value, lane: l } if *column_id == col.id && *l == lane => inline_input(value, "Card title, then Enter"),
         _ => button(text("+ Add card").size(13))
@@ -422,14 +423,14 @@ fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, lane: Option<Option<St
     let len = col.cards.len();
     let mut end = mouse_area(add);
     if !app.drag.is_idle() {
-        end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len }));
+        end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len, lane: li }));
     }
     end.into()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
-    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(add_card(app, ci, col, None));
+    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(add_card(app, ci, col, None, None));
     container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), dim)).into()
 }
 
@@ -447,7 +448,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         heads = heads.push(area);
     }
     let mut body = column![heads].spacing(10);
-    for lane in lanes::lanes(&b.settings, by) {
+    for (li, lane) in lanes::lanes(&b.settings, by).into_iter().enumerate() {
         let key = lane.key.as_deref();
         let count: usize = b.columns.iter().map(|c| lane_cards(app, c, by, key).len()).sum();
         let collapsed = app.lane_collapsed(&lane.key);
@@ -459,7 +460,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         }
         let mut cells = row![];
         for (ci, col) in b.columns.iter().enumerate() {
-            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((by, key))), add_card(app, ci, col, Some(lane.key.clone()))].spacing(6);
+            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, by, key))), add_card(app, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
             cells = cells.push(cell(content.into(), col));
         }
         body = body.push(cells);

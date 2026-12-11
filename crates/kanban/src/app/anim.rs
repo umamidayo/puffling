@@ -135,7 +135,7 @@ mod tests {
     fn slot_opens_then_settles() {
         let t0 = Instant::now();
         let mut a = Anims::default();
-        let t = Target::CardSlot { col: 0, idx: 1 };
+        let t = Target::CardSlot { col: 0, idx: 1, lane: None };
         a.set_target(Some(t.clone()), t0);
         assert!(a.is_animating(t0 + MS(50)));
         assert_eq!(a.slot_size(&t, 60.0, t0), 0.0);
@@ -147,7 +147,7 @@ mod tests {
     fn retarget_closes_old_slot() {
         let t0 = Instant::now();
         let mut a = Anims::default();
-        let (x, y) = (Target::CardSlot { col: 0, idx: 1 }, Target::CardSlot { col: 1, idx: 0 });
+        let (x, y) = (Target::CardSlot { col: 0, idx: 1, lane: None }, Target::CardSlot { col: 1, idx: 0, lane: None });
         a.set_target(Some(x.clone()), t0);
         a.set_target(Some(y.clone()), t0 + MS(200));
         let mid = a.slot_size(&x, 60.0, t0 + MS(260));

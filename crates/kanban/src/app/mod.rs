@@ -1468,7 +1468,7 @@ pub(crate) mod tests {
         let a = add_card(&mut app, 0, "a");
         add_card(&mut app, 0, "b");
         let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
-        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 50.0, height: 60.0 });
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 50.0, height: 60.0, lane: None });
         assert_eq!(card_ids(&app, 0)[1], a);
         assert!(app.drag.is_idle());
         assert!(app.anims.settle(&a, Instant::now()) > 0.0);
@@ -1507,7 +1507,7 @@ pub(crate) mod tests {
         let ids: Vec<String> = ["keep a", "x", "keep b", "y", "keep c"].iter().map(|t| add_card(&mut app, 0, t)).collect();
         let _ = app.update(Message::SearchChanged("keep".into()));
         let item = drag::Item::Card { id: ids[4].clone(), from_col: 0, from_idx: 4 };
-        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 2, y: 50.0, height: 60.0 });
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 2, y: 50.0, height: 60.0, lane: None });
         assert_eq!(card_ids(&app, 0), [&ids[0], &ids[1], &ids[2], &ids[4], &ids[3]].map(|s| s.clone()));
     }
 
@@ -1582,6 +1582,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn drop_into_other_lane_moves_and_sets_priority() {
+        let (_d, mut app) = test_app();
+        let p0 = board(&app).settings.priorities[0].id.clone();
+        let a = add_card(&mut app, 0, "a");
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let id = app.current.clone().unwrap();
+        let before = app.activity(&id).len();
+        let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
+        drag(&mut app, item, drag::Event::HoverColumnEnd { col: 1, len: 0, lane: Some(0) });
+        assert_eq!(card_ids(&app, 1), std::slice::from_ref(&a));
+        assert_eq!(board(&app).columns[1].cards[0].priority.as_deref(), Some(p0.as_str()));
+        assert_eq!(app.activity(&id).len(), before + 1, "one entry for move and field");
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert_eq!(card_ids(&app, 0), [a]);
+        assert_eq!(board(&app).columns[0].cards[0].priority, None);
+    }
+
+    #[test]
+    fn drop_into_no_tag_lane_clears_and_undo_restores() {
+        let (_d, mut app) = test_app();
+        for (i, name) in ["t1", "t2"].into_iter().enumerate() {
+            let entry = kanban_core::model::Entry { id: name.into(), name: name.into(), color: "violet".into(), icon: None };
+            app.run_op(Op::AddEntry { kind: EntryKind::Tag, entry, index: i, restore_on: vec![] }).unwrap();
+        }
+        let a = add_card(&mut app, 0, "a");
+        app.run_op(Op::UpdateCard { card_id: a.clone(), patch: CardPatch { tags: Some(vec!["t1".into(), "t2".into()]), ..Default::default() } }).unwrap();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Tag)));
+        let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
+        drag(&mut app, item, drag::Event::HoverColumnEnd { col: 0, len: 1, lane: Some(2) });
+        assert!(board(&app).columns[0].cards[0].tags.is_empty());
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert_eq!(board(&app).columns[0].cards[0].tags, ["t1", "t2"]);
+    }
+
+    #[test]
+    fn drop_within_lane_is_plain_move() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        add_card(&mut app, 0, "b");
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let none = board(&app).settings.priorities.len();
+        let item = drag::Item::Card { id: a, from_col: 0, from_idx: 0 };
+        let op = drag::drop_op(&item, &Target::CardSlot { col: 0, idx: 2, lane: Some(none) }, board(&app));
+        assert!(matches!(op, Some(Op::MoveCard { to_index: 1, .. })), "{op:?}");
+    }
+
+    #[test]
     fn newly_over_only_on_crossing() {
         let (_d, mut app) = test_app();
         let col = first_col(&app);
@@ -1636,7 +1683,7 @@ pub(crate) mod tests {
         let toasts = app.toasts.items.len();
         let log = std::fs::read_to_string(app.store.activity_path(app.current.as_ref().unwrap())).unwrap();
         let item = drag::Item::Card { id: a, from_col: 0, from_idx: 0 };
-        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 5.0, height: 60.0 });
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 5.0, height: 60.0, lane: None });
         assert_eq!(app.toasts.items.len(), toasts);
         assert_eq!(std::fs::read_to_string(app.store.activity_path(app.current.as_ref().unwrap())).unwrap(), log);
     }
@@ -1910,7 +1957,7 @@ mod disk_reload {
         claude(&app).execute(&id, Op::UpdateCard { card_id: b.clone(), patch: CardPatch { title: Some("B!".into()), ..Default::default() } }).unwrap();
         disk(&mut app);
         assert_eq!(board(&app).columns[0].cards[1].title, "b", "no reload mid-drag");
-        let _ = app.update(Message::Drag(drag::Event::HoverCard { col: 1, idx: 0, y: 10.0, height: 60.0 }));
+        let _ = app.update(Message::Drag(drag::Event::HoverCard { col: 1, idx: 0, y: 10.0, height: 60.0, lane: None }));
         let _ = app.update(Message::Drag(drag::Event::Release));
         assert_eq!(card_ids(&app, 1), [a], "the drop landed");
         assert_eq!(board(&app).columns[0].cards[0].title, "B!", "Claude's change applied after the drop");
