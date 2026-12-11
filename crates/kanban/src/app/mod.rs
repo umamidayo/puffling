@@ -1040,28 +1040,41 @@ impl App {
     }
 
     /// (column, index) of the selected card.
+    /// Where the selected card is, if the search and filters let it show (a hidden selection is ignored).
     fn selected_pos(&self) -> Option<(usize, usize)> {
-        self.ctx.as_ref()?.board.find_card(self.selected.as_ref()?)
+        let b = &self.ctx.as_ref()?.board;
+        let (c, i) = b.find_card(self.selected.as_ref()?)?;
+        self.is_visible(&b.columns[c].cards[i]).then_some((c, i))
+    }
+
+    /// Indices of the visible cards of column `c`.
+    fn visible_in(&self, c: usize) -> Vec<usize> {
+        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return Vec::new() };
+        b.columns.get(c).map(|col| col.cards.iter().enumerate().filter(|(_, k)| self.is_visible(k)).map(|(i, _)| i).collect()).unwrap_or_default()
     }
 
     fn select_dir(&mut self, dir: Dir) {
-        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
-        let Some((c, i)) = self.selected_pos() else {
-            self.selected = b.columns.iter().find_map(|c| c.cards.first()).map(|c| c.id.clone());
-            return;
-        };
-        let pick = match dir {
-            Dir::Up => i.checked_sub(1).map(|i| (c, i)),
-            Dir::Down => (i + 1 < b.columns[c].cards.len()).then_some((c, i + 1)),
-            Dir::Left | Dir::Right => {
-                let next = |c: usize| if dir == Dir::Left { c.checked_sub(1) } else { Some(c + 1).filter(|n| *n < b.columns.len()) };
-                std::iter::successors(next(c), |c| next(*c))
-                    .find(|c| !b.columns[*c].cards.is_empty())
-                    .map(|c| (c, i.min(b.columns[c].cards.len() - 1)))
+        let Some(n) = self.ctx.as_ref().map(|c| c.board.columns.len()) else { return };
+        let pick = match self.selected_pos() {
+            None => (0..n).find_map(|c| self.visible_in(c).first().map(|i| (c, *i))),
+            Some((c, i)) => {
+                let here = self.visible_in(c);
+                match dir {
+                    Dir::Up => here.iter().rev().find(|j| **j < i).map(|j| (c, *j)),
+                    Dir::Down => here.iter().find(|j| **j > i).map(|j| (c, *j)),
+                    Dir::Left | Dir::Right => {
+                        let row = here.iter().position(|j| *j == i).unwrap_or(0);
+                        let next = |c: usize| if dir == Dir::Left { c.checked_sub(1) } else { Some(c + 1).filter(|x| *x < n) };
+                        std::iter::successors(next(c), |c| next(*c)).find_map(|c| {
+                            let v = self.visible_in(c);
+                            v.get(row.min(v.len().saturating_sub(1))).map(|i| (c, *i))
+                        })
+                    }
+                }
             }
         };
         if let Some((c, i)) = pick {
-            self.selected = Some(b.columns[c].cards[i].id.clone());
+            self.selected = self.ctx.as_ref().map(|x| x.board.columns[c].cards[i].id.clone());
         }
     }
 
@@ -1069,9 +1082,11 @@ impl App {
         let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
         let Some((c, i)) = self.selected_pos() else { return };
         let card_id = b.columns[c].cards[i].id.clone();
+        // Up/Down swap with the nearest visible neighbour, stepping over cards the filter hides.
+        let here = self.visible_in(c);
         let target = match dir {
-            Dir::Up => i.checked_sub(1).map(|i| (c, i)),
-            Dir::Down => (i + 1 < b.columns[c].cards.len()).then_some((c, i + 1)),
+            Dir::Up => here.iter().rev().find(|j| **j < i).map(|j| (c, *j)),
+            Dir::Down => here.iter().find(|j| **j > i).map(|j| (c, *j)),
             Dir::Left => c.checked_sub(1).map(|c| (c, b.columns[c].cards.len())),
             Dir::Right => (c + 1 < b.columns.len()).then(|| (c + 1, b.columns[c + 1].cards.len())),
         };
@@ -1082,11 +1097,17 @@ impl App {
     }
 
     fn key_action(&mut self, action: Action) -> Task<Message> {
+        // Card shortcuts act on the board, which isn't on screen in the Archive tab.
+        if self.tab != BoardTab::Board && matches!(action, Action::Select(_) | Action::Move(_) | Action::Edit | Action::New | Action::Delete) {
+            return Task::none();
+        }
         match action {
             Action::Select(d) => self.select_dir(d),
             Action::Move(d) => self.move_dir(d),
             Action::Edit => {
-                if let Some(id) = self.selected.clone() {
+                if self.selected_pos().is_some()
+                    && let Some(id) = self.selected.clone()
+                {
                     self.open_card(id);
                 }
             }
@@ -1098,7 +1119,9 @@ impl App {
                 }
             }
             Action::Delete => {
-                if let Some(id) = self.selected.clone() {
+                if self.selected_pos().is_some()
+                    && let Some(id) = self.selected.clone()
+                {
                     return self.update(Message::DeleteCard(id));
                 }
             }
@@ -1533,10 +1556,12 @@ pub(crate) mod tests {
         set_card_priority(&mut app, &a, &p0);
         set_card_priority(&mut app, &c, &p0);
         let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
-        let col = &board(&app).columns[0];
-        let ids = |key: Option<&str>| board_view::lane_cards(&app, col, LaneBy::Priority, key).iter().map(|(i, k)| (*i, k.id.clone())).collect::<Vec<_>>();
-        assert_eq!(ids(Some(&p0)), [(0, a), (2, c)]);
-        assert_eq!(ids(None), [(1, b)]);
+        let bd = board(&app);
+        let all = kanban_core::lanes::lanes(&bd.settings, LaneBy::Priority);
+        let buckets = board_view::lane_buckets(&app, &bd.settings, &bd.columns[0], LaneBy::Priority, &all);
+        let ids = |li: usize| buckets[li].iter().map(|(i, k)| (*i, k.id.clone())).collect::<Vec<_>>();
+        assert_eq!(ids(0), [(0, a), (2, c)]);
+        assert_eq!(ids(all.len() - 1), [(1, b)]);
     }
 
     #[test]
@@ -1626,6 +1651,44 @@ pub(crate) mod tests {
         let item = drag::Item::Card { id: a, from_col: 0, from_idx: 0 };
         let op = drag::drop_op(&item, &Target::CardSlot { col: 0, idx: 2, lane: Some(none) }, board(&app));
         assert!(matches!(op, Some(Op::MoveCard { to_index: 1, .. })), "{op:?}");
+    }
+
+    #[test]
+    fn arrows_skip_hidden_cards() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "apple");
+        add_card(&mut app, 0, "box");
+        let c = add_card(&mut app, 0, "avocado");
+        let _ = app.update(Message::SearchChanged("a".into()));
+        app.selected = Some(a);
+        let _ = app.update(Message::Key(keys::Action::Select(keys::Dir::Down)));
+        assert_eq!(app.selected, Some(c));
+    }
+
+    #[test]
+    fn hidden_selection_is_not_acted_on() {
+        let (_d, mut app) = test_app();
+        let b = add_card(&mut app, 0, "box");
+        app.selected = Some(b.clone());
+        let _ = app.update(Message::SearchChanged("zzz".into()));
+        let _ = app.update(Message::Key(keys::Action::Delete));
+        let _ = app.update(Message::Key(keys::Action::Edit));
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(card_ids(&app, 0), [b]);
+    }
+
+    #[test]
+    fn card_shortcuts_ignored_on_archive_tab() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        app.selected = Some(a.clone());
+        let _ = app.update(Message::Tab(BoardTab::Archive));
+        for k in [keys::Action::Delete, keys::Action::New, keys::Action::Edit, keys::Action::Move(keys::Dir::Right)] {
+            let _ = app.update(Message::Key(k));
+        }
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(app.editing, Editing::None);
+        assert_eq!(card_ids(&app, 0), [a]);
     }
 
     #[test]

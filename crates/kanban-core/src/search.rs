@@ -36,16 +36,26 @@ impl Filter {
 /// Case-insensitive, non-overlapping matches of `needle` in `haystack`, as byte ranges of `haystack`.
 /// Compares char by char, so a lowercase form of a different length can't misplace a range.
 pub fn find_ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
+    scan(haystack, needle, false)
+}
+
+/// Matches of `needle`; with `first_only` it stops at the first (all `contains` needs).
+fn scan(haystack: &str, needle: &str, first_only: bool) -> Vec<Range<usize>> {
     let needle: Vec<char> = needle.trim().chars().flat_map(char::to_lowercase).collect();
     let mut out = Vec::new();
-    if needle.is_empty() {
-        return out;
-    }
+    let Some(&first) = needle.first() else { return out };
     let chars: Vec<(usize, char)> = haystack.char_indices().collect();
+    let mut low = Vec::with_capacity(needle.len() + 2);
     let mut i = 0;
     while i < chars.len() {
+        // Cheap reject before lowercasing a whole window.
+        if chars[i].1.to_lowercase().next() != Some(first) {
+            i += 1;
+            continue;
+        }
         // Lowercase chars from i until `needle` is covered, then check for a match.
-        let (mut low, mut j) = (Vec::new(), i);
+        low.clear();
+        let mut j = i;
         while low.len() < needle.len() && j < chars.len() {
             low.extend(chars[j].1.to_lowercase());
             j += 1;
@@ -53,6 +63,9 @@ pub fn find_ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
         if low == needle {
             let end = chars.get(j).map_or(haystack.len(), |c| c.0);
             out.push(chars[i].0..end);
+            if first_only {
+                break;
+            }
             i = j;
         } else {
             i += 1;
@@ -60,9 +73,8 @@ pub fn find_ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
     }
     out
 }
-
 fn contains(haystack: &str, needle: &str) -> bool {
-    !find_ranges(haystack, needle).is_empty()
+    !scan(haystack, needle, true).is_empty()
 }
 
 fn one_of(list: &[Option<String>], value: Option<&String>) -> bool {

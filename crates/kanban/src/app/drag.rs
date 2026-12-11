@@ -154,7 +154,7 @@ pub fn drop_op(item: &Item, target: &Target, board: &Board) -> Option<Op> {
                 let key = lanes::lanes(&board.settings, by).into_iter().nth(li)?.key;
                 let (c, i) = board.find_card(id)?;
                 let card = &board.columns[c].cards[i];
-                (lanes::lane_of(card, by) != key.as_ref()).then(|| Op::UpdateCard { card_id: id.clone(), patch: lanes::lane_patch(card, by, key.as_deref()) })
+                (lanes::lane_of(card, &board.settings, by) != key.as_ref()).then(|| Op::UpdateCard { card_id: id.clone(), patch: lanes::lane_patch(card, by, key.as_deref()) })
             });
             match (mv, field) {
                 (Some(m), Some(f)) => Some(Op::Batch { ops: vec![m, f] }),

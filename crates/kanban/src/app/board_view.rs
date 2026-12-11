@@ -7,7 +7,7 @@ use iced::widget::{Space, button, column, container, mouse_area, pick_list, row,
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
 use jiff::civil::Date;
 use kanban_core::lanes;
-use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy};
+use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy, Settings};
 use std::path::Path;
 use std::time::Instant;
 
@@ -346,15 +346,23 @@ fn column_head<'a>(app: &'a App, ci: usize, col: &'a Column, dir: &'a Path) -> i
     column![accent, header].push(warning).push(menu).spacing(10)
 }
 
-/// Visible cards of `col` in lane `key`, with their real index in the column.
-pub fn lane_cards<'a>(app: &App, col: &'a Column, by: LaneBy, key: Option<&str>) -> Vec<(usize, &'a Card)> {
-    col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c) && lanes::lane_of(c, by).map(String::as_str) == key).collect()
+/// Visible cards of `col` split by lane (same order as `lanes`), with their real index in the column.
+/// One pass per column: the lane count and the lane's cells both read from it.
+pub fn lane_buckets<'a>(app: &App, settings: &Settings, col: &'a Column, by: LaneBy, lanes: &[lanes::Lane]) -> Vec<Vec<(usize, &'a Card)>> {
+    let mut out = vec![Vec::new(); lanes.len()];
+    for (i, c) in col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)) {
+        let key = lanes::lane_of(c, settings, by);
+        // lane_of only returns known ids, so a key always has a lane; None is the last ("No …") lane.
+        let li = lanes.iter().position(|l| l.key.as_ref() == key).unwrap_or(lanes.len() - 1);
+        out[li].push((i, c));
+    }
+    out
 }
 
 /// The column's cards (only those of lane `(index, by, key)` when given), with drop gaps.
 #[allow(clippy::too_many_arguments)]
-fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, lane: Option<(usize, LaneBy, Option<&str>)>) -> iced::widget::Column<'a, Message> {
-    let li = lane.map(|l| l.0);
+fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, lane: Option<(usize, Vec<(usize, &'a Card)>)>) -> iced::widget::Column<'a, Message> {
+    let li = lane.as_ref().map(|l| l.0);
     let dragged = match app.drag.item() {
         Some(Item::Card { id, .. }) => Some(id.as_str()),
         _ => None,
@@ -362,7 +370,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
     let full = dragged.and_then(|id| app.card_heights.get(id)).copied().unwrap_or(DEFAULT_CARD_H);
     let w = inner_card_width(cw);
     let shown: Vec<(usize, &Card)> = match lane {
-        Some((_, by, key)) => lane_cards(app, col, by, key),
+        Some((_, cards)) => cards,
         None => col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)).collect(),
     };
     let mut cards = column![];
@@ -408,7 +416,7 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
             cards = cards.push(gap);
         }
     }
-    if lane.is_none() && next_slot == 0 && !col.cards.is_empty() {
+    if li.is_none() && next_slot == 0 && !col.cards.is_empty() {
         let n = col.cards.len();
         cards = cards.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(12).color(MIDNIGHT.muted));
     }
@@ -453,9 +461,10 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         heads = heads.push(area);
     }
     let mut body = column![heads].spacing(10);
-    for (li, lane) in lanes::lanes(&b.settings, by).into_iter().enumerate() {
-        let key = lane.key.as_deref();
-        let count: usize = b.columns.iter().map(|c| lane_cards(app, c, by, key).len()).sum();
+    let all = lanes::lanes(&b.settings, by);
+    let mut buckets: Vec<Vec<Vec<(usize, &Card)>>> = b.columns.iter().map(|c| lane_buckets(app, &b.settings, c, by, &all)).collect();
+    for (li, lane) in all.iter().enumerate() {
+        let count: usize = buckets.iter().map(|col| col[li].len()).sum();
         let collapsed = app.lane_collapsed(&lane.key);
         let chevron = icons::ui(if collapsed { "chevron-right" } else { "chevron-down" }, 14.0, SOFT);
         let head = row![chevron, text(lane.name.clone()).size(13).font(SEMIBOLD), text(count.to_string()).size(12).color(MIDNIGHT.muted)].spacing(8).align_y(Alignment::Center);
@@ -465,7 +474,8 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         }
         let mut cells = row![];
         for (ci, col) in b.columns.iter().enumerate() {
-            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, by, key))), add_card(app, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
+            let cards = std::mem::take(&mut buckets[ci][li]);
+            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, cards))), add_card(app, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
             cells = cells.push(cell(content.into(), col));
         }
         body = body.push(cells);

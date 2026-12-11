@@ -25,11 +25,14 @@ pub fn lanes(settings: &Settings, by: LaneBy) -> Vec<Lane> {
     out
 }
 
-pub fn lane_of(card: &Card, by: LaneBy) -> Option<&String> {
+/// The card's lane key. An id whose entry was deleted counts as none (archived cards keep such ids
+/// and bring them back on restore), so the card shows in the "No …" lane instead of in no lane.
+pub fn lane_of<'a>(card: &'a Card, settings: &Settings, by: LaneBy) -> Option<&'a String> {
+    let known = |id: &&String| settings.list(kind(by).0).iter().any(|e| e.id == **id);
     match by {
-        LaneBy::Priority => card.priority.as_ref(),
-        LaneBy::Type => card.card_type.as_ref(),
-        LaneBy::Tag => card.tags.first(),
+        LaneBy::Priority => card.priority.as_ref().filter(known),
+        LaneBy::Type => card.card_type.as_ref().filter(known),
+        LaneBy::Tag => card.tags.iter().find(known),
     }
 }
 
@@ -67,6 +70,15 @@ mod tests {
     }
 
     #[test]
+    fn lane_of_ignores_deleted_entries() {
+        let mut c = Card::new("x", jiff::Timestamp::now());
+        c.priority = Some("gone".into());
+        c.tags = vec!["gone".into(), "c".into()];
+        assert_eq!(lane_of(&c, &settings(), LaneBy::Priority), None);
+        assert_eq!(lane_of(&c, &settings(), LaneBy::Tag).map(String::as_str), Some("c"));
+    }
+
+    #[test]
     fn lanes_in_settings_order_then_none() {
         let l = lanes(&settings(), LaneBy::Priority);
         let names: Vec<&str> = l.iter().map(|l| l.name.as_str()).collect();
@@ -82,9 +94,9 @@ mod tests {
         let mut c = Card::new("x", jiff::Timestamp::now());
         c.tags = vec!["b".into(), "a".into()];
         c.priority = Some("p2".into());
-        assert_eq!(lane_of(&c, LaneBy::Tag).map(String::as_str), Some("b"));
-        assert_eq!(lane_of(&c, LaneBy::Priority).map(String::as_str), Some("p2"));
-        assert_eq!(lane_of(&c, LaneBy::Type), None);
+        assert_eq!(lane_of(&c, &settings(), LaneBy::Tag).map(String::as_str), Some("b"));
+        assert_eq!(lane_of(&c, &settings(), LaneBy::Priority).map(String::as_str), Some("p2"));
+        assert_eq!(lane_of(&c, &settings(), LaneBy::Type), None);
     }
 
     #[test]

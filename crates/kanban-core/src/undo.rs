@@ -56,6 +56,29 @@ fn check<'a, O>(entries: &'a [ActivityEntry<O>], entry_id: &str) -> Result<(&'a 
 }
 
 /// Whether `Store::undo(entry_id)` would act (the entry exists, isn't already undone, and has an inverse).
+/// Ids of every entry `can_undo` accepts, in one pass over the log (the panel asks for all of them).
+pub fn undoable_ids<O>(entries: &[ActivityEntry<O>]) -> HashSet<String> {
+    let flags = do_flags(entries);
+    // The latest entry undoing each id, like `check`'s reverse search.
+    let mut undoer: HashMap<&str, &ActivityEntry<O>> = HashMap::new();
+    for e in entries {
+        if let Some(t) = &e.undoes {
+            undoer.insert(t.as_str(), e);
+        }
+    }
+    entries
+        .iter()
+        .filter(|entry| {
+            let mut head = *entry;
+            while let Some(next) = undoer.get(head.id.as_str()) {
+                head = next;
+            }
+            flags[&head.id] == flags[&entry.id] && head.inverse.is_some()
+        })
+        .map(|e| e.id.clone())
+        .collect()
+}
+
 pub fn can_undo<O>(entries: &[ActivityEntry<O>], entry_id: &str) -> bool {
     check(entries, entry_id).is_ok()
 }
@@ -151,6 +174,31 @@ mod tests {
         assert!(!super::can_undo(&log(&s), &e.id));
         assert!(super::can_undo(&log(&s), &u.id));
         assert!(!super::can_undo(&log(&s), "nope"));
+    }
+
+    #[test]
+    fn undoable_ids_matches_can_undo() {
+        let (_d, s, b, cols) = setup();
+        let e1 = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        let u1 = s.undo(&b, &e1.id).unwrap();
+        s.undo(&b, &u1.id).unwrap(); // redo
+        let e2 = s.execute(&b, Op::MoveCard { card_id: "b".into(), to_column: cols[2].clone(), to_index: 0 }).unwrap();
+        s.undo(&b, &e2.id).unwrap();
+        let log = crate::activity::read(&s.activity_path(&b)).unwrap();
+        let want: std::collections::HashSet<String> = log.iter().filter(|e| super::can_undo(&log, &e.id)).map(|e| e.id.clone()).collect();
+        assert_eq!(super::undoable_ids(&log), want);
+        assert!(!want.is_empty());
+    }
+
+    #[test]
+    fn undoable_ids_is_fast_on_a_full_log() {
+        let (_d, s, b, cols) = setup();
+        s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        let one = crate::activity::read(&s.activity_path(&b)).unwrap().pop().unwrap();
+        let log: Vec<_> = (0..5000).map(|i| crate::activity::ActivityEntry { id: format!("e{i}"), ..one.clone() }).collect();
+        let t = std::time::Instant::now();
+        assert_eq!(super::undoable_ids(&log).len(), 5000);
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
     }
 
     #[test]

@@ -35,7 +35,8 @@ pub fn last_undoable(app: &App) -> Option<&ActivityEntry> {
 
 /// Ids among the shown entries that can be undone (computed once per reload, not per frame).
 pub fn undoable_ids(log: &[ActivityEntry]) -> std::collections::HashSet<String> {
-    log.iter().rev().take(SHOWN).filter(|e| kanban_core::undo::can_undo(log, &e.id)).map(|e| e.id.clone()).collect()
+    let shown: std::collections::HashSet<&str> = log.iter().rev().take(SHOWN).map(|e| e.id.as_str()).collect();
+    kanban_core::undo::undoable_ids(log).into_iter().filter(|id| shown.contains(id.as_str())).collect()
 }
 
 impl App {
