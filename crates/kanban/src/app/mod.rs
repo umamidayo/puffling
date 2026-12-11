@@ -17,7 +17,6 @@ pub mod reload;
 pub mod watch;
 pub mod toasts;
 
-use crate::paths::data_dir;
 use crate::theme;
 use crate::icons;
 use iced::widget::{Space, button, center, column, container, float, mouse_area, opaque, pin, row, stack, text};
@@ -226,9 +225,39 @@ pub enum Message {
 
 impl App {
     pub fn boot() -> (App, Task<Message>) {
-        let (app, task) = App::open(data_dir(), crate::paths::prefs_dir());
+        let (app, task) = App::start(std::env::var_os("KANBAN_DATA_DIR"), crate::paths::prefs_dir());
         app.apply_look();
         (app, task)
+    }
+
+    /// Opens the data folder the prefs name (or `env`'s); a saved folder that's gone falls back to the default, with a notice.
+    pub fn start(env: Option<std::ffi::OsString>, prefs_dir: PathBuf) -> (App, Task<Message>) {
+        let (dir, missing) = crate::paths::resolve_data_dir(env, &prefs_dir);
+        let (mut app, task) = App::open(dir, prefs_dir);
+        if let Some(m) = missing {
+            app.error(format!("Data folder {} wasn't found; showing the default folder.", m.display()));
+        }
+        (app, task)
+    }
+
+    /// Shows the boards in `folder` (`None`: the default) and remembers the choice. Boards aren't moved.
+    pub fn switch_data_folder(&mut self, folder: Option<PathBuf>) -> Result<(), String> {
+        let dir = folder.clone().unwrap_or_else(|| self.prefs_dir.clone());
+        if dir == self.store.data_dir() {
+            return Ok(());
+        }
+        let probe = dir.join(".kanban-write-test");
+        std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(&probe, b""))
+            .and_then(|_| std::fs::remove_file(&probe))
+            .map_err(|e| format!("Kanban can't use {}: {e}", dir.display()))?;
+        let mut prefs = self.prefs.clone();
+        prefs.data_folder = folder.filter(|f| *f != self.prefs_dir);
+        prefs.save(&self.prefs_dir).map_err(|e| format!("Couldn't save the choice: {e}"))?;
+        let (mut app, _) = App::open(dir, self.prefs_dir.clone());
+        app.modal = std::mem::take(&mut self.modal);
+        *self = app;
+        Ok(())
     }
 
     /// Makes the saved theme, accent and text size the active look.

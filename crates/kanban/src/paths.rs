@@ -29,6 +29,32 @@ pub fn resolve_data_dir(env: Option<OsString>, prefs_dir: &Path) -> (PathBuf, Op
     }
 }
 
+/// Why `p` is a poor data folder (spec §6.4), if it is: synced folders and network drives.
+/// shortcut: a mapped network drive letter (Z:) isn't detected, only `\\\\server` paths; GetDriveTypeW would catch it.
+pub fn folder_warning(p: &Path) -> Option<&'static str> {
+    let roots: Vec<PathBuf> = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    folder_warning_in(p, &roots)
+}
+
+pub fn folder_warning_in(p: &Path, onedrive_roots: &[PathBuf]) -> Option<&'static str> {
+    let s = p.to_string_lossy().to_lowercase().replace('/', "\\");
+    if s.starts_with("\\\\") {
+        return Some("This is a network folder. Kanban can lose changes if the connection drops while it saves.");
+    }
+    let in_root = |r: &PathBuf| {
+        let r = r.to_string_lossy().to_lowercase().replace('/', "\\");
+        let r = r.trim_end_matches('\\');
+        !r.is_empty() && (s == r || s.starts_with(&format!("{r}\\")))
+    };
+    if onedrive_roots.iter().any(in_root) {
+        return Some("This folder is in OneDrive. Syncing can clash with Kanban's saves and leave conflict copies.");
+    }
+    if p.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("dropbox")) {
+        return Some("This folder is in Dropbox. Syncing can clash with Kanban's saves and leave conflict copies.");
+    }
+    None
+}
+
 pub fn data_dir() -> PathBuf {
     resolve_data_dir(env_dir(), &prefs_dir()).0
 }
@@ -36,6 +62,16 @@ pub fn data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_warning_detects_synced_and_network() {
+        let roots = [PathBuf::from("C:\\Users\\Me\\OneDrive")];
+        assert!(folder_warning_in(Path::new("c:\\users\\me\\onedrive\\Kanban"), &roots).unwrap().contains("OneDrive"));
+        assert!(folder_warning_in(Path::new("D:\\Dropbox\\work\\kb"), &roots).unwrap().contains("Dropbox"));
+        assert!(folder_warning_in(Path::new("\\\\server\\share\\kb"), &roots).unwrap().contains("network"));
+        assert_eq!(folder_warning_in(Path::new("C:\\Work\\kb"), &roots), None);
+        assert_eq!(folder_warning_in(Path::new("C:\\Users\\Me\\OneDriveStuff"), &roots), None);
+    }
 
     #[test]
     fn data_dir_follows_prefs() {
