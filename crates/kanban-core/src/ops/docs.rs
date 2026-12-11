@@ -44,10 +44,11 @@ pub fn list_docs(docs_dir: &Path) -> Result<Vec<String>, OpError> {
     let mut names = Vec::new();
     for entry in entries {
         let path = entry.map_err(io)?.path();
-        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) && path.is_file() {
-            if let Some(stem) = path.file_stem() {
-                names.push(stem.to_string_lossy().into_owned());
-            }
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))
+            && path.is_file()
+            && let Some(stem) = path.file_stem()
+        {
+            names.push(stem.to_string_lossy().into_owned());
         }
     }
     names.sort_by_key(|n| n.to_lowercase());

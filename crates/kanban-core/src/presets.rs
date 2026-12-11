@@ -10,7 +10,10 @@ pub enum Preset {
     Simple,
 }
 
-fn entries(list: &[(&str, &str, Option<&str>)]) -> Vec<Entry> {
+/// (name, color, icon) rows of a preset list.
+type Rows = &'static [(&'static str, &'static str, Option<&'static str>)];
+
+fn entries(list: Rows) -> Vec<Entry> {
     list.iter()
         .map(|(name, color, icon)| Entry {
             id: new_id(),
@@ -24,7 +27,7 @@ fn entries(list: &[(&str, &str, Option<&str>)]) -> Vec<Entry> {
 impl Preset {
     /// Fresh ids on every call.
     pub fn settings(self) -> Settings {
-        let (pris, types): (&[(&str, &str, Option<&str>)], &[(&str, &str, Option<&str>)]) = match self {
+        let (pris, types): (Rows, Rows) = match self {
             Preset::Software => (
                 &[("Urgent", "red", None), ("High", "orange", None), ("Medium", "yellow", None), ("Low", "blue", None)],
                 &[

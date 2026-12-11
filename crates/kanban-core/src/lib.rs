@@ -7,3 +7,4 @@ pub mod ops;
 pub mod activity;
 pub mod describe;
 pub mod store;
+pub mod undo;

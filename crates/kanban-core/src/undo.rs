@@ -1,0 +1,246 @@
+//! Undo and redo from the activity log. Each undo applies one entry's inverse and is itself logged,
+//! so undoing an undo is a redo, and the history survives restarts.
+use crate::activity::{self, ActivityEntry};
+use crate::model::Author;
+use crate::storage::Lock;
+use crate::store::{RootEntry, RootOp, Store, StoreError, UndoMeta};
+use std::collections::{HashMap, HashSet};
+
+/// Ids of entries that are currently undone (an un-undone entry points at them).
+fn undone_ids<O>(entries: &[ActivityEntry<O>]) -> HashSet<String> {
+    let mut undone = HashSet::new();
+    for e in entries.iter().rev() {
+        if !undone.contains(&e.id)
+            && let Some(t) = &e.undoes
+        {
+            undone.insert(t.clone());
+        }
+    }
+    undone
+}
+
+/// Whether each entry has a "do" effect: a normal change or a redo (as opposed to an undo).
+fn do_flags<O>(entries: &[ActivityEntry<O>]) -> HashMap<String, bool> {
+    let mut flags = HashMap::new();
+    for e in entries {
+        // An undo whose target was trimmed away is treated as an undo of a normal change.
+        let is_do = e.undoes.as_ref().is_none_or(|t| !flags.get(t).copied().unwrap_or(true));
+        flags.insert(e.id.clone(), is_do);
+    }
+    flags
+}
+
+fn base_text(text: &str) -> &str {
+    text.strip_prefix("Undid: ").or_else(|| text.strip_prefix("Redid: ")).unwrap_or(text)
+}
+
+/// Checks an entry can be undone; returns the undo entry's text.
+fn check<O>(entries: &[ActivityEntry<O>], entry_id: &str) -> Result<String, StoreError> {
+    let entry = entries.iter().find(|e| e.id == entry_id).ok_or_else(|| StoreError::NotUndoable(entry_id.into()))?;
+    if entry.inverse.is_none() {
+        return Err(StoreError::NotUndoable(entry_id.into()));
+    }
+    if undone_ids(entries).contains(entry_id) {
+        return Err(StoreError::AlreadyUndone(entry_id.into()));
+    }
+    let verb = if do_flags(entries)[entry_id] { "Undid" } else { "Redid" };
+    Ok(format!("{verb}: {}", base_text(&entry.text)))
+}
+
+fn last_undoable_in<O: Clone>(entries: &[ActivityEntry<O>], by: Author) -> Option<ActivityEntry<O>> {
+    let (undone, flags) = (undone_ids(entries), do_flags(entries));
+    entries.iter().rev()
+        .find(|e| e.by == by && e.inverse.is_some() && flags[&e.id] && !undone.contains(&e.id))
+        .cloned()
+}
+
+fn last_redoable_in<O: Clone>(entries: &[ActivityEntry<O>], by: Author) -> Option<ActivityEntry<O>> {
+    let (undone, flags) = (undone_ids(entries), do_flags(entries));
+    for e in entries.iter().rev().filter(|e| e.by == by) {
+        e.undoes.as_ref()?; // a fresh change since the last undo clears redo
+        if !flags[&e.id] && !undone.contains(&e.id) {
+            return Some(e.clone());
+        }
+    }
+    None
+}
+
+impl Store {
+    /// Undo one entry by applying its inverse. Later, unrelated changes are kept.
+    pub fn undo(&self, board_id: &str, entry_id: &str) -> Result<ActivityEntry, StoreError> {
+        self.load_board(board_id)?;
+        let _lock = Lock::acquire(&self.board_lock(board_id))?;
+        let entries = activity::read(&self.activity_path(board_id))?;
+        let text = check(&entries, entry_id)?;
+        let inverse = entries.iter().find(|e| e.id == entry_id).and_then(|e| e.inverse.clone()).expect("checked");
+        self.commit(board_id, inverse, Some(UndoMeta { undoes: entry_id.into(), text }))
+    }
+
+    /// The change Ctrl+Z would undo: `by`'s newest change (or redo) that isn't undone.
+    pub fn last_undoable(&self, board_id: &str, by: Author) -> Result<Option<ActivityEntry>, StoreError> {
+        Ok(last_undoable_in(&activity::read(&self.activity_path(board_id))?, by))
+    }
+
+    /// The undo Ctrl+Shift+Z would redo, unless `by` made a new change since.
+    pub fn last_redoable(&self, board_id: &str, by: Author) -> Result<Option<ActivityEntry>, StoreError> {
+        Ok(last_redoable_in(&activity::read(&self.activity_path(board_id))?, by))
+    }
+
+    /// Undo a board-list change (create, delete, move).
+    pub fn undo_root(&self, entry_id: &str) -> Result<RootEntry, StoreError> {
+        let _lock = Lock::acquire(&self.root_lock())?;
+        let entries = activity::read_as::<RootOp>(&self.root_activity_path())?;
+        let text = check(&entries, entry_id)?;
+        let inverse = entries.iter().find(|e| e.id == entry_id).and_then(|e| e.inverse.clone()).expect("checked");
+        let (op, inv) = self.apply_root(&inverse)?;
+        self.log_root_undo(op, inv, text, entry_id.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::{Author, Card};
+    use crate::ops::{CardPatch, Op, OpError};
+    use crate::presets::Preset;
+    use crate::store::{Store, StoreError};
+    use tempfile::TempDir;
+
+    fn card(id: &str) -> Card {
+        let mut c = Card::new(id, jiff::Timestamp::now());
+        c.id = id.into();
+        c
+    }
+
+    /// Software board with cards `a`, `b` in To Do, written by `by`.
+    fn setup_as(by: Author) -> (TempDir, Store, String, Vec<String>) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), by).unwrap();
+        let b = s.create_board("Proj", Preset::Software).unwrap();
+        let cols: Vec<String> = s.load_board(&b).unwrap().board.columns.iter().map(|c| c.id.clone()).collect();
+        for (i, id) in ["a", "b"].iter().enumerate() {
+            s.execute(&b, Op::AddCard { column_id: cols[0].clone(), index: i, card: card(id) }).unwrap();
+        }
+        (d, s, b, cols)
+    }
+    fn setup() -> (TempDir, Store, String, Vec<String>) {
+        setup_as(Author::User)
+    }
+
+    #[test]
+    fn claude_change_undone_by_user_after_restart() {
+        let (d, claude, b, cols) = setup_as(Author::Claude);
+        let e = claude.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[2].clone(), to_index: 0 }).unwrap();
+        drop(claude);
+        let user = Store::open(d.path().into(), Author::User).unwrap(); // "restart"
+        user.undo(&b, &e.id).unwrap();
+        assert_eq!(user.load_board(&b).unwrap().board.find_card("a").unwrap().0, 0);
+    }
+
+    #[test]
+    fn undo_keeps_unrelated_later_change() {
+        let (_d, s, b, cols) = setup();
+        let e1 = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        s.execute(&b, Op::UpdateCard { card_id: "b".into(), patch: CardPatch { title: Some("B!".into()), ..Default::default() } }).unwrap();
+        s.undo(&b, &e1.id).unwrap();
+        let ctx = s.load_board(&b).unwrap();
+        assert_eq!(ctx.board.find_card("a").unwrap().0, 0);
+        assert_eq!(ctx.board.columns[0].cards.iter().find(|c| c.id == "b").unwrap().title, "B!");
+    }
+
+    #[test]
+    fn undo_move_when_column_gone_goes_to_first_column() {
+        let (_d, s, b, cols) = setup();
+        s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        let e = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[2].clone(), to_index: 0 }).unwrap();
+        s.execute(&b, Op::RemoveColumn { column_id: cols[1].clone() }).unwrap();
+        s.undo(&b, &e.id).unwrap();
+        assert_eq!(s.load_board(&b).unwrap().board.find_card("a").unwrap().0, 0);
+    }
+
+    #[test]
+    fn undo_update_on_deleted_card_is_gone_error() {
+        let (_d, s, b, _) = setup();
+        let e = s.execute(&b, Op::UpdateCard { card_id: "a".into(), patch: CardPatch { title: Some("x".into()), ..Default::default() } }).unwrap();
+        s.execute(&b, Op::RemoveCard { card_id: "a".into() }).unwrap();
+        assert!(matches!(s.undo(&b, &e.id), Err(StoreError::Op(OpError::CardNotFound(_)))));
+    }
+
+    #[test]
+    fn undo_twice_is_already_undone_error() {
+        let (_d, s, b, cols) = setup();
+        let e = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        s.undo(&b, &e.id).unwrap();
+        assert!(matches!(s.undo(&b, &e.id), Err(StoreError::AlreadyUndone(_))));
+    }
+
+    #[test]
+    fn ctrl_z_then_ctrl_shift_z() {
+        let (_d, s, b, cols) = setup();
+        s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        let last = s.last_undoable(&b, Author::User).unwrap().unwrap();
+        let u = s.undo(&b, &last.id).unwrap();
+        assert!(u.text.starts_with("Undid: Moved"), "{}", u.text);
+        let r = s.last_redoable(&b, Author::User).unwrap().unwrap();
+        assert_eq!(r.id, u.id);
+        let rr = s.undo(&b, &r.id).unwrap();
+        assert!(rr.text.starts_with("Redid: Moved"), "{}", rr.text);
+        assert_eq!(s.load_board(&b).unwrap().board.find_card("a").unwrap().0, 1);
+        // after a redo, Ctrl+Z again undoes the same move
+        let again = s.last_undoable(&b, Author::User).unwrap().unwrap();
+        assert_eq!(again.id, rr.id);
+    }
+
+    #[test]
+    fn ctrl_z_skips_claude_changes() {
+        let (d, s, b, cols) = setup();
+        let mine = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        let claude = Store::open(d.path().into(), Author::Claude).unwrap();
+        claude.execute(&b, Op::MoveCard { card_id: "b".into(), to_column: cols[2].clone(), to_index: 0 }).unwrap();
+        assert_eq!(s.last_undoable(&b, Author::User).unwrap().unwrap().id, mine.id);
+    }
+
+    #[test]
+    fn new_change_clears_redo() {
+        let (_d, s, b, cols) = setup();
+        let e = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
+        s.undo(&b, &e.id).unwrap();
+        s.execute(&b, Op::RenameBoard { name: "New".into() }).unwrap();
+        assert!(s.last_redoable(&b, Author::User).unwrap().is_none());
+    }
+
+    #[test]
+    fn purge_is_not_undoable() {
+        let (_d, s, b, _) = setup();
+        s.execute(&b, Op::ArchiveCard { card_id: "a".into() }).unwrap();
+        let e = s.execute(&b, Op::PurgeArchived { card_id: "a".into() }).unwrap();
+        assert!(matches!(s.undo(&b, &e.id), Err(StoreError::NotUndoable(_))));
+    }
+
+    #[test]
+    fn undo_board_create_and_move() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        let a = s.create_board("A", Preset::Simple).unwrap();
+        let b = s.create_board("B", Preset::Simple).unwrap();
+        let moved = s.move_board(&b, 0).unwrap();
+        s.undo_root(&moved.id).unwrap();
+        assert_eq!(s.list_boards().unwrap().iter().map(|x| x.0.clone()).collect::<Vec<_>>(), [a.clone(), b.clone()]);
+        let created = crate::activity::read_as::<crate::store::RootOp>(&s.root_activity_path()).unwrap()
+            .into_iter().find(|e| e.op == crate::store::RootOp::CreateBoard { id: b.clone() }).unwrap();
+        s.undo_root(&created.id).unwrap(); // sends B to the Recycle Bin
+        assert_eq!(s.list_boards().unwrap().iter().map(|x| x.0.clone()).collect::<Vec<_>>(), [a]);
+        assert!(!s.board_dir(&b).exists());
+    }
+
+    #[test]
+    #[ignore = "uses the real Recycle Bin; run by hand"]
+    fn undo_board_delete_restores_from_bin() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().into(), Author::User).unwrap();
+        let b = s.create_board("Bin test", Preset::Simple).unwrap();
+        let del = s.delete_board(&b).unwrap();
+        assert!(s.list_boards().unwrap().is_empty());
+        s.undo_root(&del.id).unwrap();
+        assert_eq!(s.list_boards().unwrap(), vec![(b, "Bin test".to_string())]);
+    }
+}
