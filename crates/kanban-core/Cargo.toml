@@ -2,7 +2,7 @@
 name = "kanban-core"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }

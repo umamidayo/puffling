@@ -5,16 +5,35 @@ use std::path::Path;
 
 const RECENT_MAX: usize = 8;
 
+/// How much Claude may do over MCP (spec §8.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    ReadOnly,
+    #[default]
+    Edit,
+    Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpPrefs {
+    pub level: Level,
+    /// Boards Claude can't see. New boards are visible.
+    pub hidden_boards: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub recent_colors: Vec<String>,
     pub animations: bool,
+    pub mcp: McpPrefs,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { recent_colors: Vec::new(), animations: true }
+        Prefs { recent_colors: Vec::new(), animations: true, mcp: McpPrefs::default() }
     }
 }
 

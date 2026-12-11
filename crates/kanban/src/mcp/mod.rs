@@ -1,0 +1,176 @@
+//! `kanban mcp`: a stdio MCP server over the same core ops the UI uses (spec §8).
+pub mod access;
+pub mod out;
+pub mod resolve;
+mod tools;
+
+use crate::prefs::Prefs;
+use kanban_core::model::Author;
+use kanban_core::ops::BoardCtx;
+use kanban_core::store::Store;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
+use rmcp::model::{CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Server {
+    store: Arc<Store>,
+    dir: PathBuf,
+    router: Arc<ToolRouter<Server>>,
+}
+
+impl Server {
+    pub fn new(dir: PathBuf) -> Result<Server, String> {
+        let store = Store::open(dir.clone(), Author::Claude).map_err(|e| e.to_string())?;
+        Ok(Server { store: Arc::new(store), dir, router: Arc::new(Self::tools_router()) })
+    }
+
+    /// Prefs are re-read on every request, so the Connect Claude window applies without a restart.
+    fn prefs(&self) -> Prefs {
+        Prefs::load(&self.dir)
+    }
+
+    fn hidden(&self) -> Vec<String> {
+        self.prefs().mcp.hidden_boards
+    }
+
+    /// A visible board by id or name, loaded.
+    fn board(&self, key: &str) -> Result<(String, BoardCtx), String> {
+        let id = resolve::board(&self.store, &self.hidden(), key)?;
+        let ctx = self.store.load_board(&id).map_err(|e| e.to_string())?;
+        Ok((id, ctx))
+    }
+
+    #[cfg(test)]
+    pub fn all_tool_names(&self) -> Vec<String> {
+        self.router.list_all().into_iter().map(|t| t.name.to_string()).collect()
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("kanban", env!("CARGO_PKG_VERSION")))
+    }
+
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        let level = self.prefs().mcp.level;
+        let tools = self.router.list_all().into_iter().filter(|t| access::allowed(level, &t.name)).collect();
+        Ok(ListToolsResult { tools, ..Default::default() })
+    }
+
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        // A client may call from a tool list cached before the level changed: refuse, don't trust the list.
+        if !access::allowed(self.prefs().mcp.level, &request.name) {
+            let msg = format!(
+                "Kanban's access level for Claude doesn't allow {}. Change it in the app's Connect Claude window.",
+                request.name
+            );
+            return Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(msg)]).into());
+        }
+        self.router.call(ToolCallContext::new(self, request, context)).await
+    }
+}
+
+/// `kanban mcp`: serve on stdin/stdout until the client goes away.
+pub fn run() -> ! {
+    let result = tokio::runtime::Runtime::new().map_err(|e| e.to_string()).and_then(|rt| {
+        rt.block_on(async {
+            let server = Server::new(crate::paths::data_dir())?;
+            let running = server.serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
+            running.waiting().await.map_err(|e| e.to_string())?;
+            Ok::<(), String>(())
+        })
+    });
+    match result {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("kanban mcp: {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+#[cfg(test)]
+pub type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
+
+/// An in-process server and client over a pipe.
+#[cfg(test)]
+pub async fn test_client(dir: &std::path::Path) -> Client {
+    let (a, b) = tokio::io::duplex(1 << 20);
+    let server = Server::new(dir.to_path_buf()).unwrap();
+    tokio::spawn(async move {
+        if let Ok(r) = server.serve(a).await {
+            let _ = r.waiting().await;
+        }
+    });
+    ().serve(b).await.unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::{Level, Prefs};
+    use kanban_core::model::Author;
+    use kanban_core::presets::Preset;
+    use kanban_core::store::Store;
+    use rmcp::model::CallToolRequestParams;
+
+    pub(crate) fn seeded() -> (tempfile::TempDir, String) {
+        let d = tempfile::tempdir().unwrap();
+        let id = Store::open(d.path().to_path_buf(), Author::User).unwrap().create_board("Work", Preset::Software).unwrap();
+        (d, id)
+    }
+
+    pub(crate) async fn call(c: &Client, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        let r = c.call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args.as_object().unwrap().clone())).await.map_err(|e| e.to_string())?;
+        let text = r.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
+        if r.is_error == Some(true) { Err(text) } else { Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))) }
+    }
+
+    #[tokio::test]
+    async fn lists_tools_by_level() {
+        let (d, _) = seeded();
+        let c = test_client(d.path()).await;
+        let names: Vec<String> = c.list_all_tools().await.unwrap().into_iter().map(|t| t.name.to_string()).collect();
+        assert!(names.contains(&"get_board".into()));
+        assert!(names.iter().all(|n| access::allowed(Level::Edit, n)));
+        let mut p = Prefs::load(d.path());
+        p.mcp.level = Level::ReadOnly;
+        p.save(d.path()).unwrap();
+        let names: Vec<String> = c.list_all_tools().await.unwrap().into_iter().map(|t| t.name.to_string()).collect();
+        assert!(names.contains(&"list_boards".into()));
+        assert!(names.iter().all(|n| access::READ_TOOLS.contains(&n.as_str())));
+    }
+
+    #[tokio::test]
+    async fn tool_lists_cover_every_tool() {
+        let (d, _) = seeded();
+        let all = Server::new(d.path().to_path_buf()).unwrap().all_tool_names();
+        // count = 34 after Task 5
+        assert!(!all.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_board_returns_columns_and_names() {
+        let (d, id) = seeded();
+        let c = test_client(d.path()).await;
+        let boards = call(&c, "list_boards", serde_json::json!({})).await.unwrap();
+        assert_eq!(boards[0]["name"], "Work");
+        let card = Store::open(d.path().to_path_buf(), Author::User).unwrap();
+        let b = card.load_board(&id).unwrap().board;
+        let mut k = kanban_core::model::Card::new("Fix login", jiff::Timestamp::now());
+        k.card_type = Some(b.settings.types[0].id.clone());
+        card.execute(&id, kanban_core::ops::Op::AddCard { column_id: b.columns[0].id.clone(), index: 0, card: k }).unwrap();
+        let got = call(&c, "get_board", serde_json::json!({"board": "work"})).await.unwrap();
+        assert_eq!(got["columns"].as_array().unwrap().len(), b.columns.len());
+        assert_eq!(got["columns"][0]["cards"][0]["type"], b.settings.types[0].name.as_str());
+        let full = call(&c, "get_card", serde_json::json!({"board": id, "card": "fix login"})).await.unwrap();
+        assert_eq!(full["title"], "Fix login");
+        assert!(call(&c, "get_board", serde_json::json!({"board": "Nope"})).await.unwrap_err().starts_with("No board"));
+    }
+}

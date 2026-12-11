@@ -1,6 +1,7 @@
 mod app;
 mod color;
 mod icons;
+mod mcp;
 mod paths;
 mod prefs;
 mod theme;
@@ -18,10 +19,7 @@ fn main() -> iced::Result {
             .window_size((1280.0, 800.0))
             .decorations(false)
             .run(),
-        Some("mcp") => {
-            eprintln!("MCP server arrives in stage 3");
-            std::process::exit(2)
-        }
+        Some("mcp") => mcp::run(),
         Some(other) => {
             eprintln!("unknown argument {other:?}\nusage: kanban [mcp]");
             std::process::exit(2)
