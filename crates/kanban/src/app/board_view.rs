@@ -1,16 +1,48 @@
 //! The board: top bar, columns and card faces.
 use super::drag::{Event as DragEvent, Item, Target};
-use super::{App, Editing, Message};
+use super::{App, BoardTab, Editing, Message};
 use crate::icons;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, MIDNIGHT, SEMIBOLD, SOFT, mix, resolve};
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip};
+use iced::widget::{Space, button, column, container, mouse_area, pick_list, row, scrollable, sensor, text, text_input, tooltip};
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
 use jiff::civil::Date;
-use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column};
+use kanban_core::lanes;
+use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy, Settings};
 use std::path::Path;
 use std::time::Instant;
 
 pub const EDIT_ID: &str = "inline-edit";
+pub const SEARCH_ID: &str = "search";
+
+/// (cards shown, cards on the board) under the current search and filters.
+pub fn shown_counts(app: &App) -> (usize, usize) {
+    let Some(ctx) = &app.ctx else { return (0, 0) };
+    let cards = ctx.board.columns.iter().flat_map(|c| &c.cards);
+    (cards.clone().filter(|c| app.is_visible(c)).count(), cards.count())
+}
+
+/// `s` with search hits highlighted (accent at 35%), as rich text.
+pub fn highlighted<'a>(app: &App, s: &str, size: f32, font: iced::Font, color: Color) -> Element<'a, Message> {
+    let query = app.filter.text.as_deref().unwrap_or("");
+    let hits = kanban_core::search::find_ranges(s, query);
+    if hits.is_empty() {
+        return text(s.to_string()).size(size).font(font).color(color).into();
+    }
+    let mark = Color { a: 0.35, ..MIDNIGHT.accent };
+    let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> = Vec::new();
+    let mut at = 0;
+    for r in hits {
+        if r.start > at {
+            spans.push(iced::widget::span(s[at..r.start].to_string()));
+        }
+        spans.push(iced::widget::span(s[r.clone()].to_string()).background(mark));
+        at = r.end;
+    }
+    if at < s.len() {
+        spans.push(iced::widget::span(s[at..].to_string()));
+    }
+    iced::widget::rich_text(spans).size(size).font(font).color(color).into()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DueState {
@@ -61,6 +93,16 @@ pub fn wip_state(count: usize, limit: Option<u32>) -> WipState {
     }
 }
 
+/// Names of columns over their WIP limit in `new` that weren't over in `old` (matched by id).
+pub fn newly_over(old: &Board, new: &Board) -> Vec<String> {
+    let over = |c: &Column| wip_state(c.cards.len(), c.wip_limit) == WipState::Over;
+    new.columns
+        .iter()
+        .filter(|c| over(c) && !old.columns.iter().any(|o| o.id == c.id && over(o)))
+        .map(|c| c.name.clone())
+        .collect()
+}
+
 pub fn card_width(w: CardWidth) -> f32 {
     CARD_WIDTH[match w {
         CardWidth::S => 0,
@@ -96,8 +138,61 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding([5, 10])
         .style(theme::button_ghost)
         .on_press(Message::OpenSettings);
-    let top = row![icon, text(&b.name).size(19).font(SEMIBOLD).width(Fill), settings].spacing(8).align_y(Alignment::Center);
+    let search = text_input("Search cards", app.filter.text.as_deref().unwrap_or(""))
+        .id(SEARCH_ID)
+        .on_input(Message::SearchChanged)
+        .size(13)
+        .padding([5, 8])
+        .width(220)
+        .style(theme::text_input_style);
+    let tab = |t: BoardTab, label: String| {
+        button(text(label).size(13)).padding([4, 12]).style(theme::chip(MIDNIGHT.accent, app.tab == t)).on_press(Message::Tab(t))
+    };
+    let tabs = row![tab(BoardTab::Board, "Board".into()), tab(BoardTab::Archive, format!("Archive ({})", ctx.archive.len()))].spacing(6);
+    let mut top = row![icon, text(&b.name).size(19).font(SEMIBOLD), tabs, Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
+    let on_board = app.tab == BoardTab::Board;
+    // Always present (empty when off): inserting it on the first keystroke would shift the search
+    // box to a new slot in the widget tree and drop its focus.
+    let count = if on_board && app.filter.is_active() {
+        let (shown, total) = shown_counts(app);
+        format!("Showing {shown} of {total}")
+    } else {
+        String::new()
+    };
+    top = top.push(text(count).size(12).color(MIDNIGHT.muted));
+    if on_board {
+        top = top.push(lanes_picker(b)).push(super::filter_bar::button_view(app));
+    }
+    let activity = button(row![icons::ui("activity", 14.0, SOFT), text("Activity").size(13).color(SOFT)].spacing(6).align_y(Alignment::Center))
+        .padding([5, 10])
+        .style(theme::chip(MIDNIGHT.accent, app.activity_open))
+        .on_press(Message::Activity(super::activity_panel::Msg::Toggle));
+    let top = top.push(search).push(activity).push(settings);
+    if !on_board {
+        return column![top, super::archive_view::view(app)].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
+    }
 
+    let cols: Element<'_, Message> = match b.layout.swimlanes {
+        Some(by) => lanes_view(app, b, by, cw, dir, now),
+        None => columns_row(app, b, cw, dir, now),
+    };
+    let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
+        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
+        .width(Fill)
+        .height(Fill);
+    let mut page = column![top].spacing(14).padding(Padding::new(18.0).bottom(0).right(0));
+    if app.filter_open {
+        page = page.push(container(super::filter_bar::view(app)).padding(Padding::ZERO.right(18)));
+        // A click on empty board space closes the panel; cards and headers handle their own presses.
+        page = page.push(mouse_area(board).on_press(Message::Filter(super::filter_bar::Msg::Close)));
+    } else {
+        page = page.push(board);
+    }
+    page.into()
+}
+
+/// The plain layout: one column after another, with drop gaps between them.
+fn columns_row<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),
         _ => None,
@@ -118,13 +213,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if !app.drag.is_idle() {
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
     }
-    cols = cols.push(end);
-
-    let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
-        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
-        .width(Fill)
-        .height(Fill);
-    column![top, board].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into()
+    cols.push(end).into()
 }
 
 /// The growing gap where a dragged column will land.
@@ -139,8 +228,8 @@ fn column_gap(app: &App, idx: usize, cw: f32, now: Instant) -> Element<'_, Messa
 }
 
 /// The growing gap where a dragged card will land.
-fn card_gap(app: &App, col: usize, idx: usize, full: f32, now: Instant) -> Option<Element<'_, Message>> {
-    let h = app.anims.slot_size(&Target::CardSlot { col, idx }, full + CARD_GAP, now);
+fn card_gap(app: &App, col: usize, idx: usize, lane: Option<usize>, full: f32, now: Instant) -> Option<Element<'_, Message>> {
+    let h = app.anims.slot_size(&Target::CardSlot { col, idx, lane }, full + CARD_GAP, now);
     (h >= 0.5).then(|| {
         container(container(Space::new().width(Fill).height((h - CARD_GAP).max(0.0))).style(theme::slot))
             .padding(Padding::ZERO.bottom(h.min(CARD_GAP)))
@@ -233,7 +322,8 @@ fn column_menu<'a>(app: &'a App, col: &'a Column) -> Element<'a, Message> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
+/// The column's top: accent bar, header (drag handle), WIP warning and its menu.
+fn column_head<'a>(app: &'a App, ci: usize, col: &'a Column, dir: &'a Path) -> iced::widget::Column<'a, Message> {
     let color = resolve(&col.color);
     let header = mouse_area(column_header(app, col, dir))
         .on_press(Message::Drag(DragEvent::Press(Item::Column { id: col.id.clone(), from_idx: ci })))
@@ -245,18 +335,55 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
         .interaction(mouse::Interaction::Grab);
     let accent = container(Space::new().height(3).width(Fill)).style(theme::fill(color, 1.5));
     let menu = (app.column_menu.as_deref() == Some(col.id.as_str())).then(|| column_menu(app, col));
+    let warning = (wip_state(col.cards.len(), col.wip_limit) == WipState::Over).then(|| {
+        let n = col.cards.len() - col.wip_limit.unwrap_or(0) as usize;
+        column![
+            container(Space::new().height(2).width(Fill)).style(theme::fill(resolve("red"), 1.0)),
+            text(format!("{n} over the limit")).size(12).color(resolve("red")),
+        ]
+        .spacing(4)
+    });
+    column![accent, header].push(warning).push(menu).spacing(10)
+}
 
+/// Visible cards of `col` split by lane (same order as `lanes`), with their real index in the column.
+/// One pass per column: the lane count and the lane's cells both read from it.
+pub fn lane_buckets<'a>(app: &App, settings: &Settings, col: &'a Column, by: LaneBy, lanes: &[lanes::Lane]) -> Vec<Vec<(usize, &'a Card)>> {
+    let mut out = vec![Vec::new(); lanes.len()];
+    for (i, c) in col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)) {
+        let key = lanes::lane_of(c, settings, by);
+        // lane_of only returns known ids, so a key always has a lane; None is the last ("No …") lane.
+        let li = lanes.iter().position(|l| l.key.as_ref() == key).unwrap_or(lanes.len() - 1);
+        out[li].push((i, c));
+    }
+    out
+}
+
+/// The column's cards (only those of lane `(index, by, key)` when given), with drop gaps.
+#[allow(clippy::too_many_arguments)]
+fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, lane: Option<(usize, Vec<(usize, &'a Card)>)>) -> iced::widget::Column<'a, Message> {
+    let li = lane.as_ref().map(|l| l.0);
     let dragged = match app.drag.item() {
         Some(Item::Card { id, .. }) => Some(id.as_str()),
         _ => None,
     };
     let full = dragged.and_then(|id| app.card_heights.get(id)).copied().unwrap_or(DEFAULT_CARD_H);
     let w = inner_card_width(cw);
+    let shown: Vec<(usize, &Card)> = match lane {
+        Some((_, cards)) => cards,
+        None => col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)).collect(),
+    };
     let mut cards = column![];
-    for (i, card) in col.cards.iter().enumerate() {
-        if let Some(gap) = card_gap(app, ci, i, full, now) {
-            cards = cards.push(gap);
+    // Hidden cards keep their place: indices stay real, and the gaps for slots next to hidden
+    // cards show before the next visible card (or at the end).
+    let mut next_slot = 0;
+    for (i, card) in shown {
+        for slot in next_slot..=i {
+            if let Some(gap) = card_gap(app, ci, slot, li, full, now) {
+                cards = cards.push(gap);
+            }
         }
+        next_slot = i + 1;
         let h = app.card_heights.get(&card.id).copied().unwrap_or(DEFAULT_CARD_H);
         let face: Element<'a, Message> = if dragged == Some(card.id.as_str()) {
             container(Space::new().width(Fill).height(h)).style(theme::placeholder).into()
@@ -280,33 +407,98 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
             .on_exit(Message::Unhover(card.id.clone()))
             .interaction(mouse::Interaction::Pointer);
         if !app.drag.is_idle() {
-            area = area.on_move(move |p| Message::Drag(DragEvent::HoverCard { col: ci, idx: i, y: p.y, height: h }));
+            area = area.on_move(move |p| Message::Drag(DragEvent::HoverCard { col: ci, idx: i, y: p.y, height: h, lane: li }));
         }
         cards = cards.push(container(area).padding(Padding::ZERO.bottom(CARD_GAP)));
     }
-    if let Some(gap) = card_gap(app, ci, col.cards.len(), full, now) {
-        cards = cards.push(gap);
+    for slot in next_slot..=col.cards.len() {
+        if let Some(gap) = card_gap(app, ci, slot, li, full, now) {
+            cards = cards.push(gap);
+        }
     }
+    if li.is_none() && next_slot == 0 && !col.cards.is_empty() {
+        let n = col.cards.len();
+        cards = cards.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(12).color(MIDNIGHT.muted));
+    }
+    cards
+}
 
+/// "+ Add card" (or its input while typing) at the end of a column or lane cell.
+fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, li: Option<usize>, lane: Option<Option<String>>) -> Element<'a, Message> {
     let add: Element<'a, Message> = match &app.editing {
-        Editing::NewCard { column_id, value } if *column_id == col.id => inline_input(value, "Card title, then Enter"),
+        Editing::NewCard { column_id, value, lane: l } if *column_id == col.id && *l == lane => inline_input(value, "Card title, then Enter"),
         _ => button(text("+ Add card").size(13))
             .style(theme::button_ghost)
             .width(Fill)
-            .on_press(Message::StartEdit(Editing::NewCard { column_id: col.id.clone(), value: String::new() }))
+            .on_press(Message::StartEdit(Editing::NewCard { column_id: col.id.clone(), value: String::new(), lane }))
             .into(),
     };
     let len = col.cards.len();
     let mut end = mouse_area(add);
     if !app.drag.is_idle() {
-        end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len }));
+        end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumnEnd { col: ci, len, lane: li }));
     }
+    end.into()
+}
 
-    container(column![accent, header].push(menu).push(cards).push(end).spacing(10))
-        .padding(COL_PAD)
-        .width(cw)
-        .style(theme::column_style(color, dim))
-        .into()
+#[allow(clippy::too_many_arguments)]
+fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
+    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(add_card(app, ci, col, None, None));
+    container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), dim)).into()
+}
+
+/// Swimlanes: column heads once at the top, then a row of cells per lane.
+fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
+    let cell = |content: Element<'a, Message>, col: &Column| {
+        container(container(content).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), false))).padding(Padding::ZERO.right(COL_GAP))
+    };
+    let mut heads = row![];
+    for (ci, col) in b.columns.iter().enumerate() {
+        let mut area = mouse_area(cell(column_head(app, ci, col, dir).into(), col));
+        if !app.drag.is_idle() {
+            area = area.on_move(move |p| Message::Drag(DragEvent::HoverColumn { idx: ci, x: p.x, width: cw + COL_GAP }));
+        }
+        heads = heads.push(area);
+    }
+    let mut body = column![heads].spacing(10);
+    let all = lanes::lanes(&b.settings, by);
+    let mut buckets: Vec<Vec<Vec<(usize, &Card)>>> = b.columns.iter().map(|c| lane_buckets(app, &b.settings, c, by, &all)).collect();
+    for (li, lane) in all.iter().enumerate() {
+        let count: usize = buckets.iter().map(|col| col[li].len()).sum();
+        let collapsed = app.lane_collapsed(&lane.key);
+        let chevron = icons::ui(if collapsed { "chevron-right" } else { "chevron-down" }, 14.0, SOFT);
+        let head = row![chevron, text(lane.name.clone()).size(13).font(SEMIBOLD), text(count.to_string()).size(12).color(MIDNIGHT.muted)].spacing(8).align_y(Alignment::Center);
+        body = body.push(button(head).padding([4, 6]).style(theme::button_ghost).on_press(Message::ToggleLane(lane.key.clone())));
+        if collapsed {
+            continue;
+        }
+        let mut cells = row![];
+        for (ci, col) in b.columns.iter().enumerate() {
+            let cards = std::mem::take(&mut buckets[ci][li]);
+            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, cards))), add_card(app, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
+            cells = cells.push(cell(content.into(), col));
+        }
+        body = body.push(cells);
+    }
+    body.into()
+}
+
+/// The "Lanes" dropdown.
+fn lanes_picker(b: &Board) -> Element<'_, Message> {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Choice(Option<LaneBy>);
+    impl std::fmt::Display for Choice {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self.0 {
+                None => "No lanes",
+                Some(LaneBy::Priority) => "Lanes: Priority",
+                Some(LaneBy::Type) => "Lanes: Type",
+                Some(LaneBy::Tag) => "Lanes: Tag",
+            })
+        }
+    }
+    let all = [None, Some(LaneBy::Priority), Some(LaneBy::Type), Some(LaneBy::Tag)].map(Choice);
+    pick_list(all, Some(Choice(b.layout.swimlanes)), |c| Message::SetLanes(c.0)).text_size(13).padding([5, 10]).into()
 }
 
 fn add_column(app: &App) -> Element<'_, Message> {
@@ -336,7 +528,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     {
         head = head.push(icon);
     }
-    head = head.push(text(&card.title).size(14).font(MEDIUM).width(Fill));
+    head = head.push(container(highlighted(app, &card.title, 14.0, MEDIUM, MIDNIGHT.text)).width(Fill));
     let mut body = column![head].spacing(6);
 
     let lines = match b.layout.card_height {
@@ -345,7 +537,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         CardHeight::Tall => 4,
     };
     if lines > 0 && !card.description.trim().is_empty() {
-        body = body.push(text(excerpt(card.description.trim(), lines)).size(12).color(SOFT));
+        body = body.push(highlighted(app, &excerpt(card.description.trim(), lines), 12.0, iced::Font::with_name("Segoe UI"), SOFT));
     }
 
     let mut chips = row![].spacing(6).align_y(Alignment::Center);

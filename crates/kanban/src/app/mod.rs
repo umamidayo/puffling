@@ -1,8 +1,11 @@
 //! The application: state, messages, update and view.
 pub mod anim;
 pub mod board_view;
+pub mod activity_panel;
+pub mod archive_view;
 pub mod card_editor;
 pub mod connect;
+pub mod filter_bar;
 pub mod context_menu;
 pub mod drag;
 pub mod keys;
@@ -20,7 +23,7 @@ use iced::widget::{Space, button, center, column, container, float, mouse_area, 
 use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
-use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
+use kanban_core::model::{Author, Card, Column, EntryKind, LaneBy, PALETTE};
 use crate::prefs::Prefs;
 use crate::widgets::{color_picker, icon_picker};
 use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
@@ -41,7 +44,8 @@ pub enum Editing {
     None,
     ColumnName { column_id: String, value: String },
     BoardName { board_id: String, value: String },
-    NewCard { column_id: String, value: String },
+    /// `lane`: Some(lane key) when added from a swimlane cell; the new card gets that lane's value.
+    NewCard { column_id: String, value: String, lane: Option<Option<String>> },
     NewColumn { value: String },
 }
 
@@ -133,6 +137,28 @@ pub struct App {
     pub mcp_status: crate::mcp::status::McpStatus,
     /// `%APPDATA%` and `%LOCALAPPDATA%` (replaced in tests).
     pub claude_dirs: (PathBuf, PathBuf),
+    /// Search text and filters for the open board; cleared when switching boards.
+    pub filter: kanban_core::search::Filter,
+    /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
+    pub search_focused: bool,
+    pub filter_open: bool,
+    pub tab: BoardTab,
+    /// The archived card whose "Delete forever?" confirmation is showing.
+    pub purge_ask: Option<String>,
+    pub activity_open: bool,
+    /// The open board's activity log, re-read on every reload.
+    pub log: Vec<ActivityEntry>,
+    /// Shown log entries that can be undone right now.
+    pub log_undoable: std::collections::HashSet<String>,
+    /// Collapsed swimlanes as (board id, lane key); forgotten on restart.
+    pub collapsed: std::collections::HashSet<(String, Option<String>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardTab {
+    #[default]
+    Board,
+    Archive,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +205,13 @@ pub enum Message {
     CloseModal,
     OpenConnect,
     Connect(connect::Msg),
+    SearchChanged(String),
+    Filter(filter_bar::Msg),
+    Tab(BoardTab),
+    Archive(archive_view::Msg),
+    Activity(activity_panel::Msg),
+    SetLanes(Option<LaneBy>),
+    ToggleLane(Option<String>),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
 }
@@ -214,6 +247,15 @@ impl App {
             reload_pending: false,
             mcp_status: crate::mcp::status::McpStatus::default(),
             claude_dirs: connect::claude_dirs(),
+            filter: Default::default(),
+            search_focused: false,
+            filter_open: false,
+            tab: BoardTab::Board,
+            purge_ask: None,
+            activity_open: false,
+            log: Vec::new(),
+            log_undoable: Default::default(),
+            collapsed: Default::default(),
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
@@ -270,11 +312,14 @@ impl App {
                     let msg = format!("“{}” was damaged on disk; loaded the last good copy", ctx.board.name);
                     self.toasts.push(msg, None, true, Instant::now());
                 }
-                self.ctx = Some(ctx);
+                self.set_ctx(ctx);
                 self.last_entry = self.newest_entry(&id);
                 self.current = Some(id);
                 self.selected = None;
                 self.editing = Editing::None;
+                self.filter = Default::default();
+                self.tab = BoardTab::Board;
+                self.purge_ask = None;
             }
             Err(e) => self.error(e),
         }
@@ -374,7 +419,7 @@ impl App {
             {
                 self.selected = None;
             }
-            self.ctx = Some(ctx);
+            self.set_ctx(ctx);
         }
         let names: Vec<(String, String)> = self.boards.clone();
         if names.iter().any(|(b, n)| *b == id && self.ctx.as_ref().is_some_and(|c| c.board.name != *n)) {
@@ -385,7 +430,7 @@ impl App {
     fn reload(&mut self) {
         if let Some(id) = self.current.clone() {
             match self.store.load_board(&id) {
-                Ok(ctx) => self.ctx = Some(ctx),
+                Ok(ctx) => self.set_ctx(ctx),
                 Err(StoreError::BoardNotFound(_)) => {
                     self.refresh_boards();
                     self.select_fallback();
@@ -416,8 +461,9 @@ impl App {
         self.reload();
         match result {
             Ok(entry) => {
-                let undo = UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() };
-                self.toasts.push(entry.text.clone(), Some(undo), false, Instant::now());
+                // No Undo button for a change that can't be undone (Delete forever).
+                let undo = entry.inverse.is_some().then(|| UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() });
+                self.toasts.push(entry.text.clone(), undo, false, Instant::now());
                 Some(entry)
             }
             Err(e) => {
@@ -496,10 +542,16 @@ impl App {
                 self.refresh_boards();
                 return;
             }
-            Editing::NewCard { column_id, value } => {
+            Editing::NewCard { column_id, value, lane } => {
                 let Some(col) = board.columns.iter().find(|c| c.id == column_id) else { return };
                 let card = Card::new(value.trim(), jiff::Timestamp::now());
-                Op::AddCard { column_id, index: col.cards.len(), card }
+                let patch = lane.zip(board.layout.swimlanes).map(|(key, by)| kanban_core::lanes::lane_patch(&card, by, key.as_deref()));
+                let card_id = card.id.clone();
+                let add = Op::AddCard { column_id, index: col.cards.len(), card };
+                match patch {
+                    Some(patch) => Op::Batch { ops: vec![add, Op::UpdateCard { card_id, patch }] },
+                    None => add,
+                }
             }
             Editing::NewColumn { value } => {
                 let color = PALETTE[board.columns.len() % PALETTE.len()].to_string();
@@ -951,32 +1003,78 @@ impl App {
     /// A text field has the keyboard: inline edits, and the column menu's WIP field
     /// (text inputs don't capture arrows or Ctrl+Z, so shortcuts would leak through).
     pub fn text_focused(&self) -> bool {
-        self.editing != Editing::None || self.column_menu.is_some()
+        self.editing != Editing::None || self.column_menu.is_some() || self.search_focused
+    }
+
+    /// Every reload lands here: keeps the filter valid and toasts columns that just went over their
+    /// WIP limit (not when a different board opens).
+    fn set_ctx(&mut self, ctx: BoardCtx) {
+        if let Some(old) = self.ctx.as_ref().filter(|o| o.board.id == ctx.board.id) {
+            for name in board_view::newly_over(&old.board, &ctx.board) {
+                let col = ctx.board.columns.iter().find(|c| c.name == name);
+                let (n, l) = col.map(|c| (c.cards.len(), c.wip_limit.unwrap_or(0))).unwrap_or_default();
+                self.toasts.push(format!("“{name}” is over its WIP limit ({n} / {l})"), None, false, Instant::now());
+            }
+        }
+        self.log = self.activity(&ctx.board.id);
+        self.log_undoable = activity_panel::undoable_ids(&self.log);
+        self.ctx = Some(ctx);
+        self.prune_filter();
+    }
+
+    /// Whether the open board's lane `key` is collapsed.
+    pub fn lane_collapsed(&self, key: &Option<String>) -> bool {
+        self.current.as_ref().is_some_and(|b| self.collapsed.contains(&(b.clone(), key.clone())))
+    }
+
+    fn prune_filter(&mut self) {
+        if let Some(ctx) = &self.ctx {
+            filter_bar::prune(&mut self.filter, &ctx.board.settings);
+        }
+    }
+
+    /// Whether `card` passes the search and filters.
+    pub fn is_visible(&self, card: &Card) -> bool {
+        let Some(ctx) = &self.ctx else { return true };
+        kanban_core::search::matches(card, &ctx.board.settings, &self.filter, jiff::ZonedDateTime::now().date())
     }
 
     /// (column, index) of the selected card.
+    /// Where the selected card is, if the search and filters let it show (a hidden selection is ignored).
     fn selected_pos(&self) -> Option<(usize, usize)> {
-        self.ctx.as_ref()?.board.find_card(self.selected.as_ref()?)
+        let b = &self.ctx.as_ref()?.board;
+        let (c, i) = b.find_card(self.selected.as_ref()?)?;
+        self.is_visible(&b.columns[c].cards[i]).then_some((c, i))
+    }
+
+    /// Indices of the visible cards of column `c`.
+    fn visible_in(&self, c: usize) -> Vec<usize> {
+        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return Vec::new() };
+        b.columns.get(c).map(|col| col.cards.iter().enumerate().filter(|(_, k)| self.is_visible(k)).map(|(i, _)| i).collect()).unwrap_or_default()
     }
 
     fn select_dir(&mut self, dir: Dir) {
-        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
-        let Some((c, i)) = self.selected_pos() else {
-            self.selected = b.columns.iter().find_map(|c| c.cards.first()).map(|c| c.id.clone());
-            return;
-        };
-        let pick = match dir {
-            Dir::Up => i.checked_sub(1).map(|i| (c, i)),
-            Dir::Down => (i + 1 < b.columns[c].cards.len()).then_some((c, i + 1)),
-            Dir::Left | Dir::Right => {
-                let next = |c: usize| if dir == Dir::Left { c.checked_sub(1) } else { Some(c + 1).filter(|n| *n < b.columns.len()) };
-                std::iter::successors(next(c), |c| next(*c))
-                    .find(|c| !b.columns[*c].cards.is_empty())
-                    .map(|c| (c, i.min(b.columns[c].cards.len() - 1)))
+        let Some(n) = self.ctx.as_ref().map(|c| c.board.columns.len()) else { return };
+        let pick = match self.selected_pos() {
+            None => (0..n).find_map(|c| self.visible_in(c).first().map(|i| (c, *i))),
+            Some((c, i)) => {
+                let here = self.visible_in(c);
+                match dir {
+                    Dir::Up => here.iter().rev().find(|j| **j < i).map(|j| (c, *j)),
+                    Dir::Down => here.iter().find(|j| **j > i).map(|j| (c, *j)),
+                    Dir::Left | Dir::Right => {
+                        let row = here.iter().position(|j| *j == i).unwrap_or(0);
+                        let next = |c: usize| if dir == Dir::Left { c.checked_sub(1) } else { Some(c + 1).filter(|x| *x < n) };
+                        std::iter::successors(next(c), |c| next(*c)).find_map(|c| {
+                            let v = self.visible_in(c);
+                            v.get(row.min(v.len().saturating_sub(1))).map(|i| (c, *i))
+                        })
+                    }
+                }
             }
         };
         if let Some((c, i)) = pick {
-            self.selected = Some(b.columns[c].cards[i].id.clone());
+            self.selected = self.ctx.as_ref().map(|x| x.board.columns[c].cards[i].id.clone());
         }
     }
 
@@ -984,9 +1082,11 @@ impl App {
         let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
         let Some((c, i)) = self.selected_pos() else { return };
         let card_id = b.columns[c].cards[i].id.clone();
+        // Up/Down swap with the nearest visible neighbour, stepping over cards the filter hides.
+        let here = self.visible_in(c);
         let target = match dir {
-            Dir::Up => i.checked_sub(1).map(|i| (c, i)),
-            Dir::Down => (i + 1 < b.columns[c].cards.len()).then_some((c, i + 1)),
+            Dir::Up => here.iter().rev().find(|j| **j < i).map(|j| (c, *j)),
+            Dir::Down => here.iter().find(|j| **j > i).map(|j| (c, *j)),
             Dir::Left => c.checked_sub(1).map(|c| (c, b.columns[c].cards.len())),
             Dir::Right => (c + 1 < b.columns.len()).then(|| (c + 1, b.columns[c + 1].cards.len())),
         };
@@ -997,11 +1097,17 @@ impl App {
     }
 
     fn key_action(&mut self, action: Action) -> Task<Message> {
+        // Card shortcuts act on the board, which isn't on screen in the Archive tab.
+        if self.tab != BoardTab::Board && matches!(action, Action::Select(_) | Action::Move(_) | Action::Edit | Action::New | Action::Delete) {
+            return Task::none();
+        }
         match action {
             Action::Select(d) => self.select_dir(d),
             Action::Move(d) => self.move_dir(d),
             Action::Edit => {
-                if let Some(id) = self.selected.clone() {
+                if self.selected_pos().is_some()
+                    && let Some(id) = self.selected.clone()
+                {
                     self.open_card(id);
                 }
             }
@@ -1009,13 +1115,19 @@ impl App {
                 let b = self.ctx.as_ref().map(|c| &c.board);
                 let col = self.selected_pos().map(|(c, _)| c).unwrap_or(0);
                 if let Some(column) = b.and_then(|b| b.columns.get(col)) {
-                    return self.update(Message::StartEdit(Editing::NewCard { column_id: column.id.clone(), value: String::new() }));
+                    return self.update(Message::StartEdit(Editing::NewCard { column_id: column.id.clone(), value: String::new(), lane: None }));
                 }
             }
             Action::Delete => {
-                if let Some(id) = self.selected.clone() {
+                if self.selected_pos().is_some()
+                    && let Some(id) = self.selected.clone()
+                {
                     return self.update(Message::DeleteCard(id));
                 }
+            }
+            Action::Search => {
+                self.search_focused = true;
+                return iced::widget::operation::focus(board_view::SEARCH_ID);
             }
             Action::Undo => self.undo_last(false),
             Action::Redo => self.undo_last(true),
@@ -1026,8 +1138,14 @@ impl App {
                     self.close_modal();
                 } else if self.column_menu.is_some() {
                     self.column_menu = None;
+                } else if self.filter_open {
+                    self.filter_open = false;
+                } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
+                    self.filter.text = None;
+                    self.search_focused = false;
                 } else if self.text_focused() {
                     self.editing = Editing::None;
+                    self.search_focused = false;
                 } else {
                     self.selected = None;
                 }
@@ -1046,7 +1164,38 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        // Clicking a card, board or column, or starting an inline edit, takes the keyboard from search.
+        if matches!(message, Message::Drag(drag::Event::Press(_)) | Message::StartEdit(_)) {
+            self.search_focused = false;
+        }
         match message {
+            Message::Filter(m) => self.filter_msg(m),
+            Message::Tab(t) => {
+                self.tab = t;
+                self.purge_ask = None;
+                self.filter_open = false;
+            }
+            Message::Archive(m) => self.archive_msg(m),
+            Message::Activity(m) => self.activity_msg(m),
+            Message::SetLanes(by) => {
+                if let Some(ctx) = &self.ctx {
+                    let mut layout = ctx.board.layout;
+                    layout.swimlanes = by;
+                    self.run_op(Op::SetLayout { layout });
+                }
+            }
+            Message::ToggleLane(key) => {
+                if let Some(b) = self.current.clone() {
+                    let k = (b, key);
+                    if !self.collapsed.remove(&k) {
+                        self.collapsed.insert(k);
+                    }
+                }
+            }
+            Message::SearchChanged(v) => {
+                self.search_focused = true;
+                self.filter.text = (!v.is_empty()).then_some(v);
+            }
             Message::AddBoard => match self.store.create_board("New board", Preset::Software) {
                 Ok(id) => {
                     self.refresh_boards();
@@ -1235,7 +1384,8 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)];
+        let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)]
+            .push(activity_panel::view(self));
         let mut layers = stack![column![titlebar::view(self.maximized), main]];
         if let Some(modal) = self.modal_layer() {
             layers = layers.push(modal);
@@ -1341,12 +1491,251 @@ pub(crate) mod tests {
         let a = add_card(&mut app, 0, "a");
         add_card(&mut app, 0, "b");
         let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
-        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 50.0, height: 60.0 });
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 50.0, height: 60.0, lane: None });
         assert_eq!(card_ids(&app, 0)[1], a);
         assert!(app.drag.is_idle());
         assert!(app.anims.settle(&a, Instant::now()) > 0.0);
         let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert_eq!(card_ids(&app, 0)[0], a);
+    }
+
+    #[test]
+    fn search_hides_non_matching_and_counts() {
+        let (_d, mut app) = test_app();
+        for t in ["alpha", "beta", "gamma"] {
+            add_card(&mut app, 0, t);
+        }
+        assert_eq!(board_view::shown_counts(&app), (3, 3));
+        let _ = app.update(Message::SearchChanged("bet".into()));
+        assert_eq!(board_view::shown_counts(&app), (1, 3));
+        let beta = board(&app).columns[0].cards[1].clone();
+        assert!(app.is_visible(&beta) && !app.is_visible(&board(&app).columns[0].cards[0]));
+    }
+
+    #[test]
+    fn escape_clears_search_first() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let _ = app.update(Message::SearchChanged("zzz".into()));
+        let _ = app.update(Message::Key(keys::Action::Escape));
+        assert!(!app.filter.is_active());
+        app.open_card(a);
+        let _ = app.update(Message::Key(keys::Action::Escape));
+        assert!(matches!(app.modal, Modal::None));
+    }
+
+    #[test]
+    fn drop_with_hidden_cards_keeps_real_index() {
+        let (_d, mut app) = test_app();
+        let ids: Vec<String> = ["keep a", "x", "keep b", "y", "keep c"].iter().map(|t| add_card(&mut app, 0, t)).collect();
+        let _ = app.update(Message::SearchChanged("keep".into()));
+        let item = drag::Item::Card { id: ids[4].clone(), from_col: 0, from_idx: 4 };
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 2, y: 50.0, height: 60.0, lane: None });
+        assert_eq!(card_ids(&app, 0), [&ids[0], &ids[1], &ids[2], &ids[4], &ids[3]].map(|s| s.clone()));
+    }
+
+    #[test]
+    fn filter_cleared_on_board_switch() {
+        let (_d, mut app) = test_app();
+        let _ = app.update(Message::SearchChanged("x".into()));
+        let _ = app.update(Message::AddBoard);
+        assert!(!app.filter.is_active());
+    }
+
+    fn set_card_priority(app: &mut App, card: &str, p: &str) {
+        app.run_op(Op::UpdateCard { card_id: card.into(), patch: CardPatch { priority: Some(Some(p.into())), ..Default::default() } }).unwrap();
+    }
+
+    #[test]
+    fn lanes_group_cards_by_priority() {
+        let (_d, mut app) = test_app();
+        let p0 = board(&app).settings.priorities[0].id.clone();
+        let a = add_card(&mut app, 0, "a");
+        let b = add_card(&mut app, 0, "b");
+        let c = add_card(&mut app, 0, "c");
+        set_card_priority(&mut app, &a, &p0);
+        set_card_priority(&mut app, &c, &p0);
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let bd = board(&app);
+        let all = kanban_core::lanes::lanes(&bd.settings, LaneBy::Priority);
+        let buckets = board_view::lane_buckets(&app, &bd.settings, &bd.columns[0], LaneBy::Priority, &all);
+        let ids = |li: usize| buckets[li].iter().map(|(i, k)| (*i, k.id.clone())).collect::<Vec<_>>();
+        assert_eq!(ids(0), [(0, a), (2, c)]);
+        assert_eq!(ids(all.len() - 1), [(1, b)]);
+    }
+
+    #[test]
+    fn set_lanes_is_saved_and_undoable() {
+        let (_d, mut app) = test_app();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Tag)));
+        assert_eq!(board(&app).layout.swimlanes, Some(LaneBy::Tag));
+        let id = app.current.clone().unwrap();
+        assert_eq!(app.store.load_board(&id).unwrap().board.layout.swimlanes, Some(LaneBy::Tag));
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert_eq!(board(&app).layout.swimlanes, None);
+    }
+
+    #[test]
+    fn collapse_hides_lane_cards() {
+        let (_d, mut app) = test_app();
+        let first = app.current.clone().unwrap();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let _ = app.update(Message::ToggleLane(None));
+        assert!(app.lane_collapsed(&None));
+        assert!(!app.lane_collapsed(&Some("other".into())));
+        let _ = app.update(Message::AddBoard);
+        assert!(!app.lane_collapsed(&None), "collapse is per board");
+        app.select_board(first);
+        assert!(app.lane_collapsed(&None));
+        let _ = app.update(Message::ToggleLane(None));
+        assert!(!app.lane_collapsed(&None));
+    }
+
+    #[test]
+    fn add_card_in_lane_sets_field() {
+        let (_d, mut app) = test_app();
+        let p1 = board(&app).settings.priorities[1].id.clone();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let col = first_col(&app);
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new(), lane: Some(Some(p1.clone())) }));
+        let _ = app.update(Message::EditChanged("laned".into()));
+        let _ = app.update(Message::CommitEdit);
+        let card = &board(&app).columns[0].cards[0];
+        assert_eq!((card.title.as_str(), card.priority.as_deref()), ("laned", Some(p1.as_str())));
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert!(card_ids(&app, 0).is_empty(), "one undo removes the card and its field");
+    }
+
+    #[test]
+    fn drop_into_other_lane_moves_and_sets_priority() {
+        let (_d, mut app) = test_app();
+        let p0 = board(&app).settings.priorities[0].id.clone();
+        let a = add_card(&mut app, 0, "a");
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let id = app.current.clone().unwrap();
+        let before = app.activity(&id).len();
+        let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
+        drag(&mut app, item, drag::Event::HoverColumnEnd { col: 1, len: 0, lane: Some(0) });
+        assert_eq!(card_ids(&app, 1), std::slice::from_ref(&a));
+        assert_eq!(board(&app).columns[1].cards[0].priority.as_deref(), Some(p0.as_str()));
+        assert_eq!(app.activity(&id).len(), before + 1, "one entry for move and field");
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert_eq!(card_ids(&app, 0), [a]);
+        assert_eq!(board(&app).columns[0].cards[0].priority, None);
+    }
+
+    #[test]
+    fn drop_into_no_tag_lane_clears_and_undo_restores() {
+        let (_d, mut app) = test_app();
+        for (i, name) in ["t1", "t2"].into_iter().enumerate() {
+            let entry = kanban_core::model::Entry { id: name.into(), name: name.into(), color: "violet".into(), icon: None };
+            app.run_op(Op::AddEntry { kind: EntryKind::Tag, entry, index: i, restore_on: vec![] }).unwrap();
+        }
+        let a = add_card(&mut app, 0, "a");
+        app.run_op(Op::UpdateCard { card_id: a.clone(), patch: CardPatch { tags: Some(vec!["t1".into(), "t2".into()]), ..Default::default() } }).unwrap();
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Tag)));
+        let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
+        drag(&mut app, item, drag::Event::HoverColumnEnd { col: 0, len: 1, lane: Some(2) });
+        assert!(board(&app).columns[0].cards[0].tags.is_empty());
+        let _ = app.update(Message::Key(keys::Action::Undo));
+        assert_eq!(board(&app).columns[0].cards[0].tags, ["t1", "t2"]);
+    }
+
+    #[test]
+    fn drop_within_lane_is_plain_move() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        add_card(&mut app, 0, "b");
+        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        let none = board(&app).settings.priorities.len();
+        let item = drag::Item::Card { id: a, from_col: 0, from_idx: 0 };
+        let op = drag::drop_op(&item, &Target::CardSlot { col: 0, idx: 2, lane: Some(none) }, board(&app));
+        assert!(matches!(op, Some(Op::MoveCard { to_index: 1, .. })), "{op:?}");
+    }
+
+    #[test]
+    fn arrows_skip_hidden_cards() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "apple");
+        add_card(&mut app, 0, "box");
+        let c = add_card(&mut app, 0, "avocado");
+        let _ = app.update(Message::SearchChanged("a".into()));
+        app.selected = Some(a);
+        let _ = app.update(Message::Key(keys::Action::Select(keys::Dir::Down)));
+        assert_eq!(app.selected, Some(c));
+    }
+
+    #[test]
+    fn hidden_selection_is_not_acted_on() {
+        let (_d, mut app) = test_app();
+        let b = add_card(&mut app, 0, "box");
+        app.selected = Some(b.clone());
+        let _ = app.update(Message::SearchChanged("zzz".into()));
+        let _ = app.update(Message::Key(keys::Action::Delete));
+        let _ = app.update(Message::Key(keys::Action::Edit));
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(card_ids(&app, 0), [b]);
+    }
+
+    #[test]
+    fn card_shortcuts_ignored_on_archive_tab() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        app.selected = Some(a.clone());
+        let _ = app.update(Message::Tab(BoardTab::Archive));
+        for k in [keys::Action::Delete, keys::Action::New, keys::Action::Edit, keys::Action::Move(keys::Dir::Right)] {
+            let _ = app.update(Message::Key(k));
+        }
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(app.editing, Editing::None);
+        assert_eq!(card_ids(&app, 0), [a]);
+    }
+
+    #[test]
+    fn newly_over_only_on_crossing() {
+        let (_d, mut app) = test_app();
+        let col = first_col(&app);
+        let _ = app.update(Message::SetWip(col, Some(3)));
+        for t in ["a", "b", "c"] {
+            add_card(&mut app, 0, t);
+        }
+        let at = board(&app).clone();
+        add_card(&mut app, 0, "d");
+        let over = board(&app).clone();
+        assert_eq!(board_view::newly_over(&at, &over), vec![over.columns[0].name.clone()]);
+        add_card(&mut app, 0, "e");
+        assert!(board_view::newly_over(&over, board(&app)).is_empty());
+        let mut unlimited = board(&app).clone();
+        unlimited.columns[0].wip_limit = None;
+        assert!(board_view::newly_over(&at, &unlimited).is_empty());
+    }
+
+    #[test]
+    fn move_over_limit_is_allowed_and_toasts() {
+        let (_d, mut app) = test_app();
+        let doing = board(&app).columns[1].id.clone();
+        let _ = app.update(Message::SetWip(doing.clone(), Some(1)));
+        let a = add_card(&mut app, 0, "a");
+        let b = add_card(&mut app, 0, "b");
+        app.run_op(Op::MoveCard { card_id: a, to_column: doing.clone(), to_index: 0 }).unwrap();
+        app.run_op(Op::MoveCard { card_id: b, to_column: doing, to_index: 0 }).unwrap();
+        assert_eq!(card_ids(&app, 1).len(), 2);
+        let texts: Vec<String> = app.toasts.items.iter().map(|t| t.text.clone()).collect();
+        assert!(texts.iter().any(|t| t.contains("is over its WIP limit (2 / 1)")), "{texts:?}");
+    }
+
+    #[test]
+    fn opening_board_already_over_is_silent() {
+        let (_d, mut app) = test_app();
+        let first = app.current.clone().unwrap();
+        let col = first_col(&app);
+        let _ = app.update(Message::SetWip(col, Some(1)));
+        add_card(&mut app, 0, "a");
+        add_card(&mut app, 0, "b");
+        let _ = app.update(Message::AddBoard);
+        let n = app.toasts.items.len();
+        app.select_board(first);
+        assert_eq!(app.toasts.items.len(), n);
     }
 
     #[test]
@@ -1357,7 +1746,7 @@ pub(crate) mod tests {
         let toasts = app.toasts.items.len();
         let log = std::fs::read_to_string(app.store.activity_path(app.current.as_ref().unwrap())).unwrap();
         let item = drag::Item::Card { id: a, from_col: 0, from_idx: 0 };
-        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 5.0, height: 60.0 });
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 1, y: 5.0, height: 60.0, lane: None });
         assert_eq!(app.toasts.items.len(), toasts);
         assert_eq!(std::fs::read_to_string(app.store.activity_path(app.current.as_ref().unwrap())).unwrap(), log);
     }
@@ -1407,7 +1796,7 @@ pub(crate) mod tests {
     fn add_card_via_edit_flow() {
         let (_d, mut app) = test_app();
         let col = first_col(&app);
-        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new() }));
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new(), lane: None }));
         let _ = app.update(Message::EditChanged("Write tests".into()));
         let _ = app.update(Message::CommitEdit);
         assert_eq!(board(&app).columns[0].cards[0].title, "Write tests");
@@ -1419,7 +1808,7 @@ pub(crate) mod tests {
     fn empty_commit_sends_nothing() {
         let (_d, mut app) = test_app();
         let col = first_col(&app);
-        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new() }));
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new(), lane: None }));
         let _ = app.update(Message::EditChanged("   ".into()));
         let _ = app.update(Message::CommitEdit);
         assert!(card_ids(&app, 0).is_empty());
@@ -1631,7 +2020,7 @@ mod disk_reload {
         claude(&app).execute(&id, Op::UpdateCard { card_id: b.clone(), patch: CardPatch { title: Some("B!".into()), ..Default::default() } }).unwrap();
         disk(&mut app);
         assert_eq!(board(&app).columns[0].cards[1].title, "b", "no reload mid-drag");
-        let _ = app.update(Message::Drag(drag::Event::HoverCard { col: 1, idx: 0, y: 10.0, height: 60.0 }));
+        let _ = app.update(Message::Drag(drag::Event::HoverCard { col: 1, idx: 0, y: 10.0, height: 60.0, lane: None }));
         let _ = app.update(Message::Drag(drag::Event::Release));
         assert_eq!(card_ids(&app, 1), [a], "the drop landed");
         assert_eq!(board(&app).columns[0].cards[0].title, "B!", "Claude's change applied after the drop");

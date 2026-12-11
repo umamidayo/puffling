@@ -218,6 +218,7 @@ mod tests {
     fn builtin_handles_resolve() {
         let d = tempfile::tempdir().unwrap();
         assert!(handle("builtin:bug", d.path()).is_some());
+        assert!(handle("builtin:activity", d.path()).is_some()); // the Activity button
         assert!(handle("builtin:not-an-icon", d.path()).is_none());
         assert!(handle("nonsense", d.path()).is_none());
     }

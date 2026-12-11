@@ -3,6 +3,7 @@
 //! `mouse_area::on_press` carries no position and the cursor isn't tracked while idle,
 //! so the first `Move` after `Press` sets the origin and the 5 px threshold is measured from there.
 use iced::Point;
+use kanban_core::lanes;
 use kanban_core::model::Board;
 use kanban_core::ops::Op;
 
@@ -21,7 +22,8 @@ pub enum Item {
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    CardSlot { col: usize, idx: usize },
+    /// `lane`: index into `lanes(..)` when the board shows swimlanes.
+    CardSlot { col: usize, idx: usize, lane: Option<usize> },
     ColumnSlot(usize),
     BoardSlot(usize),
     EntrySlot(usize),
@@ -32,9 +34,9 @@ pub enum Event {
     Press(Item),
     Move(Point),
     /// The pointer is over card `idx` of column `col`, `y` px from its top.
-    HoverCard { col: usize, idx: usize, y: f32, height: f32 },
+    HoverCard { col: usize, idx: usize, y: f32, height: f32, lane: Option<usize> },
     /// The pointer is below the last card of column `col` (which has `len` cards).
-    HoverColumnEnd { col: usize, len: usize },
+    HoverColumnEnd { col: usize, len: usize, lane: Option<usize> },
     HoverColumn { idx: usize, x: f32, width: f32 },
     HoverBoard { idx: usize, y: f32, height: f32 },
     HoverEntry { idx: usize, y: f32, height: f32 },
@@ -122,8 +124,8 @@ impl Drag {
 fn slot_for(item: &Item, ev: &Event) -> Option<Target> {
     let half = |idx: usize, pos: f32, size: f32| if pos > size / 2.0 { idx + 1 } else { idx };
     match (item, ev) {
-        (Item::Card { .. }, Event::HoverCard { col, idx, y, height }) => Some(Target::CardSlot { col: *col, idx: half(*idx, *y, *height) }),
-        (Item::Card { .. }, Event::HoverColumnEnd { col, len }) => Some(Target::CardSlot { col: *col, idx: *len }),
+        (Item::Card { .. }, Event::HoverCard { col, idx, y, height, lane }) => Some(Target::CardSlot { col: *col, idx: half(*idx, *y, *height), lane: *lane }),
+        (Item::Card { .. }, Event::HoverColumnEnd { col, len, lane }) => Some(Target::CardSlot { col: *col, idx: *len, lane: *lane }),
         (Item::Column { .. }, Event::HoverColumn { idx, x, width }) => Some(Target::ColumnSlot(half(*idx, *x, *width))),
         (Item::Board { .. }, Event::HoverBoard { idx, y, height }) => Some(Target::BoardSlot(half(*idx, *y, *height))),
         (Item::Entry { .. }, Event::HoverEntry { idx, y, height }) => Some(Target::EntrySlot(half(*idx, *y, *height))),
@@ -143,10 +145,21 @@ pub fn board_drop_index(from: usize, slot: usize) -> Option<usize> {
 /// The op for a card or column drop; `None` when nothing would change. Board drops use `board_drop_index`.
 pub fn drop_op(item: &Item, target: &Target, board: &Board) -> Option<Op> {
     match (item, target) {
-        (Item::Card { id, from_col, from_idx }, Target::CardSlot { col, idx }) => {
+        (Item::Card { id, from_col, from_idx }, Target::CardSlot { col, idx, lane }) => {
             let to_column = board.columns.get(*col)?.id.clone();
-            let to_index = if col == from_col { board_drop_index(*from_idx, *idx)? } else { *idx };
-            Some(Op::MoveCard { card_id: id.clone(), to_column, to_index })
+            let to_index = if col == from_col { board_drop_index(*from_idx, *idx) } else { Some(*idx) };
+            let mv = to_index.map(|to_index| Op::MoveCard { card_id: id.clone(), to_column, to_index });
+            // Dropped into another swimlane: the card also takes that lane's value, in the same undo step.
+            let field = board.layout.swimlanes.zip(*lane).and_then(|(by, li)| {
+                let key = lanes::lanes(&board.settings, by).into_iter().nth(li)?.key;
+                let (c, i) = board.find_card(id)?;
+                let card = &board.columns[c].cards[i];
+                (lanes::lane_of(card, &board.settings, by) != key.as_ref()).then(|| Op::UpdateCard { card_id: id.clone(), patch: lanes::lane_patch(card, by, key.as_deref()) })
+            });
+            match (mv, field) {
+                (Some(m), Some(f)) => Some(Op::Batch { ops: vec![m, f] }),
+                (m, f) => m.or(f),
+            }
         }
         (Item::Column { id, from_idx }, Target::ColumnSlot(slot)) => {
             Some(Op::MoveColumn { column_id: id.clone(), to_index: board_drop_index(*from_idx, *slot)? })
@@ -216,30 +229,30 @@ mod tests {
     #[test]
     fn hover_halves_pick_slot() {
         let mut d = dragging(card(0, 0));
-        d.handle(Event::HoverCard { col: 1, idx: 2, y: 10.0, height: 60.0 });
-        assert_eq!(d.target(), Some(&Target::CardSlot { col: 1, idx: 2 }));
-        d.handle(Event::HoverCard { col: 1, idx: 2, y: 40.0, height: 60.0 });
-        assert_eq!(d.target(), Some(&Target::CardSlot { col: 1, idx: 3 }));
-        d.handle(Event::HoverColumnEnd { col: 2, len: 0 });
-        assert_eq!(d.target(), Some(&Target::CardSlot { col: 2, idx: 0 }));
+        d.handle(Event::HoverCard { col: 1, idx: 2, y: 10.0, height: 60.0, lane: None });
+        assert_eq!(d.target(), Some(&Target::CardSlot { col: 1, idx: 2, lane: None }));
+        d.handle(Event::HoverCard { col: 1, idx: 2, y: 40.0, height: 60.0, lane: None });
+        assert_eq!(d.target(), Some(&Target::CardSlot { col: 1, idx: 3, lane: None }));
+        d.handle(Event::HoverColumnEnd { col: 2, len: 0, lane: None });
+        assert_eq!(d.target(), Some(&Target::CardSlot { col: 2, idx: 0, lane: None }));
     }
 
     #[test]
     fn drop_on_own_slot_is_noop() {
         let b = test_board();
         let a = Item::Card { id: "a".into(), from_col: 0, from_idx: 0 };
-        assert_eq!(drop_op(&a, &Target::CardSlot { col: 0, idx: 0 }, &b), None);
-        assert_eq!(drop_op(&a, &Target::CardSlot { col: 0, idx: 1 }, &b), None);
+        assert_eq!(drop_op(&a, &Target::CardSlot { col: 0, idx: 0, lane: None }, &b), None);
+        assert_eq!(drop_op(&a, &Target::CardSlot { col: 0, idx: 1, lane: None }, &b), None);
     }
 
     #[test]
     fn move_down_same_column_index_is_adjusted() {
         let b = test_board();
         let a = Item::Card { id: "a".into(), from_col: 0, from_idx: 0 };
-        let op = drop_op(&a, &Target::CardSlot { col: 0, idx: 3 }, &b);
+        let op = drop_op(&a, &Target::CardSlot { col: 0, idx: 3, lane: None }, &b);
         assert_eq!(op, Some(Op::MoveCard { card_id: "a".into(), to_column: b.columns[0].id.clone(), to_index: 2 }));
         let c = Item::Card { id: "c".into(), from_col: 0, from_idx: 2 };
-        let op = drop_op(&c, &Target::CardSlot { col: 0, idx: 0 }, &b);
+        let op = drop_op(&c, &Target::CardSlot { col: 0, idx: 0, lane: None }, &b);
         assert_eq!(op, Some(Op::MoveCard { card_id: "c".into(), to_column: b.columns[0].id.clone(), to_index: 0 }));
     }
 
@@ -247,7 +260,7 @@ mod tests {
     fn move_to_other_column_keeps_index() {
         let b = test_board();
         let a = Item::Card { id: "a".into(), from_col: 0, from_idx: 0 };
-        let op = drop_op(&a, &Target::CardSlot { col: 1, idx: 0 }, &b);
+        let op = drop_op(&a, &Target::CardSlot { col: 1, idx: 0, lane: None }, &b);
         assert_eq!(op, Some(Op::MoveCard { card_id: "a".into(), to_column: b.columns[1].id.clone(), to_index: 0 }));
     }
 
@@ -285,7 +298,7 @@ mod tests {
     #[test]
     fn wrong_kind_hover_ignored() {
         let mut d = dragging(Item::Column { id: "x".into(), from_idx: 0 });
-        d.handle(Event::HoverCard { col: 1, idx: 0, y: 1.0, height: 10.0 });
+        d.handle(Event::HoverCard { col: 1, idx: 0, y: 1.0, height: 10.0, lane: None });
         assert_eq!(d.target(), None);
         d.handle(Event::HoverColumn { idx: 2, x: 1.0, width: 10.0 });
         assert_eq!(d.target(), Some(&Target::ColumnSlot(2)));
@@ -295,7 +308,7 @@ mod tests {
     fn hover_before_threshold_ignored() {
         let mut d = Drag::default();
         d.handle(Event::Press(card(0, 0)));
-        d.handle(Event::HoverCard { col: 1, idx: 0, y: 1.0, height: 10.0 });
+        d.handle(Event::HoverCard { col: 1, idx: 0, y: 1.0, height: 10.0, lane: None });
         assert_eq!(d.target(), None);
     }
 }

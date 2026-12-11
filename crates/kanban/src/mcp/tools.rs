@@ -332,7 +332,7 @@ impl Server {
             .board
             .columns
             .iter()
-            .flat_map(|col| col.cards.iter().filter(|c| matches(c, &f, today)).map(|c| out::card(&ctx.board, c, &col.name)))
+            .flat_map(|col| col.cards.iter().filter(|c| matches(c, &ctx.board.settings, &f, today)).map(|c| out::card(&ctx.board, c, &col.name)))
             .collect();
         json(&hits)
     }

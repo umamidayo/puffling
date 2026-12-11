@@ -20,6 +20,8 @@ pub enum Action {
     Undo,
     Redo,
     Escape,
+    /// `/` or Ctrl+F: focus the search field.
+    Search,
 }
 
 /// The action for a key press. While a text field has focus or a dialog is open, only Escape counts.
@@ -43,6 +45,8 @@ pub fn map(key: &Key, mods: Modifiers, text_focused: bool, modal_open: bool) -> 
         Key::Named(Named::Enter) => Some(Action::Edit),
         Key::Named(Named::Delete) => Some(Action::Delete),
         Key::Character(c) if mods.command() && c.eq_ignore_ascii_case("z") => Some(if mods.shift() { Action::Redo } else { Action::Undo }),
+        Key::Character(c) if mods.command() && c.eq_ignore_ascii_case("f") => Some(Action::Search),
+        Key::Character(c) if !mods.command() && !mods.alt() && c.as_str() == "/" => Some(Action::Search),
         Key::Character(c) if !mods.command() && !mods.alt() && c.eq_ignore_ascii_case("n") => Some(Action::New),
         _ => None,
     }
@@ -58,6 +62,14 @@ mod tests {
 
     fn ch(c: &str) -> Key {
         Key::Character(c.into())
+    }
+
+    #[test]
+    fn slash_focuses_search_unless_typing() {
+        assert_eq!(map(&ch("/"), Modifiers::empty(), false, false), Some(Action::Search));
+        assert_eq!(map(&ch("f"), Modifiers::CTRL, false, false), Some(Action::Search));
+        assert_eq!(map(&ch("/"), Modifiers::empty(), true, false), None);
+        assert_eq!(map(&ch("f"), Modifiers::empty(), false, false), None);
     }
 
     #[test]
