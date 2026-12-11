@@ -133,6 +133,10 @@ pub struct App {
     pub mcp_status: crate::mcp::status::McpStatus,
     /// `%APPDATA%` and `%LOCALAPPDATA%` (replaced in tests).
     pub claude_dirs: (PathBuf, PathBuf),
+    /// Search text and filters for the open board; cleared when switching boards.
+    pub filter: kanban_core::search::Filter,
+    /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
+    pub search_focused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +183,7 @@ pub enum Message {
     CloseModal,
     OpenConnect,
     Connect(connect::Msg),
+    SearchChanged(String),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
 }
@@ -214,6 +219,8 @@ impl App {
             reload_pending: false,
             mcp_status: crate::mcp::status::McpStatus::default(),
             claude_dirs: connect::claude_dirs(),
+            filter: Default::default(),
+            search_focused: false,
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
         app.refresh_boards();
@@ -275,6 +282,7 @@ impl App {
                 self.current = Some(id);
                 self.selected = None;
                 self.editing = Editing::None;
+                self.filter = Default::default();
             }
             Err(e) => self.error(e),
         }
@@ -951,7 +959,13 @@ impl App {
     /// A text field has the keyboard: inline edits, and the column menu's WIP field
     /// (text inputs don't capture arrows or Ctrl+Z, so shortcuts would leak through).
     pub fn text_focused(&self) -> bool {
-        self.editing != Editing::None || self.column_menu.is_some()
+        self.editing != Editing::None || self.column_menu.is_some() || self.search_focused
+    }
+
+    /// Whether `card` passes the search and filters.
+    pub fn is_visible(&self, card: &Card) -> bool {
+        let Some(ctx) = &self.ctx else { return true };
+        kanban_core::search::matches(card, &ctx.board.settings, &self.filter, jiff::ZonedDateTime::now().date())
     }
 
     /// (column, index) of the selected card.
@@ -1017,6 +1031,10 @@ impl App {
                     return self.update(Message::DeleteCard(id));
                 }
             }
+            Action::Search => {
+                self.search_focused = true;
+                return iced::widget::operation::focus(board_view::SEARCH_ID);
+            }
             Action::Undo => self.undo_last(false),
             Action::Redo => self.undo_last(true),
             Action::Escape => {
@@ -1026,8 +1044,12 @@ impl App {
                     self.close_modal();
                 } else if self.column_menu.is_some() {
                     self.column_menu = None;
+                } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
+                    self.filter.text = None;
+                    self.search_focused = false;
                 } else if self.text_focused() {
                     self.editing = Editing::None;
+                    self.search_focused = false;
                 } else {
                     self.selected = None;
                 }
@@ -1046,7 +1068,15 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        // Clicking a card, board or column, or starting an inline edit, takes the keyboard from search.
+        if matches!(message, Message::Drag(drag::Event::Press(_)) | Message::StartEdit(_)) {
+            self.search_focused = false;
+        }
         match message {
+            Message::SearchChanged(v) => {
+                self.search_focused = true;
+                self.filter.text = (!v.is_empty()).then_some(v);
+            }
             Message::AddBoard => match self.store.create_board("New board", Preset::Software) {
                 Ok(id) => {
                     self.refresh_boards();
@@ -1347,6 +1377,49 @@ pub(crate) mod tests {
         assert!(app.anims.settle(&a, Instant::now()) > 0.0);
         let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert_eq!(card_ids(&app, 0)[0], a);
+    }
+
+    #[test]
+    fn search_hides_non_matching_and_counts() {
+        let (_d, mut app) = test_app();
+        for t in ["alpha", "beta", "gamma"] {
+            add_card(&mut app, 0, t);
+        }
+        assert_eq!(board_view::shown_counts(&app), (3, 3));
+        let _ = app.update(Message::SearchChanged("bet".into()));
+        assert_eq!(board_view::shown_counts(&app), (1, 3));
+        let beta = board(&app).columns[0].cards[1].clone();
+        assert!(app.is_visible(&beta) && !app.is_visible(&board(&app).columns[0].cards[0]));
+    }
+
+    #[test]
+    fn escape_clears_search_first() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let _ = app.update(Message::SearchChanged("zzz".into()));
+        let _ = app.update(Message::Key(keys::Action::Escape));
+        assert!(!app.filter.is_active());
+        app.open_card(a);
+        let _ = app.update(Message::Key(keys::Action::Escape));
+        assert!(matches!(app.modal, Modal::None));
+    }
+
+    #[test]
+    fn drop_with_hidden_cards_keeps_real_index() {
+        let (_d, mut app) = test_app();
+        let ids: Vec<String> = ["keep a", "x", "keep b", "y", "keep c"].iter().map(|t| add_card(&mut app, 0, t)).collect();
+        let _ = app.update(Message::SearchChanged("keep".into()));
+        let item = drag::Item::Card { id: ids[4].clone(), from_col: 0, from_idx: 4 };
+        drag(&mut app, item, drag::Event::HoverCard { col: 0, idx: 2, y: 50.0, height: 60.0 });
+        assert_eq!(card_ids(&app, 0), [&ids[0], &ids[1], &ids[2], &ids[4], &ids[3]].map(|s| s.clone()));
+    }
+
+    #[test]
+    fn filter_cleared_on_board_switch() {
+        let (_d, mut app) = test_app();
+        let _ = app.update(Message::SearchChanged("x".into()));
+        let _ = app.update(Message::AddBoard);
+        assert!(!app.filter.is_active());
     }
 
     #[test]

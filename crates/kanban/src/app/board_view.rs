@@ -11,6 +11,37 @@ use std::path::Path;
 use std::time::Instant;
 
 pub const EDIT_ID: &str = "inline-edit";
+pub const SEARCH_ID: &str = "search";
+
+/// (cards shown, cards on the board) under the current search and filters.
+pub fn shown_counts(app: &App) -> (usize, usize) {
+    let Some(ctx) = &app.ctx else { return (0, 0) };
+    let cards = ctx.board.columns.iter().flat_map(|c| &c.cards);
+    (cards.clone().filter(|c| app.is_visible(c)).count(), cards.count())
+}
+
+/// `s` with search hits highlighted (accent at 35%), as rich text.
+fn highlighted<'a>(app: &App, s: &str, size: f32, font: iced::Font, color: Color) -> Element<'a, Message> {
+    let query = app.filter.text.as_deref().unwrap_or("");
+    let hits = kanban_core::search::find_ranges(s, query);
+    if hits.is_empty() {
+        return text(s.to_string()).size(size).font(font).color(color).into();
+    }
+    let mark = Color { a: 0.35, ..MIDNIGHT.accent };
+    let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> = Vec::new();
+    let mut at = 0;
+    for r in hits {
+        if r.start > at {
+            spans.push(iced::widget::span(s[at..r.start].to_string()));
+        }
+        spans.push(iced::widget::span(s[r.clone()].to_string()).background(mark));
+        at = r.end;
+    }
+    if at < s.len() {
+        spans.push(iced::widget::span(s[at..].to_string()));
+    }
+    iced::widget::rich_text(spans).size(size).font(font).color(color).into()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DueState {
@@ -96,7 +127,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding([5, 10])
         .style(theme::button_ghost)
         .on_press(Message::OpenSettings);
-    let top = row![icon, text(&b.name).size(19).font(SEMIBOLD).width(Fill), settings].spacing(8).align_y(Alignment::Center);
+    let search = text_input("Search cards", app.filter.text.as_deref().unwrap_or(""))
+        .id(SEARCH_ID)
+        .on_input(Message::SearchChanged)
+        .size(13)
+        .padding([5, 8])
+        .width(220)
+        .style(theme::text_input_style);
+    let mut top = row![icon, text(&b.name).size(19).font(SEMIBOLD).width(Fill)].spacing(8).align_y(Alignment::Center);
+    if app.filter.is_active() {
+        let (shown, total) = shown_counts(app);
+        top = top.push(text(format!("Showing {shown} of {total}")).size(12).color(MIDNIGHT.muted));
+    }
+    let top = top.push(search).push(settings);
 
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),
@@ -253,10 +296,19 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
     let full = dragged.and_then(|id| app.card_heights.get(id)).copied().unwrap_or(DEFAULT_CARD_H);
     let w = inner_card_width(cw);
     let mut cards = column![];
+    // Hidden cards keep their place: indices stay real, and the gaps for slots next to hidden
+    // cards show before the next visible card (or at the end).
+    let mut next_slot = 0;
     for (i, card) in col.cards.iter().enumerate() {
-        if let Some(gap) = card_gap(app, ci, i, full, now) {
-            cards = cards.push(gap);
+        if !app.is_visible(card) {
+            continue;
         }
+        for slot in next_slot..=i {
+            if let Some(gap) = card_gap(app, ci, slot, full, now) {
+                cards = cards.push(gap);
+            }
+        }
+        next_slot = i + 1;
         let h = app.card_heights.get(&card.id).copied().unwrap_or(DEFAULT_CARD_H);
         let face: Element<'a, Message> = if dragged == Some(card.id.as_str()) {
             container(Space::new().width(Fill).height(h)).style(theme::placeholder).into()
@@ -284,8 +336,14 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
         }
         cards = cards.push(container(area).padding(Padding::ZERO.bottom(CARD_GAP)));
     }
-    if let Some(gap) = card_gap(app, ci, col.cards.len(), full, now) {
-        cards = cards.push(gap);
+    for slot in next_slot..=col.cards.len() {
+        if let Some(gap) = card_gap(app, ci, slot, full, now) {
+            cards = cards.push(gap);
+        }
+    }
+    if next_slot == 0 && !col.cards.is_empty() {
+        let n = col.cards.len();
+        cards = cards.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(12).color(MIDNIGHT.muted));
     }
 
     let add: Element<'a, Message> = match &app.editing {
@@ -336,7 +394,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     {
         head = head.push(icon);
     }
-    head = head.push(text(&card.title).size(14).font(MEDIUM).width(Fill));
+    head = head.push(container(highlighted(app, &card.title, 14.0, MEDIUM, MIDNIGHT.text)).width(Fill));
     let mut body = column![head].spacing(6);
 
     let lines = match b.layout.card_height {
@@ -345,7 +403,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         CardHeight::Tall => 4,
     };
     if lines > 0 && !card.description.trim().is_empty() {
-        body = body.push(text(excerpt(card.description.trim(), lines)).size(12).color(SOFT));
+        body = body.push(highlighted(app, &excerpt(card.description.trim(), lines), 12.0, iced::Font::with_name("Segoe UI"), SOFT));
     }
 
     let mut chips = row![].spacing(6).align_y(Alignment::Center);
