@@ -1,5 +1,6 @@
 //! The application: state, messages, update and view.
 pub mod board_view;
+pub mod drag;
 pub mod sidebar;
 pub mod toasts;
 
