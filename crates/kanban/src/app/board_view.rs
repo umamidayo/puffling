@@ -90,11 +90,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let cw = card_width(b.layout.card_width);
     let now = Instant::now();
 
-    let mut top = row![].spacing(10).align_y(Alignment::Center);
-    if let Some(icon) = icons::view(b.icon.as_deref(), dir, 20.0, MIDNIGHT.text) {
-        top = top.push(icon);
-    }
-    top = top.push(text(&b.name).size(19).font(SEMIBOLD));
+    let icon = icons::view(b.icon.as_deref(), dir, 20.0, MIDNIGHT.text).unwrap_or_else(|| icons::ui("image-plus", 18.0, MIDNIGHT.muted));
+    let icon = button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenIconPicker(super::IconTarget::Board(b.id.clone())));
+    let top = row![icon, text(&b.name).size(19).font(SEMIBOLD)].spacing(8).align_y(Alignment::Center);
 
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),

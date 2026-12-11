@@ -16,7 +16,7 @@ use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
 use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
 use crate::prefs::Prefs;
-use crate::widgets::color_picker;
+use crate::widgets::{color_picker, icon_picker};
 use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
 use kanban_core::presets::Preset;
 use kanban_core::store::{Store, StoreError};
@@ -59,14 +59,22 @@ pub enum ColorTarget {
     Entry(kanban_core::model::EntryKind, String),
 }
 
-/// The dialog on top of the board (at most one).
+/// What an icon picker will change.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IconTarget {
+    Board(String),
+    Column(String),
+    Entry(kanban_core::model::EntryKind, String),
+}
+
+/// The dialog on top of the board (at most one; pickers remember the dialog they were opened from).
 #[derive(Default)]
 pub enum Modal {
     #[default]
     None,
     CardEditor(card_editor::State),
-    /// `back`: the card editor to return to when the picker was opened from it.
-    ColorPicker { target: ColorTarget, picker: color_picker::State, back: Option<Box<card_editor::State>> },
+    ColorPicker { target: ColorTarget, picker: color_picker::State, back: Option<Box<Modal>> },
+    IconPicker { target: IconTarget, picker: icon_picker::State, back: Option<Box<Modal>> },
 }
 
 pub struct App {
@@ -118,6 +126,8 @@ pub enum Message {
     Card(card_editor::Msg),
     OpenColorPicker(ColorTarget),
     Color(color_picker::Msg),
+    OpenIconPicker(IconTarget),
+    Icon(icon_picker::Msg),
     CloseModal,
 }
 
@@ -509,31 +519,89 @@ impl App {
     /// Close the top dialog, going back to the card editor if a picker was opened from it.
     fn close_modal(&mut self) {
         self.modal = match std::mem::take(&mut self.modal) {
-            Modal::ColorPicker { back: Some(editor), .. } => Modal::CardEditor(*editor),
+            Modal::ColorPicker { back: Some(b), .. } | Modal::IconPicker { back: Some(b), .. } => *b,
             _ => Modal::None,
         };
     }
 
     fn open_color_picker(&mut self, target: ColorTarget) {
         let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
-        let mut back = None;
-        let current = match &target {
-            ColorTarget::Column(id) => b.columns.iter().find(|c| c.id == *id).map(|c| c.color.clone()),
-            ColorTarget::Entry(kind, id) => b.settings.list(*kind).iter().find(|e| e.id == *id).map(|e| e.color.clone()),
-            ColorTarget::Card(id) => match std::mem::take(&mut self.modal) {
-                Modal::CardEditor(e) if e.card_id == *id => {
-                    let c = e.draft.color.clone();
-                    back = Some(Box::new(e));
-                    c
-                }
-                other => {
-                    self.modal = other;
-                    self.card(id).and_then(|c| c.color.clone())
-                }
-            },
+        let current = match (&target, &self.modal) {
+            (ColorTarget::Card(id), Modal::CardEditor(e)) if e.card_id == *id => e.draft.color.clone(),
+            (ColorTarget::Card(id), _) => self.card(id).and_then(|c| c.color.clone()),
+            (ColorTarget::Column(id), _) => b.columns.iter().find(|c| c.id == *id).map(|c| c.color.clone()),
+            (ColorTarget::Entry(kind, id), _) => b.settings.list(*kind).iter().find(|e| e.id == *id).map(|e| e.color.clone()),
         };
         let picker = color_picker::State::new(current.as_deref());
+        let back = self.take_back();
         self.modal = Modal::ColorPicker { target, picker, back };
+    }
+
+    /// The open dialog, to come back to after a picker.
+    fn take_back(&mut self) -> Option<Box<Modal>> {
+        match std::mem::take(&mut self.modal) {
+            Modal::None => None,
+            m => Some(Box::new(m)),
+        }
+    }
+
+    fn open_icon_picker(&mut self, target: IconTarget) {
+        let picker = icon_picker::State::new(icons::list_custom(self.store.data_dir()));
+        let back = self.take_back();
+        self.modal = Modal::IconPicker { target, picker, back };
+    }
+
+    fn icon_msg(&mut self, m: icon_picker::Msg) -> Task<Message> {
+        use icon_picker::Msg;
+        let Modal::IconPicker { picker, .. } = &mut self.modal else { return Task::none() };
+        let icon = match m {
+            Msg::Cancel => {
+                self.close_modal();
+                return Task::none();
+            }
+            Msg::Upload => {
+                let dialog = rfd::AsyncFileDialog::new().set_title("Choose an icon").add_filter("Icons", &["png", "jpg", "jpeg", "ico", "svg"]);
+                return Task::perform(dialog.pick_file(), |f| Message::Icon(Msg::Chosen(f.map(|f| f.path().to_path_buf()))));
+            }
+            Msg::Chosen(None) => return Task::none(),
+            Msg::Chosen(Some(path)) => {
+                match icons::import(&path, self.store.data_dir()) {
+                    Ok(r) => {
+                        picker.error = None;
+                        picker.mine.insert(0, r);
+                    }
+                    Err(e) => picker.error = Some(e.to_string()),
+                }
+                return Task::none();
+            }
+            Msg::DeleteMine(r) => {
+                match icons::delete_custom(self.store.data_dir(), &r) {
+                    Ok(()) => picker.mine.retain(|x| *x != r),
+                    Err(e) => picker.error = Some(format!("Couldn't delete that icon: {e}")),
+                }
+                return Task::none();
+            }
+            Msg::Pick(r) => Some(r),
+            Msg::NoIcon => None,
+            other => {
+                picker.update(other);
+                return Task::none();
+            }
+        };
+        let Modal::IconPicker { target, back, .. } = std::mem::take(&mut self.modal) else { return Task::none() };
+        self.modal = back.map_or(Modal::None, |b| *b);
+        match target {
+            IconTarget::Board(board_id) => {
+                self.run_op_on(&board_id, Op::SetBoardIcon { icon });
+            }
+            IconTarget::Column(column_id) => {
+                self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { icon: Some(icon), ..Default::default() } });
+            }
+            IconTarget::Entry(kind, entry_id) => {
+                self.run_op(Op::UpdateEntry { kind, entry_id, name: None, color: None, icon: Some(icon) });
+            }
+        }
+        Task::none()
     }
 
     fn color_msg(&mut self, m: color_picker::Msg) {
@@ -555,10 +623,15 @@ impl App {
                 self.error(e);
             }
         }
-        if let Some(mut editor) = back {
-            editor.draft.color = value;
-            self.modal = Modal::CardEditor(*editor);
-            return;
+        match (back.map(|b| *b), &target) {
+            // From the card editor: the color goes into the draft, saved with the rest.
+            (Some(Modal::CardEditor(mut editor)), ColorTarget::Card(id)) if editor.card_id == *id => {
+                editor.draft.color = value;
+                self.modal = Modal::CardEditor(editor);
+                return;
+            }
+            (Some(other), _) => self.modal = other,
+            (None, _) => {}
         }
         let op = match (target, value) {
             (ColorTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
@@ -575,6 +648,7 @@ impl App {
             Modal::None => return None,
             Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).max_height(760.0),
             Modal::ColorPicker { target, picker, .. } => container(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_)))),
+            Modal::IconPicker { picker, .. } => container(icon_picker::view(picker, self.store.data_dir())),
         };
         let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
         Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
@@ -736,6 +810,8 @@ impl App {
             Message::Card(m) => self.card_msg(m),
             Message::OpenColorPicker(t) => self.open_color_picker(t),
             Message::Color(m) => self.color_msg(m),
+            Message::OpenIconPicker(t) => self.open_icon_picker(t),
+            Message::Icon(m) => return self.icon_msg(m),
             Message::CloseModal => self.close_modal(),
             Message::Hover(id) => self.hovered = Some(id),
             Message::Unhover(id) => {
