@@ -15,7 +15,9 @@ use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, k
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
 use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
-use kanban_core::ops::{BoardCtx, ColumnPatch, Op};
+use crate::prefs::Prefs;
+use crate::widgets::color_picker;
+use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
 use kanban_core::presets::Preset;
 use kanban_core::store::{Store, StoreError};
 use anim::Anims;
@@ -63,6 +65,8 @@ pub enum Modal {
     #[default]
     None,
     CardEditor(card_editor::State),
+    /// `back`: the card editor to return to when the picker was opened from it.
+    ColorPicker { target: ColorTarget, picker: color_picker::State, back: Option<Box<card_editor::State>> },
 }
 
 pub struct App {
@@ -82,6 +86,7 @@ pub struct App {
     /// The card or board row under the pointer.
     pub hovered: Option<String>,
     pub modal: Modal,
+    pub prefs: Prefs,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +117,7 @@ pub enum Message {
     OpenCard(String),
     Card(card_editor::Msg),
     OpenColorPicker(ColorTarget),
+    Color(color_picker::Msg),
     CloseModal,
 }
 
@@ -121,6 +127,7 @@ impl App {
     }
 
     pub fn open(dir: PathBuf) -> (App, Task<Message>) {
+        let prefs = Prefs::load(&dir);
         let store = Store::open(dir, Author::User).expect("open data folder");
         let mut app = App {
             store,
@@ -131,11 +138,12 @@ impl App {
             editing: Editing::None,
             toasts: Toasts::default(),
             drag: Drag::default(),
-            anims: Anims::default(),
+            anims: Anims::with_enabled(prefs.animations),
             cursor: Point::ORIGIN,
             card_heights: HashMap::new(),
             hovered: None,
             modal: Modal::None,
+            prefs,
         };
         app.refresh_boards();
         for (id, _) in &app.boards {
@@ -486,7 +494,7 @@ impl App {
                     self.run_op(op);
                 }
             }
-            Msg::Cancel => self.modal = Modal::None,
+            Msg::Cancel => self.close_modal(),
             Msg::Archive => {
                 self.modal = Modal::None;
                 self.run_op(Op::ArchiveCard { card_id: id });
@@ -498,11 +506,75 @@ impl App {
         }
     }
 
+    /// Close the top dialog, going back to the card editor if a picker was opened from it.
+    fn close_modal(&mut self) {
+        self.modal = match std::mem::take(&mut self.modal) {
+            Modal::ColorPicker { back: Some(editor), .. } => Modal::CardEditor(*editor),
+            _ => Modal::None,
+        };
+    }
+
+    fn open_color_picker(&mut self, target: ColorTarget) {
+        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
+        let mut back = None;
+        let current = match &target {
+            ColorTarget::Column(id) => b.columns.iter().find(|c| c.id == *id).map(|c| c.color.clone()),
+            ColorTarget::Entry(kind, id) => b.settings.list(*kind).iter().find(|e| e.id == *id).map(|e| e.color.clone()),
+            ColorTarget::Card(id) => match std::mem::take(&mut self.modal) {
+                Modal::CardEditor(e) if e.card_id == *id => {
+                    let c = e.draft.color.clone();
+                    back = Some(Box::new(e));
+                    c
+                }
+                other => {
+                    self.modal = other;
+                    self.card(id).and_then(|c| c.color.clone())
+                }
+            },
+        };
+        let picker = color_picker::State::new(current.as_deref());
+        self.modal = Modal::ColorPicker { target, picker, back };
+    }
+
+    fn color_msg(&mut self, m: color_picker::Msg) {
+        use color_picker::Msg;
+        let Modal::ColorPicker { picker, .. } = &mut self.modal else { return };
+        let value = match m {
+            Msg::Cancel => return self.close_modal(),
+            Msg::Apply => match picker.value() {
+                Some(v) => Some(v),
+                None => return,
+            },
+            Msg::Clear => None,
+            other => return picker.update(other),
+        };
+        let Modal::ColorPicker { target, back, .. } = std::mem::take(&mut self.modal) else { return };
+        if let Some(hex) = value.as_deref().filter(|v| v.starts_with('#')) {
+            self.prefs.push_recent(hex);
+            if let Err(e) = self.prefs.save(self.store.data_dir()) {
+                self.error(e);
+            }
+        }
+        if let Some(mut editor) = back {
+            editor.draft.color = value;
+            self.modal = Modal::CardEditor(*editor);
+            return;
+        }
+        let op = match (target, value) {
+            (ColorTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
+            (ColorTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
+            (ColorTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
+            (_, None) => return,
+        };
+        self.run_op(op);
+    }
+
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
         let b = &self.ctx.as_ref()?.board;
         let dialog = match &self.modal {
             Modal::None => return None,
             Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).max_height(760.0),
+            Modal::ColorPicker { target, picker, .. } => container(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_)))),
         };
         let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
         Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
@@ -579,7 +651,7 @@ impl App {
             Action::Redo => self.undo_last(true),
             Action::Escape => {
                 if !matches!(self.modal, Modal::None) {
-                    self.modal = Modal::None;
+                    self.close_modal();
                 } else if self.text_focused() {
                     self.editing = Editing::None;
                 } else {
@@ -662,8 +734,9 @@ impl App {
             Message::Key(action) => return self.key_action(action),
             Message::OpenCard(id) => self.open_card(id),
             Message::Card(m) => self.card_msg(m),
-            Message::OpenColorPicker(_) => {}
-            Message::CloseModal => self.modal = Modal::None,
+            Message::OpenColorPicker(t) => self.open_color_picker(t),
+            Message::Color(m) => self.color_msg(m),
+            Message::CloseModal => self.close_modal(),
             Message::Hover(id) => self.hovered = Some(id),
             Message::Unhover(id) => {
                 if self.hovered.as_ref() == Some(&id) {

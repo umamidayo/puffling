@@ -160,7 +160,10 @@ fn inline_input<'a>(value: &'a str, placeholder: &'a str) -> Element<'a, Message
 /// A column's header row (also used for the floating copy while dragging).
 pub fn column_header<'a>(app: &'a App, col: &'a Column, dir: &'a Path) -> Element<'a, Message> {
     let color = resolve(&col.color);
-    let dot = container(Space::new().width(11).height(11)).style(theme::fill(color, 6.0));
+    let dot = button(Space::new().width(11).height(11))
+        .padding(0)
+        .style(theme::swatch(color, false))
+        .on_press(Message::OpenColorPicker(super::ColorTarget::Column(col.id.clone())));
 
     let name: Element<'a, Message> = match &app.editing {
         Editing::ColumnName { column_id, value } if *column_id == col.id => inline_input(value, "Column name"),

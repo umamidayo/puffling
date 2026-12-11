@@ -23,6 +23,10 @@ impl Default for Anims {
 }
 
 impl Anims {
+    pub fn with_enabled(enabled: bool) -> Anims {
+        Anims { enabled, ..Anims::default() }
+    }
+
     fn anim(&self, d: Duration) -> Animation<bool> {
         Animation::new(false).easing(Easing::EaseOut).duration(if self.enabled { d } else { Duration::ZERO })
     }

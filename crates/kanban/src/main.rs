@@ -1,7 +1,10 @@
 mod app;
+mod color;
 mod icons;
 mod paths;
+mod prefs;
 mod theme;
+mod widgets;
 
 use iced::Font;
 

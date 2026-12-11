@@ -1,0 +1,72 @@
+//! App preferences, saved at `<data>/prefs.json`.
+use kanban_core::storage::{StorageError, load_json, save_json};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+const RECENT_MAX: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub recent_colors: Vec<String>,
+    pub animations: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { recent_colors: Vec::new(), animations: true }
+    }
+}
+
+impl Prefs {
+    /// Missing or unreadable prefs give the defaults.
+    pub fn load(dir: &Path) -> Prefs {
+        load_json(&dir.join("prefs.json")).unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<(), StorageError> {
+        save_json(&dir.join("prefs.json"), self)
+    }
+
+    /// Newest first, no repeats, at most 8.
+    pub fn push_recent(&mut self, hex: &str) {
+        self.recent_colors.retain(|c| c != hex);
+        self.recent_colors.insert(0, hex.to_string());
+        self.recent_colors.truncate(RECENT_MAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefs_missing_or_bad_is_default() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Prefs::load(d.path());
+        assert!(p.animations && p.recent_colors.is_empty());
+        std::fs::write(d.path().join("prefs.json"), b"garbage").unwrap();
+        assert!(Prefs::load(d.path()).animations);
+    }
+
+    #[test]
+    fn prefs_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Prefs::load(d.path());
+        p.push_recent("#123456");
+        p.save(d.path()).unwrap();
+        assert_eq!(Prefs::load(d.path()).recent_colors, ["#123456"]);
+    }
+
+    #[test]
+    fn recents_dedupe_and_cap() {
+        let mut p = Prefs::default();
+        for i in 0..10 {
+            p.push_recent(&format!("#00000{i}"));
+        }
+        p.push_recent("#000003");
+        assert_eq!(p.recent_colors.len(), 8);
+        assert_eq!(p.recent_colors[0], "#000003");
+        assert_eq!(p.recent_colors.iter().filter(|c| *c == "#000003").count(), 1);
+    }
+}
