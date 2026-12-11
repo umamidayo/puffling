@@ -1,10 +1,13 @@
 //! The application: state, messages, update and view.
+pub mod board_view;
+pub mod sidebar;
 pub mod toasts;
 
 use crate::paths::data_dir;
 use crate::theme;
-use iced::widget::{container, text};
-use iced::{Element, Fill, Subscription, Task};
+use crate::icons;
+use iced::widget::{button, column, container, row, stack, text};
+use iced::{Alignment, Element, Fill, Subscription, Task};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
 use kanban_core::model::{Author, Card, Column, PALETTE};
@@ -279,7 +282,10 @@ impl App {
                     self.select_fallback();
                 }
             }
-            Message::StartEdit(e) => self.editing = e,
+            Message::StartEdit(e) => {
+                self.editing = e;
+                return iced::widget::operation::focus(board_view::EDIT_ID);
+            }
             Message::EditChanged(v) => {
                 if let Some(value) = self.editing.value_mut() {
                     *value = v;
@@ -318,8 +324,21 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let name = self.ctx.as_ref().map_or("", |c| c.board.name.as_str());
-        container(text(name).size(20)).padding(24).width(Fill).height(Fill).style(theme::main_area).into()
+        let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)];
+        stack![main, self.toast_layer()].into()
+    }
+
+    fn toast_layer(&self) -> Element<'_, Message> {
+        let mut list = column![].spacing(8).align_x(Alignment::Center);
+        for t in self.toasts.visible() {
+            let mut r = row![text(&t.text).size(13)].spacing(14).align_y(Alignment::Center);
+            if t.undo.is_some() {
+                r = r.push(button(text("Undo").size(13).font(theme::SEMIBOLD)).style(theme::button_link).padding(0).on_press(Message::UndoToast(t.id)));
+            }
+            r = r.push(button(icons::ui("x", 13.0, theme::MIDNIGHT.muted)).style(theme::button_ghost).padding(2).on_press(Message::DismissToast(t.id)));
+            list = list.push(container(r).padding([8, 14]).max_width(560).style(theme::toast(t.error)));
+        }
+        container(list).width(Fill).height(Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(20).into()
     }
 }
 
@@ -488,4 +507,45 @@ pub(crate) mod tests {
         let _ = app.update(Message::SelectBoard(id));
         assert!(app.toasts.items.last().unwrap().text.contains("damaged"));
     }
+}
+
+/// Fills `KANBAN_SEED_DIR` with a demo board for manual checks:
+/// `KANBAN_SEED_DIR=<dir> cargo test -p kanban seed_demo -- --ignored`
+#[cfg(test)]
+#[test]
+#[ignore]
+fn seed_demo() {
+    use kanban_core::model::{ChecklistItem, Comment};
+    use kanban_core::ops::CardPatch;
+    let dir = PathBuf::from(std::env::var("KANBAN_SEED_DIR").expect("set KANBAN_SEED_DIR"));
+    let (mut app, _) = App::open(dir);
+    let s = app.ctx.as_ref().unwrap().board.settings.clone();
+    let titles = [
+        ["Set up CI", "Write README", "Pick icon set", "Plan stage 3"],
+        ["Board UI", "Drag and drop", "Color picker", "Undo toasts"],
+        ["Core storage", "Activity log", "Presets", "Two-process test"],
+    ];
+    for (col, list) in titles.iter().enumerate() {
+        for (i, title) in list.iter().enumerate() {
+            let id = tests::add_card(&mut app, col, title);
+            let patch = CardPatch {
+                description: (i % 2 == 0).then(|| "Some longer notes about this card.\nSecond line of notes.\nThird line.".into()),
+                card_type: Some(s.types.get(i % s.types.len()).map(|e| e.id.clone())),
+                priority: Some(s.priorities.get((i + col) % s.priorities.len()).map(|e| e.id.clone())),
+                tags: Some(s.tags.iter().take(i % 3).map(|e| e.id.clone()).collect()),
+                due: (i == 1).then(|| Some(jiff::ZonedDateTime::now().date().saturating_add(jiff::Span::new().days(col as i64 - 1)))),
+                checklist: (i == 2).then(|| vec![ChecklistItem { text: "a".into(), done: true }, ChecklistItem { text: "b".into(), done: false }]),
+                color: (i == 3 && col == 1).then(|| Some("cyan".into())),
+                ..Default::default()
+            };
+            app.run_op(Op::UpdateCard { card_id: id.clone(), patch }).unwrap();
+            if i == 0 {
+                let c = Comment { id: new_id(), author: Author::Claude, text: "Looks good".into(), at: jiff::Timestamp::now() };
+                app.run_op(Op::AddComment { card_id: id, comment: c }).unwrap();
+            }
+        }
+    }
+    let col = app.ctx.as_ref().unwrap().board.columns[1].id.clone();
+    app.run_op(Op::UpdateColumn { column_id: col, patch: ColumnPatch { wip_limit: Some(Some(4)), ..Default::default() } });
+    app.store.create_board("Personal", Preset::Personal).unwrap();
 }

@@ -1,6 +1,6 @@
 //! Midnight theme tokens, user color resolution and shared widget styles.
 use iced::widget::{button, container, text_input};
-use iced::{Background, Border, Color, Shadow, Theme, Vector};
+use iced::{Background, Border, Color, Font, Radians, Shadow, Theme, Vector, font, gradient};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
@@ -107,17 +107,37 @@ pub fn panel(_: &Theme) -> container::Style {
     }
 }
 
-/// A card face: optional tint, selected outline, or the lifted look while dragged.
-pub fn card_style(tint: Option<Color>, selected: bool, lifted: bool) -> container::Style {
+pub const SEMIBOLD: Font = Font { weight: font::Weight::Semibold, ..Font::with_name("Segoe UI") };
+pub const MEDIUM: Font = Font { weight: font::Weight::Medium, ..Font::with_name("Segoe UI") };
+/// Secondary text, a step brighter than `muted`.
+pub const SOFT: Color = rgb(0x8b91a7);
+
+/// A card face: optional tint, a priority stripe on the left edge, selected outline, or the lifted look while dragged.
+pub fn card_style(tint: Option<Color>, stripe: Option<(Color, f32)>, selected: bool, lifted: bool) -> container::Style {
     let t = MIDNIGHT;
     let bg = tint.map_or(t.card, |c| mix(t.card, c, 0.10));
+    let bg = if selected { mix(bg, t.accent, 0.10) } else { bg };
     let (border_color, width) = match (lifted, selected) {
         (true, _) => (t.accent, 1.5),
         (false, true) => (mix(t.line, t.accent, 0.7), 1.0),
         _ => (t.line, 1.0),
     };
     container::Style {
-        background: Some(Background::Color(if selected { mix(bg, t.accent, 0.10) } else { bg })),
+        // The stripe is a hard-stopped gradient: iced borders are the same on every side.
+        background: Some(match stripe {
+            Some((c, width)) => {
+                let f = (3.0 / width.max(3.0)).min(1.0);
+                Background::Gradient(
+                    gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+                        .add_stop(0.0, c)
+                        .add_stop(f, c)
+                        .add_stop(f, bg)
+                        .add_stop(1.0, bg)
+                        .into(),
+                )
+            }
+            None => bg.into(),
+        }),
         border: border(border_color, width, 9.0),
         shadow: if lifted {
             Shadow { color: alpha(Color::BLACK, 0.55), offset: Vector::new(0.0, 14.0), blur_radius: 30.0 }
@@ -137,6 +157,55 @@ pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
         text_color: Some(color),
         ..Default::default()
     }
+}
+
+/// A column: a faint wash of its color over the panel.
+pub fn column_style(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(mix(MIDNIGHT.panel, color, 0.06).into()),
+        border: Border { color: MIDNIGHT.line, width: 1.0, radius: iced::border::Radius::new(12.0).bottom(6.0) },
+        text_color: Some(MIDNIGHT.text),
+        ..Default::default()
+    }
+}
+
+/// A solid filled shape (dots, bars, the column accent).
+pub fn fill(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, radius), ..Default::default() }
+}
+
+/// The column count pill, colored by WIP state.
+pub fn count_pill(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(bg.into()), border: border(Color::TRANSPARENT, 0.0, 999.0), text_color: Some(fg), ..Default::default() }
+}
+
+pub fn toast(error: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(mix(MIDNIGHT.panel, MIDNIGHT.card, 0.5).into()),
+        border: border(if error { resolve("red") } else { MIDNIGHT.line }, 1.0, 10.0),
+        shadow: Shadow { color: alpha(Color::BLACK, 0.45), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
+        text_color: Some(MIDNIGHT.text),
+        snap: true,
+    }
+}
+
+/// A sidebar row: highlighted when it is the open board.
+pub fn side_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let t = MIDNIGHT;
+        let bg = match (selected, status) {
+            (true, _) => Some(mix(t.side, t.accent, 0.18).into()),
+            (false, button::Status::Hovered | button::Status::Pressed) => Some(mix(t.side, t.text, 0.05).into()),
+            _ => None,
+        };
+        button::Style { background: bg, text_color: if selected { t.text } else { SOFT }, border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
+    }
+}
+
+/// A text-only button in the accent color (toast "Undo").
+pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
+    let c = mix(MIDNIGHT.accent, Color::WHITE, if status == button::Status::Hovered { 0.45 } else { 0.3 });
+    button::Style { background: None, text_color: c, ..Default::default() }
 }
 
 pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
