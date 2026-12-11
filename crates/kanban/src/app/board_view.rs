@@ -151,10 +151,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let tabs = row![tab(BoardTab::Board, "Board".into()), tab(BoardTab::Archive, format!("Archive ({})", ctx.archive.len()))].spacing(6);
     let mut top = row![icon, text(&b.name).size(19).font(SEMIBOLD), tabs, Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
     let on_board = app.tab == BoardTab::Board;
-    if on_board && app.filter.is_active() {
+    // Always present (empty when off): inserting it on the first keystroke would shift the search
+    // box to a new slot in the widget tree and drop its focus.
+    let count = if on_board && app.filter.is_active() {
         let (shown, total) = shown_counts(app);
-        top = top.push(text(format!("Showing {shown} of {total}")).size(12).color(MIDNIGHT.muted));
-    }
+        format!("Showing {shown} of {total}")
+    } else {
+        String::new()
+    };
+    top = top.push(text(count).size(12).color(MIDNIGHT.muted));
     if on_board {
         top = top.push(lanes_picker(b)).push(super::filter_bar::button_view(app));
     }
