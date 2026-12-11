@@ -256,6 +256,18 @@ pub fn swatch(color: Color, on: bool) -> impl Fn(&Theme, button::Status) -> butt
     }
 }
 
+/// A title bar button; the close button turns red on hover.
+pub fn window_button(close: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = match (status, close) {
+            (button::Status::Hovered | button::Status::Pressed, true) => Some(Color::from_rgb8(0xc4, 0x2b, 0x1c).into()),
+            (button::Status::Hovered | button::Status::Pressed, false) => Some(mix(MIDNIGHT.side, MIDNIGHT.text, 0.08).into()),
+            _ => None,
+        };
+        button::Style { background: bg, text_color: MIDNIGHT.text, ..Default::default() }
+    }
+}
+
 /// The dimmed backdrop behind a dialog.
 pub fn scrim(_: &Theme) -> container::Style {
     container::Style { background: Some(alpha(Color::BLACK, 0.55).into()), ..Default::default() }

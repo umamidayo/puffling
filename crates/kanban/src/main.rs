@@ -16,6 +16,7 @@ fn main() -> iced::Result {
             .default_font(Font::with_name("Segoe UI"))
             .subscription(app::App::subscription)
             .window_size((1280.0, 800.0))
+            .decorations(false)
             .run(),
         Some("mcp") => {
             eprintln!("MCP server arrives in stage 3");

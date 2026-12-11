@@ -6,6 +6,7 @@ pub mod drag;
 pub mod keys;
 pub mod settings;
 pub mod sidebar;
+pub mod titlebar;
 pub mod toasts;
 
 use crate::paths::data_dir;
@@ -116,6 +117,8 @@ pub struct App {
     /// The column whose ⋯ menu is open, and its WIP limit text.
     pub column_menu: Option<String>,
     pub wip_text: String,
+    /// The window is maximized (title bar shows "restore", resize edges hide).
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -150,6 +153,7 @@ pub enum Message {
     SetWip(String, Option<u32>),
     ArchiveColumn(String),
     DeleteColumn(String),
+    Window(titlebar::Msg),
     CloseModal,
 }
 
@@ -178,6 +182,7 @@ impl App {
             prefs,
             column_menu: None,
             wip_text: String::new(),
+            maximized: false,
         };
         app.refresh_boards();
         for (id, _) in &app.boards {
@@ -958,6 +963,8 @@ impl App {
             Message::Color(m) => self.color_msg(m),
             Message::OpenIconPicker(t) => self.open_icon_picker(t),
             Message::Icon(m) => return self.icon_msg(m),
+            Message::Window(titlebar::Msg::Maximized(m)) => self.maximized = m,
+            Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {
                 self.column_menu = None;
                 self.modal = Modal::Settings(settings::State::new(EntryKind::Priority));
@@ -1012,6 +1019,7 @@ impl App {
             {
                 Some(Message::RawKey(key, modifiers))
             }
+            Event::Window(window::Event::Resized(_)) => Some(Message::Window(titlebar::Msg::Resized)),
             _ => None,
         })];
         if !self.toasts.items.is_empty() {
@@ -1035,14 +1043,18 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)];
-        let mut layers = stack![main];
+        let mut layers = stack![column![titlebar::view(self.maximized), main]];
         if let Some(modal) = self.modal_layer() {
             layers = layers.push(modal);
         }
         if let Some(ghost) = self.ghost() {
             layers = layers.push(ghost);
         }
-        layers.push(self.toast_layer()).into()
+        layers = layers.push(self.toast_layer());
+        if !self.maximized {
+            layers = layers.push(titlebar::edges());
+        }
+        layers.into()
     }
 
     /// The floating copy of what is being dragged, under the cursor.
