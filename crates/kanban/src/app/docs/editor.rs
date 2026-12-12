@@ -161,6 +161,10 @@ impl Editor {
                 if !is_edit {
                     return None;
                 }
+                // The asked-for range no longer matches the text.
+                if self.link.as_ref().is_some_and(|l| l.0 == i) {
+                    self.link = None;
+                }
                 let b = &mut self.page.blocks[i];
                 let new = content.text().replace("\r\n", "\n");
                 spans::adjust(&mut b.spans, &b.text, &new);
@@ -309,7 +313,7 @@ impl Editor {
             }
             Msg::LinkCommit => {
                 let (i, range, url) = self.link.take()?;
-                if let Some(b) = self.page.blocks.get_mut(i).filter(|b| range.end <= b.text.len()) {
+                if let Some(b) = self.page.blocks.get_mut(i).filter(|b| b.text.get(range.clone()).is_some()) {
                     spans::set_link(&mut b.spans, range, &url);
                     self.touch(i);
                 }
@@ -614,6 +618,22 @@ mod tests {
         assert_eq!(e.contents[0].text(), "a bc d");
         assert_eq!(e.contents[0].cursor().position.column, 3, "caret at the join");
         assert_eq!(markdown::serialize(&e.page), "a **b**c *d*\n");
+    }
+
+    #[test]
+    fn editing_while_asking_for_a_link_drops_the_stale_range() {
+        let mut e = Editor::load("P", "ab\n");
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentStart)));
+        e.update(Msg::Edit(0, Action::Select(Motion::Right)));
+        e.update(Msg::LinkAsk(0));
+        assert_eq!(e.link.as_ref().map(|l| l.1.clone()), Some(0..1));
+        // Back in the block, a 2-byte letter typed in front puts the old range mid-character.
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentStart)));
+        e.update(Msg::Edit(0, Action::Edit(Edit::Insert('é'))));
+        e.update(Msg::LinkInput("https://x.y".into()));
+        e.update(Msg::LinkCommit);
+        assert!(e.page.blocks[0].spans.iter().all(|s| !matches!(s.style, Style::Link(_))));
+        let _ = kanban_core::markdown::serialize(&e.page); // what autosave does; must not panic
     }
 
     #[test]
