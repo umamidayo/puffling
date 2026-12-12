@@ -1,11 +1,16 @@
 //! The card editor dialog.
 use super::Message;
-use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use iced::widget::{Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_editor, text_input};
+use super::docs::spans::{byte_range, offset_of, position_of};
+use crate::code;
+use crate::theme::{self, MONO, tok, SEMIBOLD, SOFT, resolve, ts};
+use iced::widget::{Space, button, checkbox, column, container, pick_list, rich_text, row, scrollable, span, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Padding};
 use jiff::civil::Date;
+use iced::widget::text_editor::{Action, Cursor, Edit};
+use kanban_core::markdown::{self, Kind};
 use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE};
 use kanban_core::ops::{CardPatch, Op};
+use std::collections::HashSet;
 
 pub struct State {
     pub card_id: String,
@@ -13,7 +18,9 @@ pub struct State {
     pub draft: Card,
     pub description: text_editor::Content,
     pub due_text: String,
-    pub new_comment: String,
+    pub new_comment: text_editor::Content,
+    /// Long snippets in comments that were opened: (comment id, which part).
+    pub open_code: HashSet<(String, usize)>,
     pub new_check: String,
     /// "+ New…" field open for a kind of entry, with its text.
     pub inline_new: Option<(EntryKind, String)>,
@@ -24,6 +31,7 @@ pub struct State {
 }
 
 const NO_PAGE: &str = "No page";
+pub const COMMENT_ID: &str = "new-comment";
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -40,7 +48,13 @@ pub enum Msg {
     CheckAdd,
     CheckRemove(usize),
     NewCheck(String),
-    NewComment(String),
+    NewComment(text_editor::Action),
+    /// Enter: posts, or adds a line while a code fence is open.
+    CommentEnter,
+    /// The `</>` button: the selection (or an empty line to type on) becomes code.
+    CommentFence,
+    CopyCode(String),
+    ShowCode(String, usize),
     PostComment,
     StartNewEntry(EntryKind),
     NewEntryName(String),
@@ -59,7 +73,8 @@ impl State {
             draft: card.clone(),
             description: text_editor::Content::with_text(&card.description),
             due_text: card.due.map(|d| d.to_string()).unwrap_or_default(),
-            new_comment: String::new(),
+            new_comment: text_editor::Content::new(),
+            open_code: HashSet::new(),
             new_check: String::new(),
             inline_new: None,
             history,
@@ -88,6 +103,156 @@ impl State {
         c.due = self.due().ok().flatten();
         c
     }
+
+    /// The comment being written, the caret in it, and the selected bytes.
+    fn comment(&self) -> (String, usize, Option<std::ops::Range<usize>>) {
+        let text = self.new_comment.text().replace("\r\n", "\n");
+        let cursor = self.new_comment.cursor();
+        let (at, sel) = (offset_of(&text, cursor.position), byte_range(&text, cursor));
+        (text, at, sel)
+    }
+
+    /// Typing in the new comment; several pasted lines become a snippet.
+    pub fn comment_action(&mut self, a: Action) {
+        if let Action::Edit(Edit::Paste(s)) = &a {
+            let pasted = s.replace("\r\n", "\n");
+            let pasted = pasted.trim_end_matches('\n');
+            let (text, at, sel) = self.comment();
+            if pasted.contains('\n') && !markdown::fence_open(&text[..sel.map_or(at, |r| r.start)]) {
+                return self.put_code(pasted);
+            }
+        }
+        self.new_comment.perform(a);
+    }
+
+    pub fn comment_fence(&mut self) {
+        let (text, at, sel) = self.comment();
+        let sel = sel.unwrap_or(at..at);
+        if !markdown::fence_open(&text[..sel.start]) {
+            self.put_code(&text[sel]);
+        }
+    }
+
+    /// Replaces the selection with `code` in a fence on lines of its own. Without code, the caret
+    /// goes inside; otherwise on the line after.
+    fn put_code(&mut self, code: &str) {
+        let (text, at, sel) = self.comment();
+        let sel = sel.unwrap_or(at..at);
+        let lead = if sel.start == 0 || text[..sel.start].ends_with('\n') { "" } else { "\n" };
+        let trail = if text[sel.end..].starts_with('\n') { "" } else { "\n" };
+        let code = code.trim_matches('\n');
+        let fenced = if code.is_empty() {
+            "```\n\n```".to_string()
+        } else {
+            markdown::render(&Kind::Code { lang: code::detect(code).tag().into(), file: None }, code, &[])
+        };
+        self.new_comment.perform(Action::Edit(Edit::Paste(format!("{lead}{fenced}{trail}").into())));
+        if code.is_empty() {
+            let (text, ..) = self.comment();
+            let inside = sel.start + lead.len() + "```\n".len();
+            self.new_comment.move_to(Cursor { position: position_of(&text, inside), selection: None });
+        }
+    }
+}
+
+/// A comment, split into what's drawn as text and what's drawn as a snippet.
+#[derive(Debug, PartialEq)]
+pub enum Part {
+    Prose(String),
+    Code { lang: String, file: Option<String>, text: String },
+}
+
+pub fn parts(comment: &str) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut prose = String::new();
+    let flush = |prose: &mut String, out: &mut Vec<Part>| {
+        let t = prose.trim_start_matches('\n').trim_end();
+        if !t.is_empty() {
+            out.push(Part::Prose(t.into()));
+        }
+        prose.clear();
+    };
+    for b in markdown::parse(&comment.replace("\r\n", "\n")).blocks {
+        match b.kind {
+            Kind::Code { lang, file } => {
+                flush(&mut prose, &mut out);
+                out.push(Part::Code { lang, file, text: b.text });
+            }
+            _ => {
+                prose += b.source.as_deref().unwrap_or(&b.text);
+                prose += &b.gap;
+            }
+        }
+    }
+    flush(&mut prose, &mut out);
+    out
+}
+
+/// Prose cut at its `` `code` `` pieces: (text, is code).
+fn inline_code(s: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let (mut done, mut from) = (0, 0);
+    while let Some(a) = s[from..].find('`').map(|n| n + from) {
+        let rest = &s[a + 1..];
+        match rest.find(['`', '\n']).filter(|n| *n > 0 && rest[*n..].starts_with('`')) {
+            Some(n) => {
+                if a > done {
+                    out.push((&s[done..a], false));
+                }
+                out.push((&rest[..n], true));
+                done = a + n + 2;
+                from = done;
+            }
+            None => from = a + 1 + rest.starts_with('`') as usize,
+        }
+    }
+    if done < s.len() {
+        out.push((&s[done..], false));
+    }
+    out
+}
+
+fn comment_view<'a>(s: &State, id: &str, comment: &str) -> Element<'a, Message> {
+    let mut col = column![].spacing(6);
+    for (n, p) in parts(comment).into_iter().enumerate() {
+        col = col.push(match p {
+            Part::Prose(t) => {
+                let spans: Vec<text::Span<'a, ()>> = inline_code(&t)
+                    .into_iter()
+                    .map(|(t, code)| if code { span(t.to_string()).font(MONO).color(resolve("orange")) } else { span(t.to_string()) })
+                    .collect();
+                Element::from(rich_text(spans).size(ts(13.0)))
+            }
+            Part::Code { lang, file, text: code } => {
+                let lang = code::lang_for(&lang, &code);
+                let lines = code::line_count(&code);
+                let folded = lines > code::FOLD && !s.open_code.contains(&(id.to_string(), n));
+                let body = code::read_only(&code, lang, if folded { code::FOLD } else { lines });
+                let more = (lines > code::FOLD).then(|| code::fold_button(folded, lines, card_msg(Msg::ShowCode(id.into(), n))));
+                let name = text(lang.to_string()).size(ts(11.0)).color(tok().muted).into();
+                container(column![code::header(name, file, lines, card_msg(Msg::CopyCode(code))), body, more].spacing(6)).padding([6, 10]).style(theme::code_box).into()
+            }
+        });
+    }
+    col.into()
+}
+
+fn comment_style(_: &iced::Theme, status: text_editor::Status) -> text_editor::Style {
+    let t = tok();
+    let line = if matches!(status, text_editor::Status::Focused { .. }) { t.accent } else { t.line };
+    text_editor::Style { background: t.bg.into(), border: iced::Border { color: line, width: 1.0, radius: 7.0.into() }, placeholder: t.muted, value: t.text, selection: theme::alpha(t.accent, 0.4) }
+}
+
+/// Enter posts; Shift+Enter adds a line.
+fn comment_key(k: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    use iced::keyboard::{Key, key::Named};
+    if !matches!(k.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
+    if k.key == Key::Named(Named::Enter) {
+        return Some(if k.modifiers.shift() { text_editor::Binding::Enter } else { text_editor::Binding::Custom(card_msg(Msg::CommentEnter)) });
+    }
+    text_editor::Binding::from_key_press(k)
 }
 
 /// One `UpdateCard` holding only the fields that differ, so undo refuses only on real conflicts.
@@ -247,15 +412,24 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
             kanban_core::model::Author::User => "You",
             kanban_core::model::Author::Claude => "Claude",
         };
-        comments = comments.push(column![text(format!("{who} · {}", ago(c.at))).size(ts(11.0)).color(tok().muted), text(&c.text).size(ts(13.0))].spacing(2));
+        comments = comments.push(column![text(format!("{who} · {}", ago(c.at))).size(ts(11.0)).color(tok().muted), comment_view(s, &c.id, &c.text)].spacing(2));
     }
-    comments = comments.push(
-        row![
-            text_input("Write a comment…", &s.new_comment).on_input(|v| card_msg(Msg::NewComment(v))).on_submit(card_msg(Msg::PostComment)).size(ts(13.0)).padding([5, 8]).style(theme::text_input_style),
-            button(text("Post").size(ts(13.0))).style(theme::button_primary).padding([5, 12]).on_press_maybe((!s.new_comment.trim().is_empty()).then(|| card_msg(Msg::PostComment))),
-        ]
-        .spacing(8),
-    );
+    let has_text = !s.new_comment.text().trim().is_empty();
+    let composer = row![
+        text_editor(&s.new_comment)
+            .id(COMMENT_ID)
+            .placeholder("Write a comment… (Shift+Enter for a new line)")
+            .on_action(|a| card_msg(Msg::NewComment(a)))
+            .key_binding(comment_key)
+            .size(ts(13.0))
+            .padding([5, 8])
+            .max_height(160)
+            .style(comment_style),
+        button(text("</>").font(MONO).size(ts(12.0))).style(theme::button_ghost).padding([6, 8]).on_press(card_msg(Msg::CommentFence)),
+        button(text("Post").size(ts(13.0))).style(theme::button_primary).padding([5, 12]).on_press_maybe(has_text.then(|| card_msg(Msg::PostComment))),
+    ]
+    .spacing(8)
+    .align_y(Alignment::End);
 
     let mut history = column![].spacing(3);
     for (t, when) in &s.history {
@@ -280,7 +454,7 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
         fields,
         column![label("DESCRIPTION"), desc].spacing(6),
         column![label("CHECKLIST"), checks].spacing(6),
-        column![label("COMMENTS"), comments].spacing(6),
+        column![label("COMMENTS"), comments, composer].spacing(8),
         column![label("HISTORY"), history].spacing(6),
     ]
     .spacing(18)
@@ -367,11 +541,11 @@ mod tests {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
         app.open_card(id);
-        let _ = app.update(Message::Card(Msg::NewComment("hi".into())));
+        type_comment(&mut app, "hi");
         let _ = app.update(Message::Card(Msg::PostComment));
         assert_eq!(board(&app).columns[0].cards[0].comments.len(), 1);
         assert!(app.toasts.items.last().unwrap().undo.is_some());
-        assert_eq!(editor(&app).new_comment, "");
+        assert_eq!(editor(&app).new_comment.text().trim(), "");
         assert!(!editor(&app).history.is_empty());
     }
 
@@ -452,5 +626,84 @@ mod tests {
         let _ = app.update(Message::Drag(crate::app::drag::Event::Release));
         assert_eq!(editor(&app).card_id, id);
         let _ = app.view();
+    }
+
+    fn type_comment(app: &mut crate::app::App, s: &str) {
+        for c in s.chars() {
+            let _ = app.update(Message::Card(Msg::NewComment(Action::Edit(Edit::Insert(c)))));
+        }
+    }
+
+    fn paste_comment(app: &mut crate::app::App, s: &str) {
+        let _ = app.update(Message::Card(Msg::NewComment(Action::Edit(Edit::Paste(s.to_string().into())))));
+    }
+
+    #[test]
+    fn comments_split_into_prose_and_code() {
+        let c = "Try *this*:\n```powershell\nGet-Date\n```\nthen `run` it";
+        assert_eq!(parts(c), vec![Part::Prose("Try *this*:".into()), Part::Code { lang: "powershell".into(), file: None, text: "Get-Date".into() }, Part::Prose("then `run` it".into())]);
+        assert_eq!(parts("a\n\n- b\n| c |"), vec![Part::Prose("a\n\n- b\n| c |".into())], "prose is shown exactly as written");
+        assert_eq!(parts("```\nnever closed"), vec![Part::Prose("```\nnever closed".into())]);
+    }
+
+    #[test]
+    fn enter_posts_except_inside_an_open_fence() {
+        let (_d, mut app) = test_app();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id.clone());
+        type_comment(&mut app, "```"); // a test helper: one Insert per character
+        let _ = app.update(Message::Card(Msg::CommentEnter));
+        assert!(app.card(&id).unwrap().comments.is_empty(), "the fence is still open");
+        type_comment(&mut app, "ls");
+        let _ = app.update(Message::Card(Msg::CommentEnter));
+        type_comment(&mut app, "```");
+        let _ = app.update(Message::Card(Msg::CommentEnter));
+        assert_eq!(app.card(&id).unwrap().comments[0].text, "```\nls\n```");
+        assert_eq!(editor(&app).new_comment.text().trim(), "");
+    }
+
+    #[test]
+    fn pasted_code_with_fences_stays_one_snippet() {
+        let (_d, mut app) = test_app();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id.clone());
+        type_comment(&mut app, "see ");
+        paste_comment(&mut app, "# Readme\r\n```\r\nls\r\n```\r\n");
+        let _ = app.update(Message::Card(Msg::PostComment));
+        let posted = parts(&app.card(&id).unwrap().comments[0].text);
+        assert_eq!(posted.len(), 2);
+        assert_eq!(posted[0], Part::Prose("see".into()));
+        assert!(matches!(&posted[1], Part::Code { text, .. } if text == "# Readme\n```\nls\n```"));
+    }
+
+    #[test]
+    fn code_button_wraps_the_selection() {
+        let (_d, mut app) = test_app();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id);
+        type_comment(&mut app, "git status");
+        let _ = app.update(Message::Card(Msg::NewComment(Action::SelectAll)));
+        let _ = app.update(Message::Card(Msg::CommentFence));
+        assert_eq!(parts(&editor(&app).new_comment.text()), vec![Part::Code { lang: "git".into(), file: None, text: "git status".into() }]);
+    }
+
+    #[test]
+    fn code_button_opens_an_empty_fence_to_type_in() {
+        let (_d, mut app) = test_app();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id.clone());
+        type_comment(&mut app, "see");
+        let _ = app.update(Message::Card(Msg::CommentFence));
+        type_comment(&mut app, "ls");
+        let _ = app.update(Message::Card(Msg::PostComment));
+        assert_eq!(app.card(&id).unwrap().comments[0].text, "see\n```\nls\n```");
+    }
+
+    #[test]
+    fn inline_code_in_prose() {
+        let parts = |s| inline_code(s).into_iter().map(|(t, code)| (t.to_string(), code)).collect::<Vec<_>>();
+        assert_eq!(parts("run `ls` now"), vec![("run ".to_string(), false), ("ls".into(), true), (" now".into(), false)]);
+        assert_eq!(parts("a ` b\n` c"), vec![("a ` b\n` c".to_string(), false)], "never across lines");
+        assert_eq!(parts("``"), vec![("``".to_string(), false)]);
     }
 }

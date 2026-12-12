@@ -764,9 +764,26 @@ impl App {
                 }
             }
             Msg::NewCheck(v) => s.new_check = v,
-            Msg::NewComment(v) => s.new_comment = v,
+            Msg::NewComment(a) => s.comment_action(a),
+            Msg::CommentEnter => {
+                let c = &mut s.new_comment;
+                let text = c.text().replace("\r\n", "\n");
+                let caret = docs::spans::offset_of(&text, c.cursor().position);
+                if kanban_core::markdown::fence_open(&text[..caret]) {
+                    c.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Enter));
+                } else {
+                    self.card_msg(Msg::PostComment);
+                }
+            }
+            Msg::CommentFence => s.comment_fence(),
+            Msg::CopyCode(_) => {}
+            Msg::ShowCode(id, n) => {
+                if !s.open_code.remove(&(id.clone(), n)) {
+                    s.open_code.insert((id, n));
+                }
+            }
             Msg::PostComment => {
-                let t = std::mem::take(&mut s.new_comment);
+                let t = std::mem::take(&mut s.new_comment).text().replace("\r\n", "\n");
                 if t.trim().is_empty() {
                     return;
                 }
@@ -1380,6 +1397,11 @@ impl App {
                 }
             }
             Message::Key(action) => return self.key_action(action),
+            Message::Card(card_editor::Msg::CopyCode(t)) => return iced::clipboard::write(t),
+            Message::Card(card_editor::Msg::CommentFence) => {
+                self.card_msg(card_editor::Msg::CommentFence);
+                return iced::widget::operation::focus(card_editor::COMMENT_ID);
+            }
             Message::Card(m) => self.card_msg(m),
             Message::OpenColorPicker(t) => self.open_color_picker(t),
             Message::Color(m) => self.color_msg(m),

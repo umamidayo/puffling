@@ -494,8 +494,8 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(fail)?;
     // Windows PowerShell's `>` writes UTF-16.
     let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
-        String::from_utf16(&units).ok().filter(|_| b.len() % 2 == 0)
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16(&units).ok().filter(|_| b.len().is_multiple_of(2))
     };
     let text = match bytes.as_slice() {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
@@ -535,7 +535,7 @@ pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
 }
 
 /// The first `max_lines` lines, numbered and coloured.
-pub fn read_only<'a, M: Clone + 'a>(code: &'a str, lang: Lang, max_lines: usize) -> Element<'a, M> {
+pub fn read_only<'a, M: Clone + 'a>(code: &str, lang: Lang, max_lines: usize) -> Element<'a, M> {
     let mut spans: Vec<text::Span<'a, ()>> = Vec::new();
     let mut carry = Carry::None;
     for (n, line) in code.split('\n').take(max_lines).enumerate() {
@@ -546,18 +546,18 @@ pub fn read_only<'a, M: Clone + 'a>(code: &'a str, lang: Lang, max_lines: usize)
         carry = next;
         let mut at = 0;
         for (r, t) in tokens {
-            spans.push(span(&line[at..r.start]));
+            spans.push(span(line[at..r.start].to_string()));
             at = r.end;
-            spans.push(span(&line[r]).color(color(t)));
+            spans.push(span(line[r].to_string()).color(color(t)));
         }
-        spans.push(span(&line[at..]));
+        spans.push(span(line[at..].to_string()));
     }
     let body = rich_text(spans).font(MONO).size(ts(SIZE)).color(tok().text).wrapping(text::Wrapping::None);
     scroll(row![numbers(line_count(code).min(max_lines)), body].spacing(14).padding(Padding::ZERO.bottom(10)))
 }
 
 /// Language, file name, line count and Copy.
-pub fn header<'a, M: Clone + 'a>(lang: Element<'a, M>, file: Option<&'a str>, lines: usize, copy: M) -> Element<'a, M> {
+pub fn header<'a, M: Clone + 'a>(lang: Element<'a, M>, file: Option<String>, lines: usize, copy: M) -> Element<'a, M> {
     let small = |s: String, c| text(s).size(ts(11.0)).color(c);
     let copy = button(row![icons::ui("copy", 12.0, SOFT), small("Copy".into(), SOFT)].spacing(5).align_y(Alignment::Center)).padding([3, 7]).style(theme::button_ghost).on_press(copy);
     let count = if lines == 1 { "1 line".into() } else { format!("{lines} lines") };

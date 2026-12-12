@@ -532,7 +532,7 @@ fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message>
             let folded = e.collapsed(i);
             let body = if folded { code::read_only(&b.text, shown, code::FOLD) } else { code_editor(e, i, shown, lines) };
             let more = (lines > code::FOLD).then(|| code::fold_button(folded, lines, emsg(Msg::Expand(i, folded))));
-            container(column![code::header(pick.into(), file.as_deref(), lines, emsg(Msg::Copy(i))), body, more].spacing(6))
+            container(column![code::header(pick.into(), file.clone(), lines, emsg(Msg::Copy(i))), body, more].spacing(6))
                 .padding([8, 12])
                 .style(boxed(tok().panel, tok().line))
                 .into()
