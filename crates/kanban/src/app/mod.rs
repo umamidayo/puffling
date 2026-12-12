@@ -3,6 +3,7 @@ pub mod anim;
 pub mod board_view;
 pub mod activity_panel;
 pub mod archive_view;
+pub mod docs;
 pub mod card_editor;
 pub mod connect;
 pub mod filter_bar;
@@ -158,6 +159,7 @@ pub struct App {
     pub log_undoable: std::collections::HashSet<String>,
     /// Collapsed swimlanes as (board id, lane key); forgotten on restart.
     pub collapsed: std::collections::HashSet<(String, Option<String>)>,
+    pub docs: docs::State,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -165,6 +167,7 @@ pub enum BoardTab {
     #[default]
     Board,
     Archive,
+    Docs,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +220,7 @@ pub enum Message {
     Filter(filter_bar::Msg),
     Tab(BoardTab),
     Archive(archive_view::Msg),
+    Docs(docs::Msg),
     Activity(activity_panel::Msg),
     SetLanes(Option<LaneBy>),
     /// A Layout menu choice (undoable, saved with the board).
@@ -305,6 +309,7 @@ impl App {
             filter_open: false,
             layout_open: false,
             tab: BoardTab::Board,
+            docs: Default::default(),
             purge_ask: None,
             activity_open: false,
             log: Vec::new(),
@@ -374,6 +379,8 @@ impl App {
                 self.filter = Default::default();
                 self.tab = BoardTab::Board;
                 self.purge_ask = None;
+                self.docs = Default::default();
+                self.refresh_docs();
             }
             Err(e) => self.error(e),
         }
@@ -1088,6 +1095,7 @@ impl App {
         self.log_undoable = activity_panel::undoable_ids(&self.log);
         self.ctx = Some(ctx);
         self.prune_filter();
+        self.refresh_docs();
     }
 
     /// Whether the open board's lane `key` is collapsed.
@@ -1206,6 +1214,9 @@ impl App {
                     self.close_modal();
                 } else if self.column_menu.is_some() {
                     self.column_menu = None;
+                } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() {
+                    self.docs.rename = None;
+                    self.docs.delete_ask = None;
                 } else if self.filter_open {
                     self.filter_open = false;
                 } else if self.layout_open {
@@ -1245,8 +1256,11 @@ impl App {
                 self.purge_ask = None;
                 self.filter_open = false;
                 self.layout_open = false;
+                self.docs.rename = None;
+                self.docs.delete_ask = None;
             }
             Message::Archive(m) => self.archive_msg(m),
+            Message::Docs(m) => return self.docs_msg(m),
             Message::Activity(m) => self.activity_msg(m),
             Message::SetLanes(by) => {
                 if let Some(ctx) = &self.ctx {

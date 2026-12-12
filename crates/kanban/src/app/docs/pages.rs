@@ -1,0 +1,57 @@
+//! The Docs tab layout: the page list on the left, the open page on the right.
+use super::{Msg, RENAME_ID, editor, msg};
+use crate::app::{App, Message};
+use crate::icons;
+use crate::theme::{self, SOFT, resolve, tok, ts};
+use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
+use iced::{Alignment, Element, Fill, Padding};
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let d = &app.docs;
+    let new = button(row![icons::ui("plus", 14.0, SOFT), text("New page").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
+        .padding([5, 8])
+        .style(theme::button_ghost)
+        .on_press(msg(Msg::New));
+    let mut list = column![new].spacing(2);
+    for p in &d.pages {
+        let item: Element<'_, Message> = if let Some((_, v)) = d.rename.as_ref().filter(|(from, _)| from == p) {
+            text_input("Page name", v)
+                .id(RENAME_ID)
+                .on_input(|v| msg(Msg::RenameInput(v)))
+                .on_submit(msg(Msg::CommitRename))
+                .size(ts(13.0))
+                .padding([5, 8])
+                .style(theme::text_input_style)
+                .into()
+        } else if d.delete_ask.as_deref() == Some(p.as_str()) {
+            row![
+                text("Delete page?").size(ts(12.0)).color(resolve("red")),
+                Space::new().width(Fill),
+                button(text("Delete").size(ts(12.0))).padding([3, 8]).style(theme::chip(resolve("red"), true)).on_press(msg(Msg::Delete)),
+                button(text("Cancel").size(ts(12.0))).padding([3, 8]).style(theme::button_ghost).on_press(msg(Msg::CancelDelete)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .padding([4, 8])
+            .into()
+        } else {
+            let open = d.open.as_ref().is_some_and(|e| e.title == *p);
+            let name = button(text(p.as_str()).size(ts(13.0))).width(Fill).padding([5, 8]).style(theme::chip(tok().accent, open)).on_press(msg(Msg::Open(p.clone())));
+            let icon_btn = |name: &'static str, m: Msg| button(icons::ui(name, 13.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(m));
+            row![
+                mouse_area(name).on_double_click(msg(Msg::StartRename(p.clone()))),
+                icon_btn("pencil", Msg::StartRename(p.clone())),
+                icon_btn("trash-2", Msg::AskDelete(p.clone())),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        list = list.push(item);
+    }
+    let page: Element<'_, Message> = match &d.open {
+        Some(e) => scrollable(container(editor::view(e)).padding(Padding::ZERO.right(18).bottom(24))).height(Fill).width(Fill).into(),
+        None => container(text("Pick or create a page").size(ts(13.0)).color(tok().muted)).padding(24).into(),
+    };
+    row![container(scrollable(list)).width(230), page].spacing(18).height(Fill).into()
+}

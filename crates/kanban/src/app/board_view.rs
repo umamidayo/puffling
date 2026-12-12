@@ -148,7 +148,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let tab = |t: BoardTab, label: String| {
         button(text(label).size(ts(13.0))).padding([4, 12]).style(theme::chip(tok().accent, app.tab == t)).on_press(Message::Tab(t))
     };
-    let tabs = row![tab(BoardTab::Board, "Board".into()), tab(BoardTab::Archive, format!("Archive ({})", ctx.archive.len()))].spacing(6);
+    let tabs = row![
+        tab(BoardTab::Board, "Board".into()),
+        tab(BoardTab::Archive, format!("Archive ({})", ctx.archive.len())),
+        tab(BoardTab::Docs, format!("Docs ({})", app.docs.pages.len())),
+    ]
+    .spacing(6);
     let mut top = row![icon, text(&b.name).size(ts(19.0)).font(SEMIBOLD), tabs, Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
     let on_board = app.tab == BoardTab::Board;
     // Always present (empty when off): inserting it on the first keystroke would shift the search
@@ -169,7 +174,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_press(Message::Activity(super::activity_panel::Msg::Toggle));
     let top = top.push(search).push(activity).push(settings);
     if !on_board {
-        return column![top, super::archive_view::view(app)].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
+        let body = if app.tab == BoardTab::Docs { super::docs::pages::view(app) } else { super::archive_view::view(app) };
+        return column![top, body].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
     }
 
     let cols: Element<'_, Message> = match b.layout.swimlanes {
