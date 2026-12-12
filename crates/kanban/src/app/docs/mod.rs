@@ -3,6 +3,7 @@
 pub mod editor;
 pub mod pages;
 pub mod spans;
+pub mod toolbar;
 
 use super::{App, Message};
 use iced::Task;
@@ -112,9 +113,12 @@ impl App {
             Msg::Editor(m) => {
                 let asks_link = matches!(m, editor::Msg::LinkAsk(_));
                 if let Some(open) = &mut self.docs.open {
-                    open.update(m);
+                    let focus = open.update(m);
                     if asks_link && open.link.is_some() {
                         return iced::widget::operation::focus(editor::LINK_ID);
+                    }
+                    if let Some(i) = focus {
+                        return iced::widget::operation::focus(editor::block_id(i));
                     }
                 }
             }

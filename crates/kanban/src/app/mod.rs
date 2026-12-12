@@ -1217,11 +1217,12 @@ impl App {
                     self.close_modal();
                 } else if self.column_menu.is_some() {
                     self.column_menu = None;
-                } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some()) {
+                } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some() || e.slash.is_some()) {
                     self.docs.rename = None;
                     self.docs.delete_ask = None;
                     if let Some(open) = &mut self.docs.open {
                         open.link = None;
+                        open.slash = None;
                     }
                 } else if self.filter_open {
                     self.filter_open = false;

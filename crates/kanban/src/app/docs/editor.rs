@@ -5,7 +5,8 @@ use crate::icons;
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, resolve, tok, ts};
 use iced::widget::{Space, column, container, row, text, text_editor, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Font, Padding, Theme};
-use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Style};
+use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Span, Style};
+use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -22,6 +23,44 @@ pub struct Editor {
     pub conflict: Option<String>,
     /// Ctrl+K: (block, selected bytes, url typed so far).
     pub link: Option<(usize, Range<usize>, String)>,
+    /// The block whose `/` menu is open.
+    pub slash: Option<usize>,
+}
+
+pub fn block_id(i: usize) -> String {
+    format!("doc-block-{i}")
+}
+
+/// Blocks with an editor of their own (not dividers or kept-as-written Markdown).
+pub fn editable(k: &Kind) -> bool {
+    !matches!(k, Kind::Markdown | Kind::Divider)
+}
+
+fn text_like(k: &Kind) -> bool {
+    matches!(k, Kind::Text | Kind::Heading | Kind::Subheading | Kind::Bullet | Kind::Callout { .. })
+}
+
+/// A Markdown prefix typed at the start of a text block: the kind it asks for and its length.
+pub fn shortcut(text: &str) -> Option<(Kind, usize)> {
+    let note = Kind::Callout { kind: CalloutKind::Note, title: String::new() };
+    [("## ", Kind::Subheading), ("# ", Kind::Heading), ("- ", Kind::Bullet), ("> ", note), ("```", Kind::Code { lang: String::new(), file: None })]
+        .into_iter()
+        .find(|(p, _)| text.starts_with(p))
+        .map(|(p, k)| (k, p.len()))
+}
+
+fn split_spans(spans: &[Span], at: usize) -> (Vec<Span>, Vec<Span>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for s in spans {
+        if s.range.start < at {
+            left.push(Span { range: s.range.start..s.range.end.min(at), style: s.style.clone() });
+        }
+        if s.range.end > at {
+            right.push(Span { range: s.range.start.max(at) - at..s.range.end - at, style: s.style.clone() });
+        }
+    }
+    (left, right)
 }
 
 pub const LINK_ID: &str = "doc-link";
@@ -35,6 +74,13 @@ pub enum Msg {
     LinkAsk(usize),
     LinkInput(String),
     LinkCommit,
+    Enter(usize),
+    Backspace(usize),
+    /// Up (`true`) or Down from the block's first or last line moves into the next editable block.
+    Arrow(usize, bool),
+    SetKind(usize, Kind),
+    /// A new empty block after the focused one (or at the end).
+    Insert(Kind),
 }
 
 fn emsg(m: Msg) -> Message {
@@ -43,9 +89,13 @@ fn emsg(m: Msg) -> Message {
 
 impl Editor {
     pub fn load(title: &str, text: &str) -> Editor {
-        let page = markdown::parse(text);
+        let mut page = markdown::parse(text);
+        if !page.blocks.iter().any(|b| editable(&b.kind)) {
+            // Somewhere to type on an empty page.
+            page.blocks.push(Block::new(Kind::Text, ""));
+        }
         let contents = page.blocks.iter().map(|b| text_editor::Content::with_text(&b.text)).collect();
-        Editor { title: title.into(), page, contents, focus: None, dirty_at: None, conflict: None, link: None }
+        Editor { title: title.into(), page, contents, focus: None, dirty_at: None, conflict: None, link: None, slash: None }
     }
 
     fn touch(&mut self, i: usize) {
@@ -53,37 +103,192 @@ impl Editor {
         self.dirty_at.get_or_insert_with(Instant::now);
     }
 
-    pub fn update(&mut self, m: Msg) {
+    fn set_text(&mut self, i: usize, text: String, spans: Vec<Span>, caret: usize) {
+        let mut content = text_editor::Content::with_text(&text);
+        content.move_to(Cursor { position: spans::position_of(&text, caret), selection: None });
+        self.contents[i] = content;
+        let b = &mut self.page.blocks[i];
+        b.text = text;
+        b.spans = spans;
+        self.touch(i);
+    }
+
+    fn insert_block(&mut self, at: usize, block: Block) {
+        self.contents.insert(at, text_editor::Content::with_text(&block.text));
+        self.page.blocks.insert(at, block);
+        self.dirty_at.get_or_insert_with(Instant::now);
+        self.slash = None;
+        self.link = None;
+    }
+
+    fn remove_block(&mut self, i: usize) -> Block {
+        self.contents.remove(i);
+        self.dirty_at.get_or_insert_with(Instant::now);
+        self.slash = None;
+        self.link = None;
+        self.page.blocks.remove(i)
+    }
+
+    /// Moves the caret into block `j` (at its end, or start) and asks for focus there.
+    fn enter_block(&mut self, j: usize, at_end: bool) -> Option<usize> {
+        self.contents[j].perform(Action::Move(if at_end { Motion::DocumentEnd } else { Motion::DocumentStart }));
+        self.focus = Some(j);
+        Some(j)
+    }
+
+    fn set_kind(&mut self, i: usize, kind: Kind) {
+        let b = &mut self.page.blocks[i];
+        b.kind = match (&b.kind, kind) {
+            // Switching between callout kinds keeps the title.
+            (Kind::Callout { title, .. }, Kind::Callout { kind, .. }) => Kind::Callout { kind, title: title.clone() },
+            (_, k) => k,
+        };
+        if matches!(b.kind, Kind::Code { .. } | Kind::Divider) {
+            b.spans.clear();
+        }
+        self.touch(i);
+    }
+
+    /// Returns the block that should get keyboard focus, if that changes.
+    pub fn update(&mut self, m: Msg) -> Option<usize> {
         match m {
             Msg::Edit(i, action) => {
-                let Some(content) = self.contents.get_mut(i) else { return };
+                let content = self.contents.get_mut(i)?;
                 self.focus = Some(i);
                 let is_edit = action.is_edit();
                 content.perform(action);
                 if !is_edit {
-                    return;
+                    return None;
                 }
                 let b = &mut self.page.blocks[i];
                 let new = content.text().replace("\r\n", "\n");
                 spans::adjust(&mut b.spans, &b.text, &new);
                 b.text = new;
-                if !matches!(b.kind, Kind::Code { .. })
+                if b.kind == Kind::Text
+                    && let Some((kind, n)) = shortcut(&b.text)
+                {
+                    let (text, mut sp) = (b.text[n..].to_string(), b.spans.clone());
+                    spans::adjust(&mut sp, &b.text, &text);
+                    let caret = spans::offset_of(&b.text, content.cursor().position).saturating_sub(n);
+                    self.set_kind(i, kind);
+                    self.set_text(i, text, sp, caret);
+                } else if !matches!(b.kind, Kind::Code { .. })
                     && let Some(end) = spans::convert_markers(&mut b.text, &mut b.spans)
                 {
                     *content = text_editor::Content::with_text(&b.text);
-                    content.move_to(text_editor::Cursor { position: spans::position_of(&b.text, end), selection: None });
+                    content.move_to(Cursor { position: spans::position_of(&b.text, end), selection: None });
                 }
+                let b = &self.page.blocks[i];
+                self.slash = (b.kind == Kind::Text && b.text == "/").then_some(i);
                 self.touch(i);
             }
+            Msg::Enter(i) => {
+                let b = self.page.blocks.get(i)?;
+                if matches!(b.kind, Kind::Code { .. }) {
+                    return self.update(Msg::Edit(i, Action::Edit(Edit::Enter)));
+                }
+                if b.kind == Kind::Bullet && b.text.is_empty() {
+                    self.set_kind(i, Kind::Text);
+                    return Some(i);
+                }
+                if self.contents[i].cursor().selection.is_some() {
+                    self.update(Msg::Edit(i, Action::Edit(Edit::Delete)));
+                }
+                let b = &mut self.page.blocks[i];
+                let at = spans::offset_of(&b.text, self.contents[i].cursor().position);
+                let (left, right) = split_spans(&b.spans, at);
+                let mut next = Block::new(if b.kind == Kind::Bullet { Kind::Bullet } else { Kind::Text }, &b.text[at..]);
+                next.spans = right;
+                // The separator after this block now follows the new one.
+                next.gap = std::mem::take(&mut b.gap);
+                let head = b.text[..at].to_string();
+                self.set_text(i, head, left, at);
+                self.insert_block(i + 1, next);
+                return self.enter_block(i + 1, false);
+            }
+            Msg::Backspace(i) => {
+                let c = self.contents.get(i)?.cursor();
+                let at_start = c.selection.is_none() && c.position == Position { line: 0, column: 0 };
+                let b = &self.page.blocks[i];
+                let empty = b.text.is_empty();
+                if !at_start || (matches!(b.kind, Kind::Code { .. }) && !empty) {
+                    return self.update(Msg::Edit(i, Action::Edit(Edit::Backspace)));
+                }
+                if b.kind != Kind::Text {
+                    self.set_kind(i, Kind::Text);
+                    return Some(i);
+                }
+                if i == 0 {
+                    return None;
+                }
+                if empty {
+                    let gone = self.remove_block(i);
+                    self.page.blocks[i - 1].gap = gone.gap;
+                    let target = (0..i).rev().find(|j| editable(&self.page.blocks[*j].kind))?;
+                    return self.enter_block(target, true);
+                }
+                if !text_like(&self.page.blocks[i - 1].kind) {
+                    return None;
+                }
+                let gone = self.remove_block(i);
+                let prev = &mut self.page.blocks[i - 1];
+                let join = prev.text.len();
+                let mut sp = prev.spans.clone();
+                sp.extend(gone.spans.iter().map(|s| Span { range: s.range.start + join..s.range.end + join, style: s.style.clone() }));
+                prev.gap = gone.gap;
+                let text = format!("{}{}", prev.text, gone.text);
+                self.set_text(i - 1, text, sp, join);
+                self.focus = Some(i - 1);
+                return Some(i - 1);
+            }
+            Msg::Arrow(i, up) => {
+                let c = self.contents.get(i)?;
+                let line = c.cursor().position.line;
+                let edge = if up { line == 0 } else { line + 1 >= c.line_count() };
+                let n = self.page.blocks.len();
+                let target = if !edge {
+                    None
+                } else if up {
+                    (0..i).rev().find(|j| editable(&self.page.blocks[*j].kind))
+                } else {
+                    (i + 1..n).find(|j| editable(&self.page.blocks[*j].kind))
+                };
+                match target {
+                    Some(j) => return self.enter_block(j, up),
+                    None => self.contents[i].perform(Action::Move(if up { Motion::Up } else { Motion::Down })),
+                }
+            }
+            Msg::SetKind(i, kind) => {
+                let b = self.page.blocks.get(i)?;
+                if self.slash == Some(i) && b.text == "/" {
+                    self.set_text(i, String::new(), Vec::new(), 0);
+                }
+                self.slash = None;
+                self.set_kind(i, kind);
+                return Some(i);
+            }
+            Msg::Insert(kind) => {
+                let at = self.focus.map_or(self.page.blocks.len(), |f| (f + 1).min(self.page.blocks.len()));
+                let mut block = Block::new(kind, "");
+                if at > 0 {
+                    block.gap = std::mem::take(&mut self.page.blocks[at - 1].gap);
+                }
+                let can_type = editable(&block.kind);
+                self.insert_block(at, block);
+                if can_type {
+                    self.focus = Some(at);
+                }
+                return Some(at);
+            }
             Msg::Style(i, style) => {
-                let (Some(b), Some(c)) = (self.page.blocks.get_mut(i), self.contents.get(i)) else { return };
+                let (Some(b), Some(c)) = (self.page.blocks.get_mut(i), self.contents.get(i)) else { return None };
                 if let Some(range) = spans::byte_range(&b.text, c.cursor()) {
                     spans::toggle(&mut b.spans, range, style);
                     self.touch(i);
                 }
             }
             Msg::LinkAsk(i) => {
-                let (Some(b), Some(c)) = (self.page.blocks.get(i), self.contents.get(i)) else { return };
+                let (Some(b), Some(c)) = (self.page.blocks.get(i), self.contents.get(i)) else { return None };
                 if let Some(range) = spans::byte_range(&b.text, c.cursor()) {
                     let url = b.spans.iter().find_map(|s| match &s.style {
                         Style::Link(u) if s.range.start < range.end && s.range.end > range.start => Some(u.clone()),
@@ -98,7 +303,7 @@ impl Editor {
                 }
             }
             Msg::LinkCommit => {
-                let Some((i, range, url)) = self.link.take() else { return };
+                let (i, range, url) = self.link.take()?;
                 if let Some(b) = self.page.blocks.get_mut(i).filter(|b| range.end <= b.text.len()) {
                     spans::set_link(&mut b.spans, range, &url);
                     self.touch(i);
@@ -111,6 +316,7 @@ impl Editor {
                 }
             }
         }
+        None
     }
 }
 
@@ -126,29 +332,37 @@ fn boxed(bg: Color, line: Color) -> impl Fn(&Theme) -> container::Style {
 fn edit(e: &Editor, i: usize, size: f32, font: Font) -> Element<'_, Message> {
     let b = &e.page.blocks[i];
     text_editor(&e.contents[i])
+        .id(block_id(i))
         .on_action(move |a| emsg(Msg::Edit(i, a)))
         .highlight_with::<SpanHl>(line_spans(&b.text, &b.spans), format)
         .font(font)
         .size(ts(size))
         .padding([2, 4])
         .style(plain)
-        .key_binding(move |k| shortcut(i, k))
+        .key_binding(move |k| bind(i, k, false))
         .into()
 }
 
-/// Ctrl+B / I / E toggle a style and Ctrl+K asks for a link; other keys do what they normally do.
-fn shortcut(i: usize, k: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
-    let style = match k.key.as_ref() {
-        iced::keyboard::Key::Character(c) if k.modifiers.command() => match c.to_ascii_lowercase().as_str() {
+/// Block keys: Enter, Backspace and Up/Down at the edges work across blocks; Ctrl+B / I / E toggle a
+/// style and Ctrl+K asks for a link (not in code). Other keys do what they normally do.
+fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::Binding<Message>> {
+    use iced::keyboard::{Key, key::Named};
+    let (cmd, shift) = (k.modifiers.command(), k.modifiers.shift());
+    let m = match k.key.as_ref() {
+        Key::Character(c) if cmd && !code => match c.to_ascii_lowercase().as_str() {
             "b" => Some(Msg::Style(i, Style::Bold)),
             "i" => Some(Msg::Style(i, Style::Italic)),
             "e" => Some(Msg::Style(i, Style::Code)),
             "k" => Some(Msg::LinkAsk(i)),
             _ => None,
         },
+        Key::Named(Named::Enter) if !shift && !cmd && !code => Some(Msg::Enter(i)),
+        Key::Named(Named::Backspace) if !shift && !cmd => Some(Msg::Backspace(i)),
+        Key::Named(Named::ArrowUp) if !shift && !cmd => Some(Msg::Arrow(i, true)),
+        Key::Named(Named::ArrowDown) if !shift && !cmd => Some(Msg::Arrow(i, false)),
         _ => None,
     };
-    match style {
+    match m {
         Some(m) => Some(text_editor::Binding::Custom(emsg(m))),
         None => text_editor::Binding::from_key_press(k),
     }
@@ -198,7 +412,14 @@ fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message>
         }
         Kind::Code { lang, file } => {
             let label = file.clone().unwrap_or_else(|| if lang.is_empty() { "Code".into() } else { lang.clone() });
-            let code = text_editor(&e.contents[i]).on_action(move |a| emsg(Msg::Edit(i, a))).font(MONO).size(ts(13.0)).padding([2, 4]).style(plain);
+            let code = text_editor(&e.contents[i])
+                .on_action(move |a| emsg(Msg::Edit(i, a)))
+                .font(MONO)
+                .size(ts(13.0))
+                .padding([2, 4])
+                .style(plain)
+                .id(block_id(i))
+                .key_binding(move |k| bind(i, k, true));
             container(column![text(label).font(MONO).size(ts(11.0)).color(tok().muted), code].spacing(6))
                 .padding([10, 12])
                 .style(boxed(tok().panel, tok().line))
@@ -218,9 +439,12 @@ fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message>
 }
 
 pub fn view(e: &Editor) -> Element<'_, Message> {
-    let mut col = column![].spacing(6).width(Fill).align_x(Alignment::Start);
+    let mut col = column![super::toolbar::view(e)].spacing(6).width(Fill).align_x(Alignment::Start);
     for (i, b) in e.page.blocks.iter().enumerate() {
         col = col.push(block_view(e, i, b));
+        if e.slash == Some(i) {
+            col = col.push(super::toolbar::slash_menu(i));
+        }
         if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {
             let input = text_input("Paste a link and press Enter (empty removes it)", url)
                 .id(LINK_ID)
@@ -277,5 +501,116 @@ mod tests {
         e.update(Msg::LinkCommit);
         assert!(e.page.blocks[0].spans.iter().any(|s| s.style == Style::Link("https://x.y".into()) && s.range == (0..10)));
         assert!(e.link.is_none());
+    }
+
+    use iced::widget::text_editor::{Action, Edit, Motion};
+
+    fn typed(e: &mut Editor, i: usize, s: &str) {
+        for c in s.chars() {
+            e.update(Msg::Edit(i, Action::Edit(Edit::Insert(c))));
+        }
+    }
+
+    fn kinds(e: &Editor) -> Vec<Kind> {
+        e.page.blocks.iter().map(|b| b.kind.clone()).collect()
+    }
+
+    #[test]
+    fn enter_splits_and_continues_list() {
+        let mut e = Editor::load("P", "- one two\n");
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentStart)));
+        for _ in 0..3 {
+            e.update(Msg::Edit(0, Action::Move(Motion::Right)));
+        }
+        assert_eq!(e.update(Msg::Enter(0)), Some(1));
+        assert_eq!(kinds(&e), vec![Kind::Bullet, Kind::Bullet]);
+        assert_eq!((e.page.blocks[0].text.as_str(), e.page.blocks[1].text.as_str()), ("one", " two"));
+        assert_eq!(e.contents[1].text(), " two");
+        // Enter at the end makes an empty bullet; Enter on that ends the list.
+        e.update(Msg::Edit(1, Action::Move(Motion::DocumentEnd)));
+        e.update(Msg::Enter(1));
+        assert_eq!(e.update(Msg::Enter(2)), Some(2));
+        assert_eq!(kinds(&e), vec![Kind::Bullet, Kind::Bullet, Kind::Text]);
+        assert_eq!(markdown::serialize(&e.page), "- one\n-  two\n\n\n");
+        // A heading's Enter makes a text block; code keeps Enter as a new line.
+        let mut e = Editor::load("P", "# Hi\n\n```\nx\n```\n");
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        e.update(Msg::Enter(0));
+        assert_eq!(kinds(&e)[1], Kind::Text);
+        e.update(Msg::Edit(2, Action::Move(Motion::DocumentEnd)));
+        e.update(Msg::Enter(2));
+        assert_eq!(e.page.blocks.len(), 3);
+        assert_eq!(e.page.blocks[2].text, "x\n");
+    }
+
+    #[test]
+    fn backspace_on_empty_converts_then_removes() {
+        let mut e = Editor::load("P", "x\n\n## \n");
+        assert_eq!(kinds(&e), vec![Kind::Text, Kind::Subheading]);
+        e.update(Msg::Backspace(1));
+        assert_eq!(kinds(&e), vec![Kind::Text, Kind::Text]);
+        assert_eq!(e.update(Msg::Backspace(1)), Some(0));
+        assert_eq!(kinds(&e), vec![Kind::Text]);
+        assert_eq!(e.contents.len(), 1);
+        // Not at the start: an ordinary backspace.
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        e.update(Msg::Backspace(0));
+        assert_eq!(e.page.blocks[0].text, "");
+    }
+
+    #[test]
+    fn backspace_at_start_merges_with_spans() {
+        let mut e = Editor::load("P", "a **b**\n\nc *d*\n");
+        e.update(Msg::Edit(1, Action::Move(Motion::DocumentStart)));
+        assert_eq!(e.update(Msg::Backspace(1)), Some(0));
+        assert_eq!(e.page.blocks.len(), 1);
+        assert_eq!(e.page.blocks[0].text, "a bc d");
+        assert_eq!(e.contents[0].text(), "a bc d");
+        assert_eq!(e.contents[0].cursor().position.column, 3, "caret at the join");
+        assert_eq!(markdown::serialize(&e.page), "a **b**c *d*\n");
+    }
+
+    #[test]
+    fn markdown_shortcuts_change_kind() {
+        let cases = [
+            ("# ", Kind::Heading),
+            ("## ", Kind::Subheading),
+            ("- ", Kind::Bullet),
+            ("> ", Kind::Callout { kind: CalloutKind::Note, title: String::new() }),
+            ("```", Kind::Code { lang: String::new(), file: None }),
+        ];
+        for (prefix, kind) in cases {
+            let mut e = Editor::load("P", "");
+            assert_eq!(e.page.blocks.len(), 1, "an empty page has one text block to type in");
+            typed(&mut e, 0, prefix);
+            assert_eq!(e.page.blocks[0].kind, kind, "{prefix}");
+            typed(&mut e, 0, "Hi");
+            assert_eq!(e.page.blocks[0].text, "Hi");
+        }
+    }
+
+    #[test]
+    fn insert_and_slash_add_block() {
+        let mut e = Editor::load("P", "x\n");
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        assert_eq!(e.update(Msg::Insert(Kind::Divider)), Some(1));
+        assert_eq!(kinds(&e), vec![Kind::Text, Kind::Divider]);
+        let mut e = Editor::load("P", "");
+        typed(&mut e, 0, "/");
+        assert_eq!(e.slash, Some(0));
+        e.update(Msg::SetKind(0, Kind::Heading));
+        assert_eq!((e.page.blocks[0].kind.clone(), e.page.blocks[0].text.as_str(), e.slash), (Kind::Heading, "", None));
+        typed(&mut e, 0, "/x");
+        assert_eq!(e.slash, None, "only a lone / opens the menu");
+    }
+
+    #[test]
+    fn arrows_cross_into_neighbouring_blocks() {
+        let mut e = Editor::load("P", "a\n\n| t |\n\nb\nc\n");
+        e.update(Msg::Edit(2, Action::Move(Motion::DocumentStart)));
+        assert_eq!(e.update(Msg::Arrow(2, true)), Some(0), "skips the read-only block");
+        assert_eq!(e.update(Msg::Arrow(0, false)), Some(2));
+        e.update(Msg::Edit(2, Action::Move(Motion::DocumentStart)));
+        assert_eq!(e.update(Msg::Arrow(2, false)), None, "line 1 of 2 moves within the block");
     }
 }
