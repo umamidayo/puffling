@@ -93,6 +93,18 @@ fn closes(line: &str, (c, n): (char, usize)) -> bool {
     t.len() >= n && t.chars().all(|x| x == c)
 }
 
+/// Whether `text` ends inside a fenced code block that isn't closed yet.
+pub fn fence_open(text: &str) -> bool {
+    let mut open = None;
+    for line in text.split('\n') {
+        open = match open {
+            Some(f) => (!closes(line, f)).then_some(f),
+            None => fence_of(line),
+        };
+    }
+    open.is_some()
+}
+
 pub fn parse(src: &str) -> Page {
     let crlf = src.contains("\r\n");
     let lines: Vec<&str> = src.split_inclusive('\n').collect();
@@ -144,8 +156,8 @@ fn model(norm: &str) -> Option<(Kind, String, Vec<Span>)> {
     let lines: Vec<&str> = norm.split('\n').collect();
     let one = lines.len() == 1;
     let first = lines[0];
-    if fence_of(first).is_some() {
-        let info = first.strip_prefix("```").filter(|_| !first.starts_with("````") && lines.len() >= 2)?;
+    if let Some((c, n)) = fence_of(first) {
+        let info = Some(&first[n..]).filter(|_| c == '`' && lines.len() >= 2)?;
         let (lang, file) = match info.split_once(' ') {
             None => (info.to_string(), None),
             Some((lang, rest)) => {
@@ -418,7 +430,10 @@ pub fn render(kind: &Kind, text: &str, spans: &[Span]) -> String {
         Kind::Code { lang, file } => {
             let title = file.as_ref().map(|f| format!(" title=\"{f}\"")).unwrap_or_default();
             let body = if text.is_empty() { String::new() } else { format!("{text}\n") };
-            format!("```{lang}{title}\n{body}```")
+            // Longer than any fence inside, so the code can't close its own block.
+            let inside = text.lines().filter_map(|l| fence_of(l.trim_start())).filter(|f| f.0 == '`').map(|f| f.1).max();
+            let fence = "`".repeat(inside.map_or(3, |n| n + 1));
+            format!("{fence}{lang}{title}\n{body}{fence}")
         }
         Kind::Divider => "---".into(),
         Kind::Markdown => text.into(),
@@ -451,6 +466,26 @@ pub fn serialize(page: &Page) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_containing_fences_round_trips() {
+        for (text, fence) in [("echo a\n```\necho b", "````"), ("````\nx\n````", "`````"), ("  ```", "````"), ("a ``` b", "```"), ("plain", "```")] {
+            let kind = Kind::Code { lang: "bash".into(), file: Some("a.sh".into()) };
+            let md = render(&kind, text, &[]);
+            assert!(md.starts_with(&format!("{fence}bash title=\"a.sh\"\n")), "{md}");
+            let page = parse(&md);
+            assert_eq!(page.blocks.len(), 1, "{md}");
+            assert_eq!((&page.blocks[0].kind, page.blocks[0].text.as_str()), (&kind, text));
+            assert_eq!(serialize(&page), md);
+        }
+    }
+
+    #[test]
+    fn fence_open_follows_the_fence_length() {
+        for (text, open) in [("", false), ("hi", false), ("```", true), ("```\nls", true), ("```\nls\n```", false), ("````\n```\nx", true), ("````\n```\n````", false)] {
+            assert_eq!(fence_open(text), open, "{text:?}");
+        }
+    }
 
     /// Finding: ordinary typed text must come back as an editable paragraph, not a kept-as-written box.
     #[test]
