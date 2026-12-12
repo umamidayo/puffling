@@ -354,6 +354,11 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
     }
     let (cmd, shift) = (k.modifiers.command(), k.modifiers.shift());
     let m = match k.key.as_ref() {
+        // Undo steps back one save of the page (the text editor has no undo of its own).
+        Key::Character(c) if cmd && (c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("y")) => {
+            let redo = shift || c.eq_ignore_ascii_case("y");
+            return Some(text_editor::Binding::Custom(Message::Docs(super::Msg::Undo(redo))));
+        }
         Key::Character(c) if cmd && !code => match c.to_ascii_lowercase().as_str() {
             "b" => Some(Msg::Style(i, Style::Bold)),
             "i" => Some(Msg::Style(i, Style::Italic)),
@@ -361,11 +366,6 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
             "k" => Some(Msg::LinkAsk(i)),
             _ => None,
         },
-        // Undo steps back one save of the page (the text editor has no undo of its own).
-        Key::Character(c) if cmd && (c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("y")) => {
-            let redo = shift || c.eq_ignore_ascii_case("y");
-            return Some(text_editor::Binding::Custom(Message::Docs(super::Msg::Undo(redo))));
-        }
         Key::Named(Named::Enter) if !shift && !cmd && !code => Some(Msg::Enter(i)),
         Key::Named(Named::Backspace) if !shift && !cmd => Some(Msg::Backspace(i)),
         Key::Named(Named::ArrowUp) if !shift && !cmd => Some(Msg::Arrow(i, true)),
@@ -476,6 +476,21 @@ mod tests {
     fn press(named: iced::keyboard::key::Named, status: text_editor::Status) -> text_editor::KeyPress {
         use iced::keyboard::{Key, Modifiers, key::{Code, Physical}};
         text_editor::KeyPress { key: Key::Named(named), modified_key: Key::Named(named), physical_key: Physical::Code(Code::Enter), modifiers: Modifiers::default(), text: None, status }
+    }
+
+    #[test]
+    fn ctrl_z_and_y_undo_in_every_block() {
+        use iced::keyboard::{Key, Modifiers, key::{Code, Physical}};
+        let key = |c: &str, m: Modifiers| text_editor::KeyPress { key: Key::Character(c.into()), modified_key: Key::Character(c.into()), physical_key: Physical::Code(Code::KeyZ), modifiers: m, text: None, status: text_editor::Status::Focused { is_hovered: false } };
+        let undo = |b: Option<text_editor::Binding<Message>>| match b {
+            Some(text_editor::Binding::Custom(Message::Docs(crate::app::docs::Msg::Undo(r)))) => Some(r),
+            _ => None,
+        };
+        for code in [false, true] {
+            assert_eq!(undo(bind(0, key("z", Modifiers::CTRL), code)), Some(false));
+            assert_eq!(undo(bind(0, key("y", Modifiers::CTRL), code)), Some(true));
+            assert_eq!(undo(bind(0, key("Z", Modifiers::CTRL | Modifiers::SHIFT), code)), Some(true));
+        }
     }
 
     /// iced asks every editor on the page about a key press, so only the focused one may answer.
