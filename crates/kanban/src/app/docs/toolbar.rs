@@ -62,7 +62,10 @@ pub fn view(e: &Editor) -> Element<'_, Message> {
         button(label).padding([4, 10]).style(theme::button_ghost).on_press_maybe(focus.map(|f| emsg(Msg::Style(f, s))))
     };
     let italic = Font { style: font::Style::Italic, ..Font::with_name("Segoe UI") };
-    let insert = pick_list(choices(), None::<Choice>, |c: Choice| emsg(Msg::Insert(c.1))).placeholder("+ Insert").text_size(ts(13.0)).padding([4, 8]).width(120);
+    const CODE_FILE: &str = "Code file…";
+    let mut inserts = choices();
+    inserts.push(Choice(CODE_FILE, Kind::Code { lang: String::new(), file: None }));
+    let insert = pick_list(inserts, None::<Choice>, |c: Choice| if c.0 == CODE_FILE { Message::Docs(super::Msg::PickFile) } else { emsg(Msg::Insert(c.1)) }).placeholder("+ Insert").text_size(ts(13.0)).padding([4, 8]).width(120);
     container(
         row![
             style,

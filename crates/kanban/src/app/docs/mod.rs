@@ -5,12 +5,14 @@ pub mod pages;
 pub mod spans;
 pub mod toolbar;
 
-use super::{App, Message};
+use super::{App, BoardTab, Message, Modal};
+use crate::code::{self, Lang};
 use iced::Task;
 use kanban_core::model::Author;
 use kanban_core::markdown;
 use kanban_core::ops::Op;
 use kanban_core::ops::docs::{list_docs, read_doc};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Typing is saved this long after it stops.
@@ -46,6 +48,11 @@ pub enum Msg {
     ShowTheirs,
     /// Ctrl+Z / Ctrl+Y inside a page: one save back or forward.
     Undo(bool),
+    /// Insert → Code file, and the file picked for that page (by title).
+    PickFile,
+    FilePicked(String, Option<PathBuf>),
+    /// A file dropped on the window.
+    Dropped(PathBuf),
 }
 
 fn msg(m: Msg) -> Message {
@@ -157,6 +164,23 @@ impl App {
         }
     }
 
+    /// Adds a text file to the open page as a named snippet.
+    fn add_file(&mut self, path: &std::path::Path) {
+        let Some(open) = &mut self.docs.open else { return };
+        match code::read_file(path) {
+            Ok(text) => {
+                let ext = path.extension().unwrap_or_default().to_string_lossy();
+                let lang = Lang::from_tag(&ext).unwrap_or_else(|| code::detect(&text));
+                let file = path.file_name().map(|f| f.to_string_lossy().into_owned());
+                if let Some(i) = open.insert_code(text, lang.tag().into(), file) {
+                    // Nobody is typing in it yet, so a long file starts folded.
+                    open.expanded[i] = false;
+                }
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
     pub(super) fn docs_msg(&mut self, m: Msg) -> Task<Message> {
         match m {
             // Also how a card's linked-doc icon gets here, from the Board tab.
@@ -164,7 +188,7 @@ impl App {
                 if !self.leave_doc() {
                     return Task::none();
                 }
-                self.tab = super::BoardTab::Docs;
+                self.tab = BoardTab::Docs;
                 self.filter_open = false;
                 self.layout_open = false;
                 self.open_doc(&title);
@@ -267,6 +291,26 @@ impl App {
                     open.focus = Some(f);
                     open.expanded[f] = true;
                     return iced::widget::operation::focus(editor::block_id(f));
+                }
+            }
+            Msg::PickFile => {
+                let Some(title) = self.docs.open.as_ref().map(|e| e.title.clone()) else { return Task::none() };
+                let dialog = rfd::AsyncFileDialog::new().set_title("Choose a code or text file");
+                return Task::perform(dialog.pick_file(), move |f| msg(Msg::FilePicked(title.clone(), f.map(|f| f.path().to_path_buf()))));
+            }
+            Msg::FilePicked(_, None) => {}
+            Msg::FilePicked(title, Some(path)) => {
+                if self.docs.open.as_ref().is_some_and(|e| e.title == title) {
+                    self.add_file(&path);
+                } else {
+                    self.error(format!("“{title}” isn't open any more, so the file wasn't added"));
+                }
+            }
+            Msg::Dropped(path) => {
+                if self.tab == BoardTab::Docs && self.docs.open.is_some() && matches!(self.modal, Modal::None) {
+                    self.add_file(&path);
+                } else {
+                    self.error("Open a page in Docs to add this file");
                 }
             }
             Msg::AskDelete(title) => self.docs.delete_ask = Some(title),
@@ -557,5 +601,29 @@ mod tests {
         let _ = app.update(Message::Docs(Msg::Undo(false)));
         assert_eq!(crate::app::tests::board(&app).columns[0].cards.len(), 1, "card stays");
         assert_eq!(file(&app, "A"), "v1\n");
+    }
+
+    #[test]
+    fn dropped_file_becomes_a_named_code_block() {
+        let (d, mut app) = test_app();
+        write(&mut app, "A", "intro\n");
+        let ps = d.path().join("install.ps1");
+        std::fs::write(&ps, "Get-Date\r\n").unwrap();
+        // No page open: say so, change nothing.
+        let _ = app.update(Message::Docs(Msg::Dropped(ps.clone())));
+        assert!(app.toasts.items.last().unwrap().text.contains("Open a page"));
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        let _ = app.update(Message::Docs(Msg::Open("A".into())));
+        let _ = app.update(Message::Docs(Msg::Dropped(ps.clone())));
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert_eq!(file(&app, "A"), "intro\n\n```powershell title=\"install.ps1\"\nGet-Date\n```\n");
+        // A picture is refused with a message.
+        let png = d.path().join("x.png");
+        std::fs::write(&png, b"\x89PNG\0").unwrap();
+        let _ = app.update(Message::Docs(Msg::Dropped(png)));
+        assert!(app.toasts.items.last().unwrap().text.contains("isn't a text file"));
+        // The page changed while the file dialog was open: don't put it on the wrong page.
+        let _ = app.update(Message::Docs(Msg::FilePicked("B".into(), Some(ps))));
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks.len(), 2);
     }
 }

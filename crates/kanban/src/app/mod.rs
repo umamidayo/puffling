@@ -1480,6 +1480,7 @@ impl App {
                 Some(Message::RawKey(key, modifiers))
             }
             Event::Window(window::Event::Resized(_)) => Some(Message::Window(titlebar::Msg::Resized)),
+            Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
             _ => None,
         })];
         if !self.toasts.items.is_empty() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {

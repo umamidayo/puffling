@@ -172,10 +172,57 @@ impl Editor {
         self.touch(i);
     }
 
+    /// Adds a snippet: in place of the focused block when that's an empty text block, otherwise after
+    /// it (or at the end). Returns the block to focus.
+    pub fn insert_code(&mut self, text: String, lang: String, file: Option<String>) -> Option<usize> {
+        let kind = Kind::Code { lang, file };
+        let caret = text.len();
+        let at = match self.focus.filter(|f| self.page.blocks.get(*f).is_some_and(|b| b.kind == Kind::Text && b.text.is_empty())) {
+            Some(f) => {
+                self.set_kind(f, kind);
+                f
+            }
+            None => self.insert_after_focus(Block::new(kind, "")),
+        };
+        self.set_text(at, text, Vec::new(), caret);
+        self.slash = None;
+        self.focus = Some(at);
+        Some(at)
+    }
+
+    /// A multi-line paste into ordinary text: a snippet, in place of any selection.
+    fn paste(&mut self, i: usize, text: &str) -> Option<usize> {
+        if self.contents[i].cursor().selection.is_some() {
+            self.update(Msg::Edit(i, Action::Edit(Edit::Delete)));
+        }
+        self.focus = Some(i);
+        self.insert_code(text.into(), code::detect(text).tag().into(), None)
+    }
+
+    fn insert_after_focus(&mut self, mut block: Block) -> usize {
+        let at = self.focus.map_or(self.page.blocks.len(), |f| (f + 1).min(self.page.blocks.len()));
+        if at > 0 {
+            // The separator after the block above now follows the new one.
+            block.gap = std::mem::take(&mut self.page.blocks[at - 1].gap);
+        }
+        self.insert_block(at, block);
+        at
+    }
+
     /// Returns the block that should get keyboard focus, if that changes.
     pub fn update(&mut self, m: Msg) -> Option<usize> {
         match m {
-            Msg::Edit(i, action) => {
+            Msg::Edit(i, mut action) => {
+                if let Action::Edit(Edit::Paste(s)) = &action
+                    && matches!(self.page.blocks.get(i)?.kind, Kind::Text | Kind::Heading | Kind::Subheading | Kind::Bullet)
+                {
+                    let text = s.replace("\r\n", "\n");
+                    let text = text.trim_end_matches('\n');
+                    if text.contains('\n') {
+                        return self.paste(i, text);
+                    }
+                    action = Action::Edit(Edit::Paste(text.to_string().into()));
+                }
                 let content = self.contents.get_mut(i)?;
                 self.focus = Some(i);
                 let is_edit = action.is_edit();
@@ -299,13 +346,8 @@ impl Editor {
                 return Some(i);
             }
             Msg::Insert(kind) => {
-                let at = self.focus.map_or(self.page.blocks.len(), |f| (f + 1).min(self.page.blocks.len()));
-                let mut block = Block::new(kind, "");
-                if at > 0 {
-                    block.gap = std::mem::take(&mut self.page.blocks[at - 1].gap);
-                }
-                let can_type = editable(&block.kind);
-                self.insert_block(at, block);
+                let can_type = editable(&kind);
+                let at = self.insert_after_focus(Block::new(kind, ""));
                 if can_type {
                     self.focus = Some(at);
                 }
@@ -806,5 +848,31 @@ mod tests {
         e.update(Msg::SetLang(0, crate::code::Lang::Plain));
         assert_eq!(kanban_core::markdown::serialize(&e.page), "```text\ngit status\n```\n");
         assert!(e.dirty_at.is_some());
+    }
+
+    #[test]
+    fn pasting_lines_makes_a_snippet() {
+        let paste = |s: &str| Action::Edit(Edit::Paste(std::sync::Arc::new(s.to_string())));
+        let mut e = Editor::load("P", "");
+        assert_eq!(e.update(Msg::Edit(0, paste("Get-Date\r\nGet-Item x\r\n"))), Some(0));
+        assert_eq!(e.page.blocks[0].kind, Kind::Code { lang: "powershell".into(), file: None });
+        assert_eq!(e.page.blocks[0].text, "Get-Date\nGet-Item x");
+        // Beside existing text it goes after the block, which stays as it was.
+        let mut e = Editor::load("P", "- item\n");
+        assert_eq!(e.update(Msg::Edit(0, paste("a\nb"))), Some(1));
+        assert_eq!((e.page.blocks[0].text.as_str(), e.page.blocks[1].text.as_str()), ("item", "a\nb"));
+        // Pasting over a selection replaces it.
+        let mut e = Editor::load("P", "old\n");
+        e.update(Msg::Edit(0, Action::SelectAll));
+        e.update(Msg::Edit(0, paste("a\nb")));
+        assert_eq!((e.page.blocks.len(), e.page.blocks[0].text.as_str()), (1, "a\nb"));
+        // One line, or a line copied with its line break, is ordinary text.
+        let mut e = Editor::load("P", "");
+        e.update(Msg::Edit(0, paste("just words\r\n")));
+        assert_eq!((&e.page.blocks[0].kind, e.page.blocks[0].text.as_str()), (&Kind::Text, "just words"));
+        // Inside code it's just more code.
+        let mut e = Editor::load("P", "```\nx\n```\n");
+        e.update(Msg::Edit(0, paste("a\nb")));
+        assert_eq!(e.page.blocks.len(), 1);
     }
 }

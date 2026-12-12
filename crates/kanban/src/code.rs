@@ -6,6 +6,7 @@ use iced::widget::{Space, button, rich_text, row, scrollable, span, text};
 use iced::{Alignment, Element, Fill, Font, Padding, Theme};
 use std::fmt;
 use std::ops::Range;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -480,6 +481,32 @@ pub fn format(t: &Tok, _: &Theme) -> highlighter::Format<Font> {
     highlighter::Format { color: Some(color(*t)), font: None }
 }
 
+/// shortcut: every autosave logs the page's whole text for undo, so bigger files need a smaller undo record first.
+const MAX_FILE: u64 = 200 * 1024;
+
+/// A text file's contents with `\n` line endings and without its final line break; the error is shown to the user.
+pub fn read_file(path: &Path) -> Result<String, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let fail = |e: std::io::Error| format!("Couldn't read “{name}”: {e}");
+    if std::fs::metadata(path).map_err(fail)?.len() > MAX_FILE {
+        return Err(format!("“{name}” is too big for a page (over 200 KB)"));
+    }
+    let bytes = std::fs::read(path).map_err(fail)?;
+    // Windows PowerShell's `>` writes UTF-16.
+    let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
+        String::from_utf16(&units).ok().filter(|_| b.len() % 2 == 0)
+    };
+    let text = match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        b => std::str::from_utf8(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok().map(str::to_string),
+    };
+    let text = text.filter(|t| !t.contains('\0')).ok_or_else(|| format!("“{name}” isn't a text file"))?;
+    let text = text.replace("\r\n", "\n");
+    Ok(text.strip_suffix('\n').map(str::to_string).unwrap_or(text))
+}
+
 /// Snippets longer than this start folded.
 pub const FOLD: usize = 20;
 /// Code text size, before the text-size preference.
@@ -638,5 +665,19 @@ mod tests {
         assert_eq!(h.current_line(), 0);
         assert!(h.highlight_line("a").next().is_none());
         assert!(h.highlight_line("b").next().is_none(), "the comment is no longer open");
+    }
+
+    #[test]
+    fn reads_utf8_and_utf16_and_refuses_binary() {
+        let d = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| { let p = d.path().join(name); std::fs::write(&p, bytes).unwrap(); p };
+        let le: Vec<u8> = [0xFF, 0xFE].into_iter().chain("Write-Host 'é'\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain("a\nb".encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        assert_eq!(read_file(&file("a.ps1", &le)).unwrap(), "Write-Host 'é'");
+        assert_eq!(read_file(&file("b.txt", &be)).unwrap(), "a\nb");
+        assert_eq!(read_file(&file("c.sh", b"\xEF\xBB\xBFls\r\n\r\n")).unwrap(), "ls\n");
+        assert!(read_file(&file("d.png", b"\x89PNG\r\n\x1a\n\0\0")).unwrap_err().contains("isn't a text file"));
+        assert!(read_file(&file("e.log", &vec![b'x'; 201 * 1024])).unwrap_err().contains("too big"));
+        assert!(read_file(&d.path().join("missing.txt")).is_err());
     }
 }
