@@ -714,7 +714,9 @@ impl App {
         if let Some(card) = self.card(&id).cloned() {
             self.selected = Some(id.clone());
             self.editing = Editing::None;
-            self.modal = Modal::CardEditor(card_editor::State::new(&card, self.card_history(&id)));
+            let mut state = card_editor::State::new(&card, self.card_history(&id));
+            state.pages = self.docs.pages.clone();
+            self.modal = Modal::CardEditor(state);
         }
     }
 
@@ -734,6 +736,7 @@ impl App {
                 None => s.draft.tags.push(t),
             },
             Msg::SetColor(c) => s.draft.color = c,
+            Msg::SetLinkedDoc(d) => s.draft.linked_doc = d,
             Msg::Due(v) => s.due_text = v,
             Msg::CheckToggle(i) => {
                 if let Some(item) = s.draft.checklist.get_mut(i) {

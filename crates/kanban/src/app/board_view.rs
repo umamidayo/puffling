@@ -763,6 +763,10 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         let label = due.strftime("%b %-d").to_string();
         right = right.push(container(text(label).size(ts(10.0)).color(c)).padding([1, 7]).style(theme::count_pill(tok().bg, c)));
     }
+    if let Some(doc) = &card.linked_doc {
+        let open = button(icons::ui("file-text", 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(super::docs::Msg::Open(doc.clone())));
+        right = right.push(tooltip(open, container(text(doc.as_str()).size(ts(12.0))).padding([4, 8]).style(theme::toast(false)), tooltip::Position::Top));
+    }
     if !card.comments.is_empty() {
         right = right.push(row![icons::ui("message-square", 11.0, SOFT), text(card.comments.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));
     }

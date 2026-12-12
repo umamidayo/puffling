@@ -132,8 +132,12 @@ impl App {
 
     pub(super) fn docs_msg(&mut self, m: Msg) -> Task<Message> {
         match m {
+            // Also how a card's linked-doc icon gets here, from the Board tab.
             Msg::Open(title) => {
                 self.flush_doc();
+                self.tab = super::BoardTab::Docs;
+                self.filter_open = false;
+                self.layout_open = false;
                 self.open_doc(&title);
             }
             Msg::New => {

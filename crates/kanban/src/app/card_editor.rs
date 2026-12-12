@@ -1,7 +1,7 @@
 //! The card editor dialog.
 use super::Message;
 use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text, text_editor, text_input};
+use iced::widget::{Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Padding};
 use jiff::civil::Date;
 use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE};
@@ -19,7 +19,11 @@ pub struct State {
     pub inline_new: Option<(EntryKind, String)>,
     /// Newest first: (text, when).
     pub history: Vec<(String, String)>,
+    /// The board's doc pages, for "Linked doc".
+    pub pages: Vec<String>,
 }
+
+const NO_PAGE: &str = "No page";
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -29,6 +33,7 @@ pub enum Msg {
     SetPriority(Option<String>),
     ToggleTag(String),
     SetColor(Option<String>),
+    SetLinkedDoc(Option<String>),
     Due(String),
     CheckToggle(usize),
     CheckText(usize, String),
@@ -58,6 +63,7 @@ impl State {
             new_check: String::new(),
             inline_new: None,
             history,
+            pages: Vec::new(),
         }
     }
 
@@ -95,7 +101,7 @@ pub fn save_ops(original: &Card, draft: &Card) -> Option<Op> {
         card_type: diff(&original.card_type, &draft.card_type),
         priority: diff(&original.priority, &draft.priority),
         color: diff(&original.color, &draft.color),
-        linked_doc: None,
+        linked_doc: diff(&original.linked_doc, &draft.linked_doc),
         tags: diff(&original.tags, &draft.tags),
         due: diff(&original.due, &draft.due),
         checklist: diff(&original.checklist, &draft.checklist),
@@ -121,6 +127,16 @@ pub fn ago(at: jiff::Timestamp) -> String {
 
 fn card_msg(m: Msg) -> Message {
     Message::Card(m)
+}
+
+fn linked_doc(s: &State) -> Element<'_, Message> {
+    let options: Vec<String> = std::iter::once(NO_PAGE.to_string()).chain(s.pages.iter().cloned()).collect();
+    let selected = Some(s.draft.linked_doc.clone().unwrap_or_else(|| NO_PAGE.into()));
+    pick_list(options, selected, |p: String| card_msg(Msg::SetLinkedDoc((p != NO_PAGE).then_some(p))))
+        .text_size(ts(13.0))
+        .padding([5, 8])
+        .width(260)
+        .into()
 }
 
 fn label(t: &str) -> Element<'_, Message> {
@@ -193,6 +209,7 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
         label("PRIORITY"), pri,
         label("TAGS"), tags,
         row![column![label("DUE"), due].spacing(6), column![label("COLOR"), colors.wrap()].spacing(6).width(Fill)].spacing(24),
+        column![label("LINKED DOC"), linked_doc(s)].spacing(6),
     ]
     .spacing(8);
 
@@ -381,6 +398,33 @@ mod tests {
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         assert_eq!(board(&app).columns[0].cards[0].title, "a");
         assert!(matches!(app.modal, Modal::None));
+    }
+
+    #[test]
+    fn card_editor_sets_linked_doc() {
+        let (_d, mut app) = test_app();
+        app.run_op(Op::WriteDoc { title: "Guide".into(), text: Some("x".into()) }).unwrap();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id.clone());
+        let Modal::CardEditor(s) = &app.modal else { panic!() };
+        assert_eq!(s.pages, vec!["Guide".to_string()]);
+        let _ = app.update(Message::Card(Msg::SetLinkedDoc(Some("Guide".into()))));
+        let _ = app.update(Message::Card(Msg::Save));
+        assert_eq!(app.card(&id).unwrap().linked_doc.as_deref(), Some("Guide"));
+        app.open_card(id.clone());
+        let _ = app.update(Message::Card(Msg::SetLinkedDoc(None)));
+        let _ = app.update(Message::Card(Msg::Save));
+        assert_eq!(app.card(&id).unwrap().linked_doc, None);
+    }
+
+    #[test]
+    fn linked_doc_icon_opens_page() {
+        let (_d, mut app) = test_app();
+        app.run_op(Op::WriteDoc { title: "Guide".into(), text: Some("x".into()) }).unwrap();
+        assert_eq!(app.tab, crate::app::BoardTab::Board);
+        let _ = app.update(Message::Docs(crate::app::docs::Msg::Open("Guide".into())));
+        assert_eq!(app.tab, crate::app::BoardTab::Docs);
+        assert_eq!(app.docs.open.as_ref().map(|e| e.title.as_str()), Some("Guide"));
     }
 
     #[test]
