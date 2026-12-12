@@ -1,0 +1,577 @@
+//! Code snippets: languages, colouring and how they're drawn.
+#![allow(dead_code)] // TEMP: used from Task 3
+use crate::theme::{resolve, tok};
+use iced::advanced::text::highlighter::{self, Highlighter};
+use iced::{Font, Theme};
+use std::fmt;
+use std::ops::Range;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    PowerShell,
+    Bash,
+    Git,
+    Rust,
+    Json,
+    Python,
+    JavaScript,
+    Sql,
+    Yaml,
+    Plain,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 10] =
+        [Lang::PowerShell, Lang::Bash, Lang::Git, Lang::Rust, Lang::Json, Lang::Python, Lang::JavaScript, Lang::Sql, Lang::Yaml, Lang::Plain];
+
+    /// The word written after the fence.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Lang::PowerShell => "powershell",
+            Lang::Bash => "bash",
+            Lang::Git => "git",
+            Lang::Rust => "rust",
+            Lang::Json => "json",
+            Lang::Python => "python",
+            Lang::JavaScript => "javascript",
+            Lang::Sql => "sql",
+            Lang::Yaml => "yaml",
+            Lang::Plain => "text",
+        }
+    }
+
+    /// The language a fence tag or file extension names.
+    pub fn from_tag(tag: &str) -> Option<Lang> {
+        Some(match tag.to_ascii_lowercase().as_str() {
+            "powershell" | "ps1" | "psm1" | "pwsh" => Lang::PowerShell,
+            "bash" | "sh" | "shell" | "zsh" => Lang::Bash,
+            "git" | "diff" => Lang::Git,
+            "rust" | "rs" => Lang::Rust,
+            "json" | "jsonc" => Lang::Json,
+            "python" | "py" => Lang::Python,
+            "javascript" | "js" | "mjs" | "ts" | "jsx" | "tsx" | "typescript" => Lang::JavaScript,
+            "sql" => Lang::Sql,
+            "yaml" | "yml" => Lang::Yaml,
+            "text" | "txt" => Lang::Plain,
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for Lang {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Lang::PowerShell => "PowerShell",
+            Lang::Bash => "Bash",
+            Lang::Git => "Git",
+            Lang::Rust => "Rust",
+            Lang::Json => "JSON",
+            Lang::Python => "Python",
+            Lang::JavaScript => "JavaScript",
+            Lang::Sql => "SQL",
+            Lang::Yaml => "YAML",
+            Lang::Plain => "Plain text",
+        })
+    }
+}
+
+/// How to colour a snippet: its tag, or a guess when it has none. An unknown tag isn't guessed over.
+pub fn lang_for(tag: &str, text: &str) -> Lang {
+    if tag.is_empty() { detect(text) } else { Lang::from_tag(tag).unwrap_or(Lang::Plain) }
+}
+
+/// PowerShell's usual command verbs, so `my-app` isn't taken for a command.
+const VERBS: &[&str] = &[
+    "add", "clear", "compare", "compress", "connect", "convert", "convertfrom", "convertto", "copy", "disable", "disconnect", "enable", "enter", "exit",
+    "expand", "export", "find", "foreach", "format", "get", "group", "import", "install", "invoke", "join", "measure", "move", "new", "out", "pop", "push",
+    "read", "receive", "register", "remove", "rename", "resolve", "restart", "resume", "save", "select", "send", "set", "show", "sort", "split", "start",
+    "stop", "suspend", "test", "undo", "uninstall", "unregister", "update", "use", "wait", "where", "write",
+];
+
+/// `Get-Item`: a known verb, a dash and a name.
+fn is_command(word: &str) -> bool {
+    word.split_once('-').is_some_and(|(verb, noun)| VERBS.contains(&verb.to_ascii_lowercase().as_str()) && noun.starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// The language a piece of text looks like, from its first 50 lines. `Plain` when nothing fits.
+pub fn detect(text: &str) -> Lang {
+    let lines: Vec<&str> = text.lines().take(50).map(str::trim).filter(|l| !l.is_empty()).collect();
+    let Some(first) = lines.first() else { return Lang::Plain };
+    let any = |f: &dyn Fn(&str) -> bool| lines.iter().any(|l| f(l));
+    let starts = |l: &str, p: &[&str]| p.iter().any(|p| l.starts_with(p));
+
+    if let Some(shebang) = first.strip_prefix("#!") {
+        return if shebang.contains("python") {
+            Lang::Python
+        } else if shebang.contains("pwsh") {
+            Lang::PowerShell
+        } else if shebang.contains("node") {
+            Lang::JavaScript
+        } else {
+            Lang::Bash
+        };
+    }
+    if any(&|l| starts(l, &["diff --git ", "@@ "])) || lines.iter().all(|l| starts(l, &["git ", "#"])) && any(&|l| l.starts_with("git ")) {
+        return Lang::Git;
+    }
+    // Checked by shape: parsing a large file on every redraw would be slow.
+    let mut open = text.trim().chars().filter(|c| !c.is_whitespace());
+    let last = text.trim_end().chars().last();
+    if let (Some(a), Some(b)) = (open.next(), open.next())
+        && (a == '{' && "\"}".contains(b) && last == Some('}') || a == '[' && ("{\"]-".contains(b) || b.is_ascii_digit()) && last == Some(']'))
+    {
+        return Lang::Json;
+    }
+    let lower = |l: &str| l.to_ascii_lowercase();
+    if any(&|l| {
+        let word = |w: &str| is_command(w);
+        l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(word)
+            || lower(l).contains("$env:")
+            || starts(&lower(l), &["param(", "param ("])
+            || l.starts_with('$') && l.contains(" = ")
+    }) {
+        return Lang::PowerShell;
+    }
+    if any(&|l| starts(l, &["fn ", "pub ", "impl ", "#["]) || l.contains("let mut ") || l.starts_with("use ") && l.contains("::")) {
+        return Lang::Rust;
+    }
+    if any(&|l| {
+        starts(l, &["def ", "class "]) && l.ends_with(':')
+            || l.starts_with("elif ")
+            || starts(l, &["import ", "from "]) && l.contains("import ") && !l.contains([';', '"', '\'']) && l.split_whitespace().count() <= 4
+    }) {
+        return Lang::Python;
+    }
+    if any(&|l| starts(l, &["const ", "let "]) && l.contains(" = ") || l.starts_with("function ") && l.contains('(') || l.contains("=> ") || l.contains("require(")) {
+        return Lang::JavaScript;
+    }
+    let all = lower(&lines.join(" "));
+    if any(&|l| {
+        let l = lower(l);
+        starts(&l, &["insert into ", "create table ", "delete from "]) || l.starts_with("select ") && all.contains(" from ") || l.starts_with("update ") && all.contains(" set ")
+    }) {
+        return Lang::Sql;
+    }
+    if any(&|l| starts(l, &["sudo ", "apt ", "cd ", "export ", "echo ", "npm ", "cargo ", "git ", "./"])) {
+        return Lang::Bash;
+    }
+    let key = |l: &str| yaml_key(l).is_some();
+    if any(&key) && lines.iter().all(|l| key(l) || starts(l, &["- ", "#"])) {
+        return Lang::Yaml;
+    }
+    Lang::Plain
+}
+
+/// Where a YAML line's `key` sits, if it has one.
+fn yaml_key(line: &str) -> Option<Range<usize>> {
+    let start = line.len() - line.trim_start_matches([' ', '-']).len();
+    let rest = &line[start..];
+    let n = rest.find(": ").or_else(|| rest.trim_end().strip_suffix(':').map(str::len))?;
+    (n > 0 && !rest[..n].contains([' ', '"', '\'', '#', '{', '[', ':'])).then_some(start..start + n)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tok {
+    Comment,
+    Str,
+    Number,
+    Keyword,
+    Variable,
+    Flag,
+    Added,
+    Removed,
+}
+
+/// What a line leaves open for the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Carry {
+    #[default]
+    None,
+    BlockComment,
+    /// A multi-line string, with what closes it.
+    Quote(&'static str),
+}
+
+#[derive(Default)]
+struct Rules {
+    line: &'static str,
+    /// The line comment only counts at the start of a word (`a#b` isn't one).
+    line_at_word: bool,
+    block: Option<(&'static str, &'static str)>,
+    long: &'static [(&'static str, &'static str)],
+    quotes: &'static str,
+    words: &'static [&'static str],
+    ignore_case: bool,
+    vars: bool,
+    flags: bool,
+}
+
+fn rules(lang: Lang) -> Rules {
+    match lang {
+        Lang::PowerShell => Rules {
+            line: "#",
+            block: Some(("<#", "#>")),
+            long: &[("@\"", "\"@"), ("@'", "'@")],
+            quotes: "\"'",
+            words: &[
+                "if", "else", "elseif", "foreach", "for", "while", "do", "until", "function", "param", "return", "try", "catch", "finally", "throw", "switch", "in", "begin",
+                "process", "end", "break", "continue",
+            ],
+            ignore_case: true,
+            vars: true,
+            flags: true,
+            ..Rules::default()
+        },
+        Lang::Bash => Rules {
+            line: "#",
+            line_at_word: true,
+            quotes: "\"'",
+            words: &[
+                "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case", "esac", "function", "return", "export", "local", "sudo", "cd", "echo",
+                "exit", "set", "source",
+            ],
+            vars: true,
+            flags: true,
+            ..Rules::default()
+        },
+        Lang::Git => Rules { line: "#", line_at_word: true, quotes: "\"'", words: &["git"], flags: true, ..Rules::default() },
+        Lang::Rust => Rules {
+            line: "//",
+            block: Some(("/*", "*/")),
+            quotes: "\"",
+            words: &[
+                "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop",
+                "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
+            ],
+            ..Rules::default()
+        },
+        Lang::Json => Rules { quotes: "\"", words: &["true", "false", "null"], ..Rules::default() },
+        Lang::Python => Rules {
+            line: "#",
+            long: &[("\"\"\"", "\"\"\""), ("'''", "'''")],
+            quotes: "\"'",
+            words: &[
+                "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
+                "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "True", "False", "None", "self",
+            ],
+            ..Rules::default()
+        },
+        Lang::JavaScript => Rules {
+            line: "//",
+            block: Some(("/*", "*/")),
+            long: &[("`", "`")],
+            quotes: "\"'",
+            words: &[
+                "async", "await", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do", "else", "export", "extends", "false", "finally", "for",
+                "from", "function", "if", "import", "in", "instanceof", "interface", "let", "new", "null", "of", "return", "super", "switch", "this", "throw", "true", "try",
+                "type", "typeof", "undefined", "var", "while", "yield",
+            ],
+            ..Rules::default()
+        },
+        Lang::Sql => Rules {
+            line: "--",
+            block: Some(("/*", "*/")),
+            quotes: "'\"",
+            words: &[
+                "select", "from", "where", "and", "or", "not", "insert", "into", "values", "update", "set", "delete", "create", "table", "index", "view", "drop", "alter", "add",
+                "join", "left", "right", "inner", "outer", "full", "on", "as", "group", "by", "order", "having", "limit", "offset", "union", "all", "distinct", "case", "when",
+                "then", "else", "end", "null", "is", "in", "like", "between", "exists", "primary", "key", "foreign", "references", "default", "asc", "desc", "with", "begin",
+                "commit", "rollback",
+            ],
+            ignore_case: true,
+            ..Rules::default()
+        },
+        Lang::Yaml => Rules { line: "#", line_at_word: true, quotes: "\"'", words: &["true", "false", "null"], ..Rules::default() },
+        Lang::Plain => Rules::default(),
+    }
+}
+
+/// The end of `close` in `s`, skipping escaped characters.
+fn find_close(s: &str, close: &str, escape: Option<char>) -> Option<usize> {
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if Some(c) == escape {
+            chars.next();
+        } else if s[i..].starts_with(close) {
+            return Some(i + close.len());
+        }
+    }
+    None
+}
+
+/// The length of the leading run of characters `f` accepts.
+fn run(s: &str, f: impl Fn(char) -> bool) -> usize {
+    s.find(|c| !f(c)).unwrap_or(s.len())
+}
+
+/// Coloured pieces of one line, in order, and what it leaves open.
+pub fn tokenize(lang: Lang, carry: Carry, line: &str) -> (Vec<(Range<usize>, Tok)>, Carry) {
+    let mut out = Vec::new();
+    if lang == Lang::Plain {
+        return (out, Carry::None);
+    }
+    let r = rules(lang);
+    let escape = if lang == Lang::PowerShell { '`' } else { '\\' };
+    let mut i = 0;
+    let open = match carry {
+        Carry::None => None,
+        Carry::BlockComment => r.block.map(|b| (b.1, Tok::Comment, None)),
+        Carry::Quote(q) => Some((q, Tok::Str, Some(escape))),
+    };
+    if let Some((close, tok, esc)) = open {
+        let end = find_close(line, close, esc);
+        i = end.unwrap_or(line.len());
+        if i > 0 {
+            out.push((0..i, tok));
+        }
+        if end.is_none() {
+            return (out, carry);
+        }
+    } else if lang == Lang::Git && !line.is_empty() {
+        let whole = match line.as_bytes()[0] {
+            b'+' => Some(Tok::Added),
+            b'-' => Some(Tok::Removed),
+            _ => ["@@", "diff ", "index "].iter().any(|p| line.starts_with(p)).then_some(Tok::Keyword),
+        };
+        if let Some(t) = whole {
+            return (vec![(0..line.len(), t)], Carry::None);
+        }
+    } else if lang == Lang::Yaml
+        && let Some(key) = yaml_key(line)
+    {
+        i = key.end;
+        out.push((key, Tok::Variable));
+    }
+
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut after_git = false;
+    while let Some(c) = line[i..].chars().next() {
+        let rest = &line[i..];
+        let prev = line[..i].chars().next_back();
+        let at_word = prev.is_none_or(char::is_whitespace);
+
+        if let Some((open, close)) = r.block.filter(|b| rest.starts_with(b.0)) {
+            let Some(n) = find_close(&rest[open.len()..], close, None) else {
+                out.push((i..line.len(), Tok::Comment));
+                return (out, Carry::BlockComment);
+            };
+            out.push((i..i + open.len() + n, Tok::Comment));
+            i += open.len() + n;
+            continue;
+        }
+        if !r.line.is_empty() && rest.starts_with(r.line) && (at_word || !r.line_at_word) {
+            out.push((i..line.len(), Tok::Comment));
+            break;
+        }
+        if let Some((open, close)) = r.long.iter().find(|l| rest.starts_with(l.0)) {
+            let Some(n) = find_close(&rest[open.len()..], close, Some(escape)) else {
+                out.push((i..line.len(), Tok::Str));
+                return (out, Carry::Quote(close));
+            };
+            out.push((i..i + open.len() + n, Tok::Str));
+            i += open.len() + n;
+            continue;
+        }
+        // `don't` in YAML isn't a string.
+        if r.quotes.contains(c) && !(lang == Lang::Yaml && prev.is_some_and(char::is_alphanumeric)) {
+            // Single quotes take everything literally, except in Python and JavaScript.
+            let esc = (c == '"' || matches!(lang, Lang::Python | Lang::JavaScript)).then_some(escape);
+            let end = i + 1 + find_close(&rest[1..], &rest[..1], esc).unwrap_or(rest.len() - 1);
+            let key = lang == Lang::Json && line[end..].trim_start().starts_with(':');
+            out.push((i..end, if key { Tok::Variable } else { Tok::Str }));
+            i = end;
+            continue;
+        }
+        if r.vars && c == '$' {
+            let n = if rest[1..].starts_with('{') {
+                rest.find('}').map_or(rest.len(), |n| n + 1)
+            } else {
+                let mut n = 1 + run(&rest[1..], word_char);
+                // `$env:PATH`
+                if lang == Lang::PowerShell && n > 1 && rest[n..].strip_prefix(':').is_some_and(|s| s.starts_with(word_char)) {
+                    n += 1 + run(&rest[n + 1..], word_char);
+                }
+                n
+            };
+            if n > 1 {
+                out.push((i..i + n, Tok::Variable));
+            }
+            i += n;
+            continue;
+        }
+        if r.flags && c == '-' && at_word && rest.trim_start_matches('-').starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let n = run(rest, |c| word_char(c) || c == '-');
+            out.push((i..i + n, Tok::Flag));
+            i += n;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let n = run(rest, |c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+            out.push((i..i + n, Tok::Number));
+            i += n;
+            continue;
+        }
+        if word_char(c) {
+            let dashes = matches!(lang, Lang::PowerShell | Lang::Git);
+            let n = run(rest, |c| word_char(c) || dashes && c == '-');
+            let word = &rest[..n];
+            let known = r.words.iter().any(|w| if r.ignore_case { w.eq_ignore_ascii_case(word) } else { *w == word });
+            if known && prev != Some('.') || after_git || lang == Lang::PowerShell && is_command(word) {
+                out.push((i..i + n, Tok::Keyword));
+            }
+            after_git = lang == Lang::Git && word == "git";
+            i += n;
+            continue;
+        }
+        i += c.len_utf8();
+    }
+    (out, Carry::None)
+}
+
+/// Colours code for iced's text editor, line by line.
+pub struct CodeHl {
+    lang: Lang,
+    /// What each line seen so far starts with; the last one is for the next line to colour.
+    carry: Vec<Carry>,
+}
+
+impl Highlighter for CodeHl {
+    type Settings = Lang;
+    type Highlight = Tok;
+    type Iterator<'a> = std::vec::IntoIter<(Range<usize>, Tok)>;
+
+    fn new(lang: &Lang) -> Self {
+        CodeHl { lang: *lang, carry: vec![Carry::None] }
+    }
+
+    fn update(&mut self, lang: &Lang) {
+        *self = CodeHl::new(lang);
+    }
+
+    fn change_line(&mut self, line: usize) {
+        self.carry.truncate(line + 1);
+    }
+
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        let (tokens, next) = tokenize(self.lang, self.carry.last().copied().unwrap_or_default(), line);
+        self.carry.push(next);
+        tokens.into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.carry.len() - 1
+    }
+}
+
+fn color(t: Tok) -> iced::Color {
+    match t {
+        Tok::Comment => tok().muted,
+        Tok::Str | Tok::Added => resolve("green"),
+        Tok::Number => resolve("orange"),
+        Tok::Keyword => resolve("violet"),
+        Tok::Variable => resolve("blue"),
+        Tok::Flag => resolve("cyan"),
+        Tok::Removed => resolve("red"),
+    }
+}
+
+pub fn format(t: &Tok, _: &Theme) -> highlighter::Format<Font> {
+    highlighter::Format { color: Some(color(*t)), font: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_common_languages() {
+        let cases = [
+            ("Get-ChildItem $env:TEMP -Recurse", Lang::PowerShell),
+            ("$x = 1\nWrite-Host $x", Lang::PowerShell),
+            ("#!/usr/bin/env python\nprint(1)", Lang::Python),
+            ("#!/bin/sh\nls", Lang::Bash),
+            ("cd src\nnpm install", Lang::Bash),
+            ("git checkout -b x\ngit push", Lang::Git),
+            ("diff --git a/x b/x\n+new\n-old", Lang::Git),
+            ("fn main() {\n    let mut x = 1;\n}", Lang::Rust),
+            ("{\"a\": [1, 2]}", Lang::Json),
+            ("def f(x):\n    return x", Lang::Python),
+            ("const a = () => 1;", Lang::JavaScript),
+            ("SELECT * FROM cards WHERE id = 1", Lang::Sql),
+            ("name: build\non:\n  - push", Lang::Yaml),
+            ("Dear team,\nplease read this.\n", Lang::Plain),
+            ("Note: call Sam\nthen go home", Lang::Plain),
+            ("", Lang::Plain),
+        ];
+        for (text, want) in cases { assert_eq!(detect(text), want, "{text}"); }
+    }
+
+    #[test]
+    fn tags_and_aliases() {
+        for l in Lang::ALL { assert_eq!(Lang::from_tag(l.tag()), Some(l)); }
+        assert_eq!(Lang::from_tag("PS1"), Some(Lang::PowerShell));
+        assert_eq!(Lang::from_tag("toml"), None);
+        assert_eq!(lang_for("toml", "git status"), Lang::Plain, "an unknown tag isn't guessed over");
+        assert_eq!(lang_for("", "git status"), Lang::Git);
+    }
+
+    /// (text, token) pairs of one line.
+    fn toks(lang: Lang, line: &str) -> Vec<(&str, Tok)> {
+        tokenize(lang, Carry::None, line).0.into_iter().map(|(r, t)| (&line[r], t)).collect()
+    }
+
+    #[test]
+    fn powershell_tokens() {
+        assert_eq!(toks(Lang::PowerShell, "Get-Item $env:TEMP -Force \"a # b\" 42 # hi"), vec![
+            ("Get-Item", Tok::Keyword), ("$env:TEMP", Tok::Variable), ("-Force", Tok::Flag),
+            ("\"a # b\"", Tok::Str), ("42", Tok::Number), ("# hi", Tok::Comment),
+        ]);
+    }
+
+    #[test]
+    fn other_language_tokens() {
+        assert_eq!(toks(Lang::Json, r#"{"a": "b", "n": true}"#), vec![("\"a\"", Tok::Variable), ("\"b\"", Tok::Str), ("\"n\"", Tok::Variable), ("true", Tok::Keyword)]);
+        assert_eq!(toks(Lang::Rust, "fn f<'a>() {} // x"), vec![("fn", Tok::Keyword), ("// x", Tok::Comment)]);
+        assert_eq!(toks(Lang::Git, "+added"), vec![("+added", Tok::Added)]);
+        assert_eq!(toks(Lang::Sql, "select 1 -- x"), vec![("select", Tok::Keyword), ("1", Tok::Number), ("-- x", Tok::Comment)]);
+        assert_eq!(toks(Lang::Bash, "echo \"$HOME\" --all"), vec![("echo", Tok::Keyword), ("\"$HOME\"", Tok::Str), ("--all", Tok::Flag)]);
+        assert!(toks(Lang::Plain, "if 1 # x").is_empty());
+    }
+
+    #[test]
+    fn comments_and_strings_carry_over_lines() {
+        let (t, c) = tokenize(Lang::PowerShell, Carry::None, "<# start");
+        assert_eq!((t, c), (vec![(0..8, Tok::Comment)], Carry::BlockComment));
+        let (t, c) = tokenize(Lang::PowerShell, c, "end #> Get-Date");
+        assert_eq!((t, c), (vec![(0..6, Tok::Comment), (7..15, Tok::Keyword)], Carry::None));
+        assert_eq!(tokenize(Lang::Python, Carry::None, "x = \"\"\"doc").1, Carry::Quote("\"\"\""));
+        assert_eq!(tokenize(Lang::Bash, Carry::None, "echo \"open").1, Carry::None, "an ordinary string ends with its line");
+    }
+
+    #[test]
+    fn tokens_are_in_order_and_on_char_boundaries() {
+        let nasty = ["é\"ü", "$é-ñ #한글", "\"한글 😀", "😀'x\\", "-", "$", "`", "<#é", "\\", "/*é", "\"\"\"😀", "@\"é", "1é2", "é: \"😀\"", "+é"];
+        for lang in Lang::ALL {
+            for carry in [Carry::None, Carry::BlockComment, Carry::Quote("\"\"\"")] {
+                for line in nasty {
+                    let mut last = 0;
+                    for (r, _) in tokenize(lang, carry, line).0 {
+                        assert!(r.start >= last && r.start < r.end && line.get(r.clone()).is_some(), "{lang:?} {carry:?} {line:?} {r:?}");
+                        last = r.end;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn highlighter_recolours_from_the_changed_line() {
+        let mut h = CodeHl::new(&Lang::PowerShell);
+        assert_eq!(h.highlight_line("<# a").collect::<Vec<_>>(), vec![(0..4, Tok::Comment)]);
+        assert_eq!(h.highlight_line("b").collect::<Vec<_>>(), vec![(0..1, Tok::Comment)]);
+        h.change_line(0);
+        assert_eq!(h.current_line(), 0);
+        assert!(h.highlight_line("a").next().is_none());
+        assert!(h.highlight_line("b").next().is_none(), "the comment is no longer open");
+    }
+}

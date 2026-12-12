@@ -157,7 +157,7 @@ fn model(norm: &str) -> Option<(Kind, String, Vec<Span>)> {
     let one = lines.len() == 1;
     let first = lines[0];
     if let Some((c, n)) = fence_of(first) {
-        let info = Some(&first[n..]).filter(|_| c == '`' && lines.len() >= 2)?;
+        let info = (c == '`' && lines.len() >= 2).then(|| &first[n..])?;
         let (lang, file) = match info.split_once(' ') {
             None => (info.to_string(), None),
             Some((lang, rest)) => {
