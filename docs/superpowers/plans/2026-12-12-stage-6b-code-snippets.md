@@ -44,7 +44,8 @@
 - Modify: `crates/kanban-core/src/markdown.rs` (`model`, `render`, tests)
 
 **Interfaces:**
-- Produces: `render(&Kind::Code{..}, text, &[])` uses a fence one backtick longer than the longest backtick run that starts a line of `text`, and at least three. `parse` models such fences as `Kind::Code`.
+- Produces: `render(&Kind::Code{..}, text, &[])` uses a fence one backtick longer than the longest backtick run that starts a line of `text`, and at least three (leading spaces before the run still count). `parse` models such fences as `Kind::Code`.
+- Produces: `pub fn fence_open(text: &str) -> bool`: whether `text` ends inside a fenced block that isn't closed yet, using the same `fence_of` / `closes` rules as `parse`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -61,9 +62,16 @@ fn code_containing_fences_round_trips() {
         assert_eq!(serialize(&page), md);
     }
 }
+
+#[test]
+fn fence_open_follows_the_fence_length() {
+    for (text, open) in [("", false), ("hi", false), ("```", true), ("```\nls", true), ("```\nls\n```", false), ("````\n```\nx", true), ("````\n```\n````", false)] {
+        assert_eq!(fence_open(text), open, "{text:?}");
+    }
+}
 ```
 
-- [ ] **Step 2: Run it.** `cargo test -p kanban-core code_containing_fences` — Expected: FAIL on the fence length.
+- [ ] **Step 2: Run it.** `cargo test -p kanban-core fence` — Expected: fails to compile (`fence_open`); with a stub returning `false`, both tests FAIL.
 - [ ] **Step 3: Implement.** In `model`, accept any backtick fence (`fence_of(first)` with `` ` ``) and strip its `n` backticks to get the info string; `~~~` fences stay opaque. The existing `render(model) == norm` check in `classify` still rejects hand-written fences that are longer than they need to be, so those stay byte-identical as Markdown blocks.
 - [ ] **Step 4: Run** `cargo test -p kanban-core` — Expected: all pass, including `untouched_page_is_byte_identical`.
 - [ ] **Step 5: Commit** — `fix(core): code blocks may contain fences`
@@ -273,6 +281,14 @@ fn showing_code_never_changes_the_file() {
 }
 
 #[test]
+fn choosing_code_again_keeps_language_and_file_name() {
+    let src = "```powershell title=\"a.ps1\"\nGet-Date\n```\n";
+    let mut e = Editor::load("P", src);
+    e.update(Msg::SetKind(0, Kind::Code { lang: String::new(), file: None }));
+    assert_eq!(kanban_core::markdown::serialize(&e.page), src);
+}
+
+#[test]
 fn picking_a_language_saves_its_tag() {
     let mut e = Editor::load("P", "```\ngit status\n```\n");
     e.update(Msg::SetLang(0, crate::code::Lang::Plain));
@@ -289,6 +305,7 @@ fn picking_a_language_saves_its_tag() {
   - The header's `pick_list` shows `lang_for(tag, text)`. An unknown tag (`toml`) shows as the pick list's placeholder, with nothing selected.
   - `Msg::Copy(i)` does nothing in `Editor::update`; `docs_msg` returns `iced::clipboard::write(text)` for it, as `connect.rs` does.
   - After undo, the refocused block is expanded.
+  - `set_kind` from Code to Code keeps the language and file name, as it already does for callout titles. Today, picking "Code" again in the Style list wipes both.
 - [ ] **Step 4: Run** `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` — Expected: all pass, no warnings.
 - [ ] **Step 5: Commit** — `feat(app): coloured, numbered, collapsible snippets in docs`
 
@@ -303,7 +320,7 @@ fn picking_a_language_saves_its_tag() {
 - Consumes: `detect`, `Lang::from_tag`, `Editor::insert_block`, `set_kind`, `set_text`.
 - Produces:
   - `code::read_file(path: &Path) -> Result<String, String>`: UTF-8 with or without a byte-order mark, and UTF-16 LE or BE with one; line endings become `\n` and one final line break is dropped. Errors are user-facing: `“x.png” isn't a text file` (a NUL after decoding, or invalid text) and `“x.log” is too big for a page (over 200 KB)`. The size is checked before reading. `const MAX_FILE: u64 = 200 * 1024` carries a `shortcut:` comment: every autosave logs the page's whole text for undo, so bigger pages need a smaller undo record first.
-  - `Editor::insert_code(&mut self, text: String, lang: String, file: Option<String>) -> Option<usize>`: turns the focused block into the snippet if it's an empty Text block, otherwise inserts after the focused block, or at the end with no focus. Returns the block to focus.
+  - `Editor::insert_code(&mut self, text: String, lang: String, file: Option<String>) -> Option<usize>`: turns the focused block into the snippet if it's an empty Text block, otherwise inserts after the focused block, or at the end with no focus. Inserting takes over the previous block's `gap`, exactly as `Msg::Insert` does; without that the new block joins the paragraph above it on disk. Returns the block to focus.
   - `docs::Msg::PickFile`, `docs::Msg::FilePicked(String, Option<PathBuf>)` (the page title it was asked for), `docs::Msg::Dropped(PathBuf)`.
 
 A file's language is its extension's `from_tag`, or `detect` for an unknown extension. The tag is saved.
@@ -390,11 +407,10 @@ fn dropped_file_becomes_a_named_code_block() {
 - Modify: `crates/kanban/src/app/card_editor.rs` (state, composer, comment view, tests), `crates/kanban/src/app/mod.rs` (`card_msg` arms, copy task)
 
 **Interfaces:**
-- Consumes: `markdown::parse`, `markdown::render`, `code::{detect, lang_for, header, read_only, line_count, FOLD}`.
+- Consumes: `markdown::{parse, render, fence_open}`, `code::{detect, lang_for, header, read_only, line_count, FOLD}`.
 - Produces:
   - `State.new_comment: text_editor::Content`; `State.open_code: HashSet<(String, usize)>` (comment id, part index).
-  - `pub enum Part { Prose(String), Code { lang: String, text: String } }` and `pub fn parts(comment: &str) -> Vec<Part>`: `Kind::Code` blocks become `Code`; every other block's `source` and `gap` are joined into `Prose` exactly as written, trimmed of outer line breaks; empty prose is dropped.
-  - `pub fn in_open_fence(text: &str, line: usize) -> bool`: an odd number of lines before `line` start with ```` ``` ````.
+  - `pub enum Part { Prose(String), Code { lang: String, file: Option<String>, text: String } }` and `pub fn parts(comment: &str) -> Vec<Part>`: `Kind::Code` blocks become `Code`; every other block's `source` and `gap` are joined into `Prose` exactly as written, trimmed of outer line breaks; empty prose is dropped.
   - `Msg::NewComment(text_editor::Action)`, `Msg::CommentEnter`, `Msg::CommentFence`, `Msg::CopyCode(String)`, `Msg::ShowCode(String, usize)`.
 
 `card_msg` returns nothing today. Make it return `Task<Message>` so `CopyCode` can write to the clipboard.
@@ -405,7 +421,7 @@ fn dropped_file_becomes_a_named_code_block() {
 #[test]
 fn comments_split_into_prose_and_code() {
     let c = "Try *this*:\n```powershell\nGet-Date\n```\nthen `run` it";
-    assert_eq!(parts(c), vec![Part::Prose("Try *this*:".into()), Part::Code { lang: "powershell".into(), text: "Get-Date".into() }, Part::Prose("then `run` it".into())]);
+    assert_eq!(parts(c), vec![Part::Prose("Try *this*:".into()), Part::Code { lang: "powershell".into(), file: None, text: "Get-Date".into() }, Part::Prose("then `run` it".into())]);
     assert_eq!(parts("a\n\n- b\n| c |"), vec![Part::Prose("a\n\n- b\n| c |".into())], "prose is shown exactly as written");
     assert_eq!(parts("```\nnever closed"), vec![Part::Prose("```\nnever closed".into())]);
 }
@@ -448,7 +464,7 @@ fn code_button_wraps_the_selection() {
     type_comment(&mut app, "git status");
     let _ = app.update(Message::Card(Msg::NewComment(Action::SelectAll)));
     let _ = app.update(Message::Card(Msg::CommentFence));
-    assert_eq!(parts(&editor(&app).new_comment.text()), vec![Part::Code { lang: "git".into(), text: "git status".into() }]);
+    assert_eq!(parts(&editor(&app).new_comment.text()), vec![Part::Code { lang: "git".into(), file: None, text: "git status".into() }]);
 }
 ```
 
@@ -457,7 +473,7 @@ Update `post_comment_is_immediate_and_undoable` to the new `NewComment` message.
 - [ ] **Step 2: Run** `cargo test -p kanban card_editor` — Expected: fails to compile.
 - [ ] **Step 3: Implement.**
   - The composer is a `text_editor` (min height one line, max height 160 px) with `</>` and Post beside it. Its `key_binding` returns `None` unless focused; plain Enter sends `CommentEnter`, and Shift+Enter is `Binding::Enter`.
-  - `CommentEnter` adds a line when `in_open_fence` is true at the caret's line; otherwise it posts.
+  - `CommentEnter` adds a line when `fence_open` is true for the text up to the caret; otherwise it posts.
   - A multi-line paste outside an open fence pastes `render(&Kind::Code{lang: detect(..).tag(), ..}, text, &[])` on its own lines. Inside an open fence, or for one line, it pastes normally.
   - `CommentFence` does the same with the selection. With nothing selected it inserts an empty fence and puts the caret inside.
   - Prose draws as text with `` `x` `` pairs in MONO orange through `rich_text`. Code draws with `code::header` and `code::read_only`, with "Show all N lines" / "Show less" over `FOLD`.
