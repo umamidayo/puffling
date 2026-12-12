@@ -250,6 +250,7 @@ impl App {
 
     /// Shows the boards in `folder` (`None`: the default) and remembers the choice. Boards aren't moved.
     pub fn switch_data_folder(&mut self, folder: Option<PathBuf>) -> Result<(), String> {
+        self.flush_doc();
         let dir = folder.clone().unwrap_or_else(|| self.prefs_dir.clone());
         let choice = folder.filter(|f| *f != self.prefs_dir);
         let same_folder = dir == self.store.data_dir();
@@ -365,6 +366,7 @@ impl App {
     }
 
     fn select_board(&mut self, id: String) {
+        self.flush_doc();
         match self.store.load_board_checked(&id) {
             Ok((ctx, from_backup)) => {
                 if from_backup {
@@ -474,6 +476,8 @@ impl App {
             }
         }
         self.last_entry = log.last().map(|e| e.id.clone());
+        // Pages aren't part of the board, so a page Claude wrote shows up here even when nothing else changed.
+        self.refresh_docs();
         if differs {
             if let Some(sel) = &self.selected
                 && ctx.board.find_card(sel).is_none()
@@ -1262,6 +1266,7 @@ impl App {
         match message {
             Message::Filter(m) => self.filter_msg(m),
             Message::Tab(t) => {
+                self.flush_doc();
                 self.tab = t;
                 self.purge_ask = None;
                 self.filter_open = false;
@@ -1345,7 +1350,10 @@ impl App {
             Message::DismissToast(id) => {
                 self.toasts.take(id);
             }
-            Message::Tick(now) => self.toasts.expire(now),
+            Message::Tick(now) => {
+                self.toasts.expire(now);
+                self.docs_tick(now);
+            }
             Message::Drag(ev) => self.drag_event(ev),
             Message::CursorMoved(p) => {
                 self.cursor = p;
@@ -1394,6 +1402,10 @@ impl App {
                 self.run_op(Op::ArchiveCard { card_id });
             }
             Message::Window(titlebar::Msg::Maximized(m)) => self.maximized = m,
+            Message::Window(titlebar::Msg::Close) => {
+                self.flush_doc();
+                return titlebar::task(titlebar::Msg::Close);
+            }
             Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {
                 self.column_menu = None;
@@ -1461,7 +1473,7 @@ impl App {
             Event::Window(window::Event::Resized(_)) => Some(Message::Window(titlebar::Msg::Resized)),
             _ => None,
         })];
-        if !self.toasts.items.is_empty() {
+        if !self.toasts.items.is_empty() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
             subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
         }
         // No cursor tracking and no frame loop while nothing is moving.

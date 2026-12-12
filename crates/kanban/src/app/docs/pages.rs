@@ -66,7 +66,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     value: tok().text,
                     selection: theme::alpha(tok().accent, 0.4),
                 });
-            let body = column![title, editor::view(e)].spacing(10).max_width(860);
+            let mut body = column![title].spacing(10).max_width(860);
+            if e.conflict.is_some() {
+                let bar = row![
+                    icons::ui("triangle-alert", 15.0, resolve("yellow")),
+                    text("Claude changed this page.").size(ts(13.0)),
+                    Space::new().width(Fill),
+                    button(text("Show Claude's version").size(ts(12.0))).padding([4, 10]).style(theme::chip(tok().accent, true)).on_press(msg(Msg::ShowTheirs)),
+                    button(text("Keep mine").size(ts(12.0))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::KeepMine)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+                body = body.push(container(bar).padding([8, 12]).style(|_| container::Style {
+                    background: Some(theme::alpha(resolve("yellow"), 0.12).into()),
+                    border: iced::Border { color: theme::alpha(resolve("yellow"), 0.4), width: 1.0, radius: 8.0.into() },
+                    ..Default::default()
+                }));
+            }
+            let body = body.push(editor::view(e));
             scrollable(container(body).padding(Padding::ZERO.right(18).bottom(24))).height(Fill).width(Fill).into()
         }
         None => container(text("Pick or create a page").size(ts(13.0)).color(tok().muted)).padding(24).into(),

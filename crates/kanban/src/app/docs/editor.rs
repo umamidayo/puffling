@@ -19,8 +19,9 @@ pub struct Editor {
     /// When unsaved typing started; autosave runs once it's old enough.
     pub dirty_at: Option<Instant>,
     /// The page as it now is on disk, when that changed under unsaved typing.
-    #[allow(dead_code)] // read by the conflict bar (task 6)
     pub conflict: Option<String>,
+    /// The page text last read from or written to disk; a different file on disk is an outside change.
+    pub saved_text: String,
     /// Ctrl+K: (block, selected bytes, url typed so far).
     pub link: Option<(usize, Range<usize>, String)>,
     /// The block whose `/` menu is open.
@@ -95,7 +96,7 @@ impl Editor {
             page.blocks.push(Block::new(Kind::Text, ""));
         }
         let contents = page.blocks.iter().map(|b| text_editor::Content::with_text(&b.text)).collect();
-        Editor { title: title.into(), page, contents, focus: None, dirty_at: None, conflict: None, link: None, slash: None }
+        Editor { title: title.into(), page, contents, focus: None, dirty_at: None, conflict: None, link: None, slash: None, saved_text: text.into() }
     }
 
     fn touch(&mut self, i: usize) {
@@ -356,6 +357,11 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
             "k" => Some(Msg::LinkAsk(i)),
             _ => None,
         },
+        // Undo steps back one save of the page (the text editor has no undo of its own).
+        Key::Character(c) if cmd && (c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("y")) => {
+            let redo = shift || c.eq_ignore_ascii_case("y");
+            return Some(text_editor::Binding::Custom(Message::Docs(super::Msg::Undo(redo))));
+        }
         Key::Named(Named::Enter) if !shift && !cmd && !code => Some(Msg::Enter(i)),
         Key::Named(Named::Backspace) if !shift && !cmd => Some(Msg::Backspace(i)),
         Key::Named(Named::ArrowUp) if !shift && !cmd => Some(Msg::Arrow(i, true)),
