@@ -250,7 +250,9 @@ impl App {
 
     /// Shows the boards in `folder` (`None`: the default) and remembers the choice. Boards aren't moved.
     pub fn switch_data_folder(&mut self, folder: Option<PathBuf>) -> Result<(), String> {
-        self.flush_doc();
+        if !self.leave_doc() {
+            return Err("The open page has unsaved typing".into());
+        }
         let dir = folder.clone().unwrap_or_else(|| self.prefs_dir.clone());
         let choice = folder.filter(|f| *f != self.prefs_dir);
         let same_folder = dir == self.store.data_dir();
@@ -366,7 +368,9 @@ impl App {
     }
 
     fn select_board(&mut self, id: String) {
-        self.flush_doc();
+        if !self.leave_doc() {
+            return;
+        }
         match self.store.load_board_checked(&id) {
             Ok((ctx, from_backup)) => {
                 if from_backup {
@@ -1269,6 +1273,7 @@ impl App {
         match message {
             Message::Filter(m) => self.filter_msg(m),
             Message::Tab(t) => {
+                // The page stays open across tabs, so unsaved typing waits there.
                 self.flush_doc();
                 self.tab = t;
                 self.purge_ask = None;
@@ -1406,8 +1411,9 @@ impl App {
             }
             Message::Window(titlebar::Msg::Maximized(m)) => self.maximized = m,
             Message::Window(titlebar::Msg::Close) => {
-                self.flush_doc();
-                return titlebar::task(titlebar::Msg::Close);
+                if self.leave_doc() {
+                    return titlebar::task(titlebar::Msg::Close);
+                }
             }
             Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {

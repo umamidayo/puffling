@@ -66,7 +66,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     value: tok().text,
                     selection: theme::alpha(tok().accent, 0.4),
                 });
-            let mut body = column![title].spacing(10).max_width(860);
+            // The bar sits in a slot that is always there: inserting it would move the editor to a
+            // new place in the widget tree, which rebuilds every block and drops typing focus.
+            let mut slot: Element<'_, Message> = Space::new().into();
             if e.conflict.is_some() {
                 let bar = row![
                     icons::ui("triangle-alert", 15.0, resolve("yellow")),
@@ -77,13 +79,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center);
-                body = body.push(container(bar).padding([8, 12]).style(|_| container::Style {
+                let bar = container(bar).padding([8, 12]).style(|_| container::Style {
                     background: Some(theme::alpha(resolve("yellow"), 0.12).into()),
                     border: iced::Border { color: theme::alpha(resolve("yellow"), 0.4), width: 1.0, radius: 8.0.into() },
                     ..Default::default()
-                }));
+                });
+                slot = container(bar).padding(Padding::ZERO.bottom(10)).into();
             }
-            let body = body.push(editor::view(e));
+            let body = column![title, column![slot, editor::view(e)]].spacing(10).max_width(860);
             scrollable(container(body).padding(Padding::ZERO.right(18).bottom(24))).height(Fill).width(Fill).into()
         }
         None => container(text("Pick or create a page").size(ts(13.0)).color(tok().muted)).padding(24).into(),

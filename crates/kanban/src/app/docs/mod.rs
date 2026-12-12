@@ -7,6 +7,7 @@ pub mod toolbar;
 
 use super::{App, Message};
 use iced::Task;
+use kanban_core::model::Author;
 use kanban_core::markdown;
 use kanban_core::ops::Op;
 use kanban_core::ops::docs::{list_docs, read_doc};
@@ -90,34 +91,60 @@ impl App {
     }
 
     /// Writes `text` as the open page without a toast (the activity log still records it, for undo).
-    fn save_doc(&mut self, title: &str, text: String) {
-        let Some(id) = self.current.clone() else { return };
-        if let Some(open) = self.docs.open.as_mut().filter(|e| e.title == title) {
-            // Set first, so the reload below doesn't take our own write for an outside change.
-            open.saved_text = text.clone();
-            open.dirty_at = None;
-        }
-        let result = self.store.execute(&id, Op::WriteDoc { title: title.into(), text: Some(text) });
-        self.reload();
-        if let Err(e) = result {
-            // Keeps the typing and tries again a little later.
-            if let Some(open) = self.docs.open.as_mut() {
-                open.dirty_at = Some(Instant::now() + Duration::from_secs(2));
+    /// On failure nothing on screen changes: the typing stays and is tried again a little later.
+    fn save_doc(&mut self, title: &str, text: String) -> bool {
+        let Some(id) = self.current.clone() else { return false };
+        match self.store.execute(&id, Op::WriteDoc { title: title.into(), text: Some(text.clone()) }) {
+            Ok(_) => {
+                if let Some(open) = self.docs.open.as_mut().filter(|e| e.title == title) {
+                    // Before the reload, so it doesn't take our own write for an outside change.
+                    open.saved_text = text;
+                    open.dirty_at = None;
+                }
+                self.reload();
+                true
             }
-            self.error(e);
+            Err(e) => {
+                if let Some(open) = self.docs.open.as_mut().filter(|e| e.title == title) {
+                    open.dirty_at = Some(Instant::now() + Duration::from_secs(2));
+                }
+                self.error(e);
+                false
+            }
         }
     }
 
-    /// Saves unsaved typing now (before switching page, tab or board, and before closing).
-    pub(super) fn flush_doc(&mut self) {
-        let Some(open) = self.docs.open.as_ref().filter(|e| e.dirty_at.is_some() && e.conflict.is_none()) else { return };
+    /// Saves unsaved typing now. `false` while typing is still unsaved: the write failed, or the
+    /// page changed on disk since it was loaded (that raises the conflict bar instead of writing).
+    pub(super) fn flush_doc(&mut self) -> bool {
+        let Some(ctx) = &self.ctx else { return true };
+        let Some(open) = self.docs.open.as_mut().filter(|e| e.dirty_at.is_some()) else { return true };
+        if open.conflict.is_some() {
+            return false;
+        }
+        // The watcher can lag behind autosave, so look before writing over someone else's change.
+        if let Ok(disk) = read_doc(&ctx.docs_dir, &open.title)
+            && disk != open.saved_text
+        {
+            open.conflict = Some(disk);
+            return false;
+        }
         let (title, text) = (open.title.clone(), markdown::serialize(&open.page));
-        self.save_doc(&title, text);
+        self.save_doc(&title, text)
+    }
+
+    /// Saves before leaving the open page; `false` (with a toast) when that would drop typing.
+    pub(super) fn leave_doc(&mut self) -> bool {
+        let ok = self.flush_doc();
+        if !ok && self.docs.open.as_ref().is_some_and(|e| e.conflict.is_some()) {
+            self.error("Claude changed this page: pick a version in the bar first");
+        }
+        ok
     }
 
     /// Autosave once typing has paused.
     pub(super) fn docs_tick(&mut self, now: Instant) {
-        if self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some_and(|t| now.saturating_duration_since(t) >= AUTOSAVE)) {
+        if self.docs.open.as_ref().is_some_and(|e| e.conflict.is_none() && e.dirty_at.is_some_and(|t| now.saturating_duration_since(t) >= AUTOSAVE)) {
             self.flush_doc();
         }
     }
@@ -134,14 +161,18 @@ impl App {
         match m {
             // Also how a card's linked-doc icon gets here, from the Board tab.
             Msg::Open(title) => {
-                self.flush_doc();
+                if !self.leave_doc() {
+                    return Task::none();
+                }
                 self.tab = super::BoardTab::Docs;
                 self.filter_open = false;
                 self.layout_open = false;
                 self.open_doc(&title);
             }
             Msg::New => {
-                self.flush_doc();
+                if !self.leave_doc() {
+                    return Task::none();
+                }
                 let name = free_name(&self.docs.pages, "Untitled");
                 if self.run_op(Op::WriteDoc { title: name.clone(), text: Some(String::new()) }).is_some() {
                     self.open_doc(&name);
@@ -162,7 +193,9 @@ impl App {
                     return Task::none();
                 }
                 // Saved under the old name first; the rename then moves it.
-                self.flush_doc();
+                if !self.leave_doc() {
+                    return Task::none();
+                }
                 // Held aside: the reload inside run_op would close a page whose old name is gone.
                 let mut held = self.docs.open.take_if(|e| e.title == from);
                 let entry = self.run_op(Op::RenameDoc { from, to });
@@ -192,8 +225,11 @@ impl App {
                 }
             }
             Msg::KeepMine => {
-                if let Some(open) = &mut self.docs.open {
-                    open.conflict = None;
+                if let Some(open) = &mut self.docs.open
+                    && let Some(theirs) = open.conflict.take()
+                {
+                    // Seen and overruled: mine is written over it (theirs stays in undo).
+                    open.saved_text = theirs;
                 }
                 self.flush_doc();
             }
@@ -206,9 +242,19 @@ impl App {
                 self.docs.open = Some(editor::Editor::load(&title, &theirs));
             }
             Msg::Undo(redo) => {
-                let focus = self.docs.open.as_ref().and_then(|e| e.focus);
-                self.flush_doc();
-                self.undo_last(redo);
+                let Some(open) = &self.docs.open else { return Task::none() };
+                let (focus, title) = (open.focus, open.title.clone());
+                if !self.leave_doc() {
+                    return Task::none();
+                }
+                let Some(board) = self.current.clone() else { return Task::none() };
+                let found = if redo { self.store.last_redoable(&board, Author::User) } else { self.store.last_undoable(&board, Author::User) };
+                // Only this page's own saves: a card move or another page is the board's Ctrl+Z.
+                match found {
+                    Ok(Some(e)) if matches!(&e.op, Op::WriteDoc { title: t, .. } if *t == title) => self.undo_entry(board, e.id),
+                    Ok(_) => self.error(if redo { "Nothing to redo on this page" } else { "Nothing to undo on this page" }),
+                    Err(e) => self.error(e),
+                }
                 // The reload replaced the editor; keep typing where you were.
                 if let (Some(open), Some(f)) = (self.docs.open.as_mut(), focus)
                     && f < open.page.blocks.len()
@@ -407,5 +453,103 @@ mod tests {
         // Mine was saved first, so undo brings it back.
         let _ = app.update(Message::Docs(Msg::Undo(false)));
         assert_eq!(file(&app, "A"), "v1xy\n");
+    }
+
+    /// Finding: a failed save must keep the typing, and the page must not reload over it.
+    #[test]
+    fn failed_save_keeps_typing_and_retries() {
+        let (_d, mut app) = test_app();
+        write(&mut app, "A", "v1\n");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        type_into(&mut app, "A", "x");
+        let path = app.ctx.as_ref().unwrap().docs_dir.join("A.md");
+        let mut perm = std::fs::metadata(&path).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&path, perm.clone()).unwrap();
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_millis(600)));
+        assert_eq!(file(&app, "A"), "v1\n", "the write was refused");
+        let open = app.docs.open.as_ref().unwrap();
+        assert_eq!(open.page.blocks[0].text, "v1x", "typing kept");
+        assert!(open.dirty_at.is_some(), "still unsaved");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        // The failed save's backup copied the read-only flag (a real lock wouldn't); clear it too.
+        for p in [path.clone(), path.with_extension("md.bak")] {
+            if p.exists() {
+                std::fs::set_permissions(&p, perm.clone()).unwrap();
+            }
+        }
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(5)));
+        assert_eq!(file(&app, "A"), "v1x\n", "saved on the retry");
+    }
+
+    /// Finding: Claude's write can land before the watcher reports it; autosave must not overwrite it.
+    #[test]
+    fn autosave_notices_an_unreported_outside_write() {
+        let (_d, mut app) = test_app();
+        write(&mut app, "A", "v1\n");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        type_into(&mut app, "A", "x");
+        let id = app.current.clone().unwrap();
+        let claude = kanban_core::store::Store::open(app.store.data_dir().to_path_buf(), kanban_core::model::Author::Claude).unwrap();
+        claude.execute(&id, Op::WriteDoc { title: "A".into(), text: Some("claude\n".into()) }).unwrap();
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_millis(600)));
+        assert_eq!(file(&app, "A"), "claude\n");
+        let open = app.docs.open.as_ref().unwrap();
+        assert_eq!(open.conflict.as_deref(), Some("claude\n"));
+        assert_eq!(open.page.blocks[0].text, "v1x");
+    }
+
+    /// Finding: while the conflict bar shows, leaving the page must not drop the typing.
+    #[test]
+    fn leaving_a_conflicted_page_keeps_the_typing() {
+        let leave: [fn(&mut crate::app::App); 3] = [
+            |app| drop(app.update(Message::Docs(Msg::Open("B".into())))),
+            |app| drop(app.update(Message::Docs(Msg::New))),
+            |app| {
+                let _ = app.update(Message::AddBoard);
+                let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
+            },
+        ];
+        for (n, go) in leave.into_iter().enumerate() {
+            let (_d, mut app) = test_app();
+            write(&mut app, "A", "v1\n");
+            write(&mut app, "B", "two\n");
+            let _ = app.update(Message::Tab(BoardTab::Docs));
+            type_into(&mut app, "A", "x");
+            claude_writes(&mut app, "A", "claude\n");
+            go(&mut app);
+            let open = app.docs.open.as_ref().expect("page stays open");
+            assert_eq!((open.title.as_str(), open.page.blocks[0].text.as_str()), ("A", "v1x"), "case {n}");
+            assert!(open.conflict.is_some(), "case {n}");
+        }
+    }
+
+    /// Finding: autosave waits for typing to stop, not for it to start.
+    #[test]
+    fn autosave_waits_until_typing_stops() {
+        let (_d, mut app) = test_app();
+        write(&mut app, "A", "v1\n");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        type_into(&mut app, "A", "x");
+        std::thread::sleep(Duration::from_millis(350));
+        type_into(&mut app, "A", "y");
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_millis(300)));
+        assert_eq!(file(&app, "A"), "v1\n", "still typing");
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_millis(600)));
+        assert_eq!(file(&app, "A"), "v1xy\n");
+    }
+
+    /// Finding: Ctrl+Z in a page undoes that page's saves only, never an unrelated board change.
+    #[test]
+    fn page_undo_leaves_board_changes_alone() {
+        let (_d, mut app) = test_app();
+        write(&mut app, "A", "v1\n");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        let _ = app.update(Message::Docs(Msg::Open("A".into())));
+        crate::app::tests::add_card(&mut app, 0, "card");
+        let _ = app.update(Message::Docs(Msg::Undo(false)));
+        assert_eq!(crate::app::tests::board(&app).columns[0].cards.len(), 1, "card stays");
+        assert_eq!(file(&app, "A"), "v1\n");
     }
 }

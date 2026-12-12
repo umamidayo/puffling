@@ -101,7 +101,7 @@ impl Editor {
 
     fn touch(&mut self, i: usize) {
         self.page.blocks[i].source = None;
-        self.dirty_at.get_or_insert_with(Instant::now);
+        self.dirty_at = Some(Instant::now());
     }
 
     fn set_text(&mut self, i: usize, text: String, spans: Vec<Span>, caret: usize) {
@@ -117,14 +117,14 @@ impl Editor {
     fn insert_block(&mut self, at: usize, block: Block) {
         self.contents.insert(at, text_editor::Content::with_text(&block.text));
         self.page.blocks.insert(at, block);
-        self.dirty_at.get_or_insert_with(Instant::now);
+        self.dirty_at = Some(Instant::now());
         self.slash = None;
         self.link = None;
     }
 
     fn remove_block(&mut self, i: usize) -> Block {
         self.contents.remove(i);
-        self.dirty_at.get_or_insert_with(Instant::now);
+        self.dirty_at = Some(Instant::now());
         self.slash = None;
         self.link = None;
         self.page.blocks.remove(i)
@@ -173,6 +173,10 @@ impl Editor {
                     let caret = spans::offset_of(&b.text, content.cursor().position).saturating_sub(n);
                     self.set_kind(i, kind);
                     self.set_text(i, text, sp, caret);
+                    self.slash = None;
+                    self.touch(i);
+                    // The block is drawn by a different widget now, which starts unfocused.
+                    return Some(i);
                 } else if !matches!(b.kind, Kind::Code { .. })
                     && let Some(end) = spans::convert_markers(&mut b.text, &mut b.spans)
                 {
@@ -610,6 +614,14 @@ mod tests {
         assert_eq!(e.contents[0].text(), "a bc d");
         assert_eq!(e.contents[0].cursor().position.column, 3, "caret at the join");
         assert_eq!(markdown::serialize(&e.page), "a **b**c *d*\n");
+    }
+
+    #[test]
+    fn markdown_shortcut_keeps_typing_focus() {
+        let mut e = Editor::load("P", "");
+        e.update(Msg::Edit(0, Action::Edit(Edit::Insert('#'))));
+        assert_eq!(e.update(Msg::Edit(0, Action::Edit(Edit::Insert(' ')))), Some(0), "the block's widget changes; focus it again");
+        assert_eq!(e.page.blocks[0].kind, Kind::Heading);
     }
 
     #[test]

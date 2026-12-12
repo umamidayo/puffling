@@ -206,13 +206,21 @@ fn plain_line(l: &str) -> bool {
 
 /// Visible text and spans for the inline Markdown the editor models, or `None` for anything else.
 pub fn inline_parse(md: &str) -> Option<(String, Vec<Span>)> {
-    if ["~~", "__", "\\", "![", "[^", "``"].iter().any(|b| md.contains(b)) {
+    if ["~~", "__", "![", "[^", "``"].iter().any(|b| md.contains(b)) {
         return None;
     }
     let b = md.as_bytes();
+    let mut escaped = false;
     for (i, &c) in b.iter().enumerate() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
         let next = b.get(i + 1).copied().unwrap_or(b' ');
         let bad = match c {
+            b'\\' => {
+                escaped = next.is_ascii_punctuation();
+                false
+            }
             // Underscores only inside words (snake_case); `_x_` is emphasis.
             b'_' => !(i > 0 && b[i - 1].is_ascii_alphanumeric() && next.is_ascii_alphanumeric()),
             b'<' => next.is_ascii_alphabetic() || b"/!?".contains(&next),
@@ -234,6 +242,11 @@ pub fn inline_parse(md: &str) -> Option<(String, Vec<Span>)> {
         let rest = &md[i..];
         let c = rest.chars().next()?;
         match c {
+            // A backslash before punctuation makes it plain text; before anything else it's literal.
+            '\\' if rest[1..].starts_with(|n: char| n.is_ascii_punctuation()) => {
+                text.push_str(&rest[1..2]);
+                i += 2;
+            }
             '`' => {
                 let j = rest[1..].find('`').filter(|j| *j > 0)?;
                 let s = text.len();
@@ -304,8 +317,39 @@ fn rank(s: &Style) -> u8 {
     }
 }
 
-/// The Markdown for `text` with `spans`; outer spans open first and close last.
+/// The Markdown for `text` with `spans`; outer spans open first and close last. Written as-is when
+/// that reads back the same (so hand-written files keep their bytes), else with backslash escapes.
 pub fn inline_render(text: &str, spans: &[Span]) -> String {
+    let mut spans = spans.to_vec();
+    spans.sort_by_key(|s| (s.range.start, Reverse(s.range.end)));
+    // Touching spans of one style (`**a****b**` reads as neither) become one.
+    let mut merged: Vec<Span> = Vec::new();
+    for s in spans {
+        match merged.iter_mut().find(|m| m.style == s.style && m.range.end == s.range.start) {
+            Some(m) => m.range.end = s.range.end,
+            None => merged.push(s),
+        }
+    }
+    merged.sort_by_key(|s| (s.range.start, Reverse(s.range.end)));
+    let raw = render_spans(text, &merged, false);
+    if inline_parse(&raw).is_some_and(|(t, s)| t == text && s == merged) { raw } else { render_spans(text, &merged, true) }
+}
+
+fn render_spans(text: &str, spans: &[Span], escape: bool) -> String {
+    // Code and link text are written as they are.
+    let verbatim = |a: usize, b: usize| spans.iter().any(|s| matches!(s.style, Style::Code | Style::Link(_)) && s.range.start <= a && b <= s.range.end);
+    let push = |out: &mut String, a: usize, b: usize| {
+        if !escape || verbatim(a, b) {
+            out.push_str(&text[a..b]);
+            return;
+        }
+        for c in text[a..b].chars() {
+            if "\\*_[]<&`~".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    };
     let mut ev: Vec<((usize, u8, usize, u8), String)> = Vec::new();
     for s in spans {
         let (open, close) = match &s.style {
@@ -322,19 +366,40 @@ pub fn inline_render(text: &str, spans: &[Span]) -> String {
     let mut out = String::new();
     let mut last = 0;
     for ((pos, ..), marker) in ev {
-        out.push_str(&text[last..pos]);
+        push(&mut out, last, pos);
         out.push_str(&marker);
         last = pos;
     }
-    out.push_str(&text[last..]);
+    push(&mut out, last, text.len());
     out
+}
+
+/// Escapes the first mark of a paragraph line that Markdown would read as something else
+/// (`# `, `- `, `1. `, `>`, `|`, `---`…).
+fn escape_line_starts(md: String) -> String {
+    let lines: Vec<String> = md
+        .split('\n')
+        .map(|l| {
+            if plain_line(l) {
+                return l.to_string();
+            }
+            let p = l.len() - l.trim_start().len();
+            let digits = l[p..].chars().take_while(char::is_ascii_digit).count();
+            let at = p + digits;
+            match l[at..].chars().next() {
+                Some(c) if c.is_ascii_punctuation() => format!("{}\\{}", &l[..at], &l[at..]),
+                _ => l.to_string(),
+            }
+        })
+        .collect();
+    lines.join("\n")
 }
 
 /// A block's Markdown, with `\n` line breaks.
 pub fn render(kind: &Kind, text: &str, spans: &[Span]) -> String {
     let inline = || inline_render(text, spans);
     match kind {
-        Kind::Text => inline(),
+        Kind::Text => escape_line_starts(inline()),
         Kind::Heading => format!("# {}", inline()),
         Kind::Subheading => format!("## {}", inline()),
         Kind::Bullet => format!("- {}", inline()),
@@ -386,6 +451,33 @@ pub fn serialize(page: &Page) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finding: ordinary typed text must come back as an editable paragraph, not a kept-as-written box.
+    #[test]
+    fn typed_punctuation_stays_editable() {
+        let texts = [
+            "C:\\Temp", "array[0]", "see [1]", "x<y", "x <b> y", "snake_case_", "&amp;", "1. Step one", "2) two",
+            "# not a heading", "- not a bullet", "> not a quote", "| not a table", "---", "===", "a * b",
+            "~~not struck~~", "`tick", "back\\*slash", "*not italic*", "two\n# lines",
+        ];
+        for t in texts {
+            let md = render(&Kind::Text, t, &[]);
+            let page = parse(&md);
+            assert_eq!(page.blocks.len(), 1, "{t:?} -> {md:?}");
+            assert_eq!((&page.blocks[0].kind, page.blocks[0].text.as_str()), (&Kind::Text, t), "{t:?} -> {md:?}");
+            assert!(page.blocks[0].spans.is_empty(), "{t:?} -> {md:?}");
+        }
+        // Deleting the space between two bold words leaves touching spans.
+        let touching = [Span { range: 0..1, style: Style::Bold }, Span { range: 1..2, style: Style::Bold }];
+        let page = parse(&render(&Kind::Text, "ab", &touching));
+        assert_eq!(page.blocks[0].kind, Kind::Text);
+        assert_eq!(page.blocks[0].spans, vec![Span { range: 0..2, style: Style::Bold }]);
+        // A hand-written line that already parsed keeps its exact bytes.
+        for src in ["a * b and snake_case", "C:\\Temp is fine", "x < y & z"] {
+            assert_eq!(serialize(&parse(src)), src);
+            assert_eq!(parse(src).blocks[0].kind, Kind::Text, "{src}");
+        }
+    }
 
     const CORPUS: &str = "---\r\ntitle: Guide\r\n---\r\n\r\n# Getting started\r\n\r\nSome **bold** and *italic* with `code` and [a link](https://x.y).  \r\nSecond line\tof para.\r\n\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\n<div>html</div>\r\n\r\nA footnote[^1].\r\n\r\n[^1]: The note.\r\n\r\n- one\r\n  - two\r\n    - three\r\n- four\r\n\r\n> [!warning] Careful\r\n> Body *text*\r\n\r\n```powershell title=\"install.ps1\"\r\nwrite-host hi\r\n```\r\n\r\n\r\n\r\nNo final newline";
     const PARA: &str = "Some **bold** and *italic* with `code` and [a link](https://x.y).  \r\nSecond line\tof para.";
@@ -456,8 +548,11 @@ mod tests {
 
     #[test]
     fn unknown_inline_becomes_markdown_block() {
-        for s in ["~~gone~~", "_x_", "a <b>tag</b>", "x\\*", "![[pic.png]]", "https://youtu.be/abc", "- [ ] task", "1. one", "  - nested", "&amp;"] {
+        for s in ["~~gone~~", "_x_", "a <b>tag</b>", "![[pic.png]]", "https://youtu.be/abc", "- [ ] task", "1. one", "  - nested", "&amp;"] {
             assert_eq!(parse(s).blocks[0].kind, Kind::Markdown, "{s:?}");
         }
+        // A Markdown escape is plain text now, and keeps its bytes.
+        assert_eq!((parse("x\\*").blocks[0].kind.clone(), parse("x\\*").blocks[0].text.as_str()), (Kind::Text, "x*"));
+        assert_eq!(serialize(&parse("x\\*")), "x\\*");
     }
 }
