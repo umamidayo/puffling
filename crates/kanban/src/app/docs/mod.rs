@@ -212,6 +212,11 @@ impl App {
                     self.docs.rename = Some((open.title.clone(), v));
                 }
             }
+            Msg::Editor(editor::Msg::Copy(i)) => {
+                if let Some(b) = self.docs.open.as_ref().and_then(|e| e.page.blocks.get(i)) {
+                    return iced::clipboard::write(b.text.clone());
+                }
+            }
             Msg::Editor(m) => {
                 let asks_link = matches!(m, editor::Msg::LinkAsk(_));
                 if let Some(open) = &mut self.docs.open {
@@ -260,6 +265,7 @@ impl App {
                     && f < open.page.blocks.len()
                 {
                     open.focus = Some(f);
+                    open.expanded[f] = true;
                     return iced::widget::operation::focus(editor::block_id(f));
                 }
             }

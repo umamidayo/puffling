@@ -1,8 +1,9 @@
 //! Code snippets: languages, colouring and how they're drawn.
-#![allow(dead_code)] // TEMP: used from Task 3
-use crate::theme::{resolve, tok};
+use crate::icons;
+use crate::theme::{self, MONO, SOFT, resolve, tok, ts};
 use iced::advanced::text::highlighter::{self, Highlighter};
-use iced::{Font, Theme};
+use iced::widget::{Space, button, rich_text, row, scrollable, span, text};
+use iced::{Alignment, Element, Fill, Font, Padding, Theme};
 use std::fmt;
 use std::ops::Range;
 
@@ -477,6 +478,70 @@ fn color(t: Tok) -> iced::Color {
 
 pub fn format(t: &Tok, _: &Theme) -> highlighter::Format<Font> {
     highlighter::Format { color: Some(color(*t)), font: None }
+}
+
+/// Snippets longer than this start folded.
+pub const FOLD: usize = 20;
+/// Code text size, before the text-size preference.
+pub const SIZE: f32 = 13.0;
+
+pub fn line_count(text: &str) -> usize {
+    text.split('\n').count()
+}
+
+/// How wide the longest line is drawn: Consolas letters are 0.55 of the text size wide.
+pub fn width(text: &str) -> f32 {
+    let cells = |l: &str| l.chars().map(|c| if c == '\t' { 8 } else if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+    text.split('\n').map(cells).max().unwrap_or(0) as f32 * ts(SIZE) * 0.55
+}
+
+/// The line-number column for `n` lines.
+pub fn numbers<'a, M: 'a>(n: usize) -> Element<'a, M> {
+    let w = n.to_string().len();
+    let s: Vec<String> = (1..=n).map(|i| format!("{i:>w$}")).collect();
+    text(s.join("\n")).font(MONO).size(ts(SIZE)).color(tok().muted).wrapping(text::Wrapping::None).into()
+}
+
+pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
+    scrollable(content).direction(scrollable::Direction::Horizontal(bar)).width(Fill).into()
+}
+
+/// The first `max_lines` lines, numbered and coloured.
+pub fn read_only<'a, M: Clone + 'a>(code: &'a str, lang: Lang, max_lines: usize) -> Element<'a, M> {
+    let mut spans: Vec<text::Span<'a, ()>> = Vec::new();
+    let mut carry = Carry::None;
+    for (n, line) in code.split('\n').take(max_lines).enumerate() {
+        if n > 0 {
+            spans.push(span("\n"));
+        }
+        let (tokens, next) = tokenize(lang, carry, line);
+        carry = next;
+        let mut at = 0;
+        for (r, t) in tokens {
+            spans.push(span(&line[at..r.start]));
+            at = r.end;
+            spans.push(span(&line[r]).color(color(t)));
+        }
+        spans.push(span(&line[at..]));
+    }
+    let body = rich_text(spans).font(MONO).size(ts(SIZE)).color(tok().text).wrapping(text::Wrapping::None);
+    scroll(row![numbers(line_count(code).min(max_lines)), body].spacing(14).padding(Padding::ZERO.bottom(10)))
+}
+
+/// Language, file name, line count and Copy.
+pub fn header<'a, M: Clone + 'a>(lang: Element<'a, M>, file: Option<&'a str>, lines: usize, copy: M) -> Element<'a, M> {
+    let small = |s: String, c| text(s).size(ts(11.0)).color(c);
+    let copy = button(row![icons::ui("copy", 12.0, SOFT), small("Copy".into(), SOFT)].spacing(5).align_y(Alignment::Center)).padding([3, 7]).style(theme::button_ghost).on_press(copy);
+    let count = if lines == 1 { "1 line".into() } else { format!("{lines} lines") };
+    let file = file.map(|f| text(f).font(MONO).size(ts(12.0)).color(tok().text));
+    row![lang, file, Space::new().width(Fill), small(count, tok().muted), copy].spacing(10).align_y(Alignment::Center).into()
+}
+
+/// "Show all N lines" / "Show less" under a long snippet.
+pub fn fold_button<'a, M: Clone + 'a>(folded: bool, lines: usize, m: M) -> Element<'a, M> {
+    let label = if folded { format!("Show all {lines} lines") } else { "Show less".into() };
+    button(text(label).size(ts(12.0)).color(SOFT)).padding([3, 7]).style(theme::button_ghost).on_press(m).into()
 }
 
 #[cfg(test)]

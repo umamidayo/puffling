@@ -1,9 +1,10 @@
 //! The page editor: one iced text editor per text block, with inline styles drawn by `SpanHl`.
 use super::spans::{self, SpanHl, format, line_spans};
 use crate::app::Message;
+use crate::code::{self, CodeHl, Lang, lang_for};
 use crate::icons;
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, resolve, tok, ts};
-use iced::widget::{Space, column, container, row, text, text_editor, text_input};
+use iced::widget::{Space, column, container, pick_list, responsive, row, text, text_editor, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Font, Padding, Theme};
 use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Span, Style};
 use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
@@ -15,6 +16,8 @@ pub struct Editor {
     pub page: Page,
     /// One per block, same order; only text-like blocks are shown with theirs.
     pub contents: Vec<text_editor::Content>,
+    /// One per block: long code that was opened, or is being typed in.
+    pub expanded: Vec<bool>,
     pub focus: Option<usize>,
     /// When unsaved typing started; autosave runs once it's old enough.
     pub dirty_at: Option<Instant>,
@@ -82,6 +85,11 @@ pub enum Msg {
     SetKind(usize, Kind),
     /// A new empty block after the focused one (or at the end).
     Insert(Kind),
+    SetLang(usize, Lang),
+    /// Show all of a long snippet, or fold it again.
+    Expand(usize, bool),
+    /// Copies a snippet (`docs_msg` writes the clipboard).
+    Copy(usize),
 }
 
 fn emsg(m: Msg) -> Message {
@@ -96,10 +104,19 @@ impl Editor {
             page.blocks.push(Block::new(Kind::Text, ""));
         }
         let contents = page.blocks.iter().map(|b| text_editor::Content::with_text(&b.text)).collect();
-        Editor { title: title.into(), page, contents, focus: None, dirty_at: None, conflict: None, link: None, slash: None, saved_text: text.into() }
+        let expanded = vec![false; page.blocks.len()];
+        Editor { title: title.into(), page, contents, expanded, focus: None, dirty_at: None, conflict: None, link: None, slash: None, saved_text: text.into() }
     }
 
+    /// Long code showing only its first lines.
+    pub fn collapsed(&self, i: usize) -> bool {
+        let b = &self.page.blocks[i];
+        matches!(b.kind, Kind::Code { .. }) && !self.expanded[i] && code::line_count(&b.text) > code::FOLD
+    }
+
+    /// An edit to block `i`: it's saved from its model, and never folds up under the caret.
     fn touch(&mut self, i: usize) {
+        self.expanded[i] = true;
         self.page.blocks[i].source = None;
         self.dirty_at = Some(Instant::now());
     }
@@ -117,6 +134,7 @@ impl Editor {
     fn insert_block(&mut self, at: usize, block: Block) {
         self.contents.insert(at, text_editor::Content::with_text(&block.text));
         self.page.blocks.insert(at, block);
+        self.expanded.insert(at, false);
         self.dirty_at = Some(Instant::now());
         self.slash = None;
         self.link = None;
@@ -124,6 +142,7 @@ impl Editor {
 
     fn remove_block(&mut self, i: usize) -> Block {
         self.contents.remove(i);
+        self.expanded.remove(i);
         self.dirty_at = Some(Instant::now());
         self.slash = None;
         self.link = None;
@@ -133,6 +152,7 @@ impl Editor {
     /// Moves the caret into block `j` (at its end, or start) and asks for focus there.
     fn enter_block(&mut self, j: usize, at_end: bool) -> Option<usize> {
         self.contents[j].perform(Action::Move(if at_end { Motion::DocumentEnd } else { Motion::DocumentStart }));
+        self.expanded[j] = true;
         self.focus = Some(j);
         Some(j)
     }
@@ -142,6 +162,8 @@ impl Editor {
         b.kind = match (&b.kind, kind) {
             // Switching between callout kinds keeps the title.
             (Kind::Callout { title, .. }, Kind::Callout { kind, .. }) => Kind::Callout { kind, title: title.clone() },
+            // Picking Code again keeps the language and file name.
+            (Kind::Code { lang, file }, Kind::Code { .. }) => Kind::Code { lang: lang.clone(), file: file.clone() },
             (_, k) => k,
         };
         if matches!(b.kind, Kind::Code { .. } | Kind::Divider) {
@@ -324,6 +346,14 @@ impl Editor {
                     self.touch(i);
                 }
             }
+            Msg::SetLang(i, l) => {
+                if let Some(Kind::Code { lang, .. }) = self.page.blocks.get_mut(i).map(|b| &mut b.kind) {
+                    *lang = l.tag().into();
+                    self.touch(i);
+                }
+            }
+            Msg::Expand(i, open) => *self.expanded.get_mut(i)? = open,
+            Msg::Copy(_) => {}
         }
         None
     }
@@ -386,6 +416,29 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
     }
 }
 
+/// Line numbers beside an editor as wide as its longest line, so the scrolling is done around it:
+/// iced draws the caret in the wrong place in an editor that scrolls sideways itself.
+fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize) -> Element<'a, Message> {
+    let wide = code::width(&e.page.blocks[i].text) + 24.0;
+    responsive(move |area| {
+        let nums = code::width(&lines.to_string()) + 10.0;
+        let code = text_editor(&e.contents[i])
+            .id(block_id(i))
+            .on_action(move |a| emsg(Msg::Edit(i, a)))
+            .highlight_with::<CodeHl>(lang, code::format)
+            .font(MONO)
+            .size(ts(code::SIZE))
+            .padding([0, 4])
+            .width(wide.max(area.width - nums))
+            .wrapping(text::Wrapping::None)
+            .style(plain)
+            .key_binding(move |k| bind(i, k, true));
+        code::scroll(row![container(code::numbers(lines)).width(nums), code].padding(Padding::ZERO.bottom(10)))
+    })
+    .height(iced::Shrink)
+    .into()
+}
+
 fn callout_look(k: CalloutKind) -> (&'static str, Color) {
     match k {
         CalloutKind::Warning => ("triangle-alert", resolve("yellow")),
@@ -429,17 +482,16 @@ fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message>
                 .into()
         }
         Kind::Code { lang, file } => {
-            let label = file.clone().unwrap_or_else(|| if lang.is_empty() { "Code".into() } else { lang.clone() });
-            let code = text_editor(&e.contents[i])
-                .on_action(move |a| emsg(Msg::Edit(i, a)))
-                .font(MONO)
-                .size(ts(13.0))
-                .padding([2, 4])
-                .style(plain)
-                .id(block_id(i))
-                .key_binding(move |k| bind(i, k, true));
-            container(column![text(label).font(MONO).size(ts(11.0)).color(tok().muted), code].spacing(6))
-                .padding([10, 12])
+            let shown = lang_for(lang, &b.text);
+            // An unknown tag (`toml`) is shown as it is and stays until another is picked.
+            let known = lang.is_empty() || Lang::from_tag(lang).is_some();
+            let pick = pick_list(Lang::ALL, known.then_some(shown), move |l| emsg(Msg::SetLang(i, l))).placeholder(lang.as_str()).text_size(ts(11.0)).padding([3, 7]);
+            let lines = code::line_count(&b.text);
+            let folded = e.collapsed(i);
+            let body = if folded { code::read_only(&b.text, shown, code::FOLD) } else { code_editor(e, i, shown, lines) };
+            let more = (lines > code::FOLD).then(|| code::fold_button(folded, lines, emsg(Msg::Expand(i, folded))));
+            container(column![code::header(pick.into(), file.as_deref(), lines, emsg(Msg::Copy(i))), body, more].spacing(6))
+                .padding([8, 12])
                 .style(boxed(tok().panel, tok().line))
                 .into()
         }
@@ -686,5 +738,73 @@ mod tests {
         assert_eq!(e.update(Msg::Arrow(0, false)), Some(2));
         e.update(Msg::Edit(2, Action::Move(Motion::DocumentStart)));
         assert_eq!(e.update(Msg::Arrow(2, false)), None, "line 1 of 2 moves within the block");
+    }
+
+    fn code_page(n: usize) -> String {
+        let lines: String = (1..=n).map(|i| format!("line {i}\n")).collect();
+        format!("```powershell\n{lines}```\n")
+    }
+
+    #[test]
+    fn long_code_starts_collapsed_and_expands() {
+        let mut e = Editor::load("P", &code_page(21));
+        assert!(e.collapsed(0));
+        assert!(!Editor::load("P", &code_page(20)).collapsed(0));
+        e.update(Msg::Expand(0, true));
+        assert!(!e.collapsed(0));
+        e.update(Msg::Expand(0, false));
+        assert!(e.collapsed(0));
+        assert!(e.dirty_at.is_none(), "folding isn't an edit");
+    }
+
+    #[test]
+    fn editing_never_collapses_a_snippet() {
+        let mut e = Editor::load("P", &code_page(20));
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        e.update(Msg::Edit(0, Action::Edit(Edit::Enter)));
+        assert_eq!(crate::code::line_count(&e.page.blocks[0].text), 21);
+        assert!(!e.collapsed(0), "still open under the caret");
+        // Arrowing down into a collapsed snippet opens it.
+        let mut e = Editor::load("P", &format!("above\n\n{}", code_page(30)));
+        assert_eq!(e.update(Msg::Arrow(0, false)), Some(1));
+        assert!(!e.collapsed(1));
+    }
+
+    #[test]
+    fn expansion_follows_its_block() {
+        let mut e = Editor::load("P", &format!("above\n\n{}", code_page(30)));
+        e.update(Msg::Expand(1, true));
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        e.update(Msg::Enter(0));
+        assert_eq!(e.expanded.len(), e.page.blocks.len());
+        assert!(!e.collapsed(2), "moved down one with its block");
+    }
+
+    #[test]
+    fn showing_code_never_changes_the_file() {
+        for src in ["```ps1\r\nGet-Date\r\n```\r\n", "```\ngit status\n```", "```toml\na = 1\n```\n"] {
+            let mut e = Editor::load("P", src);
+            let _ = view(&e);
+            e.update(Msg::Expand(0, true));
+            e.update(Msg::Copy(0));
+            assert!(e.dirty_at.is_none());
+            assert_eq!(kanban_core::markdown::serialize(&e.page), src);
+        }
+    }
+
+    #[test]
+    fn choosing_code_again_keeps_language_and_file_name() {
+        let src = "```powershell title=\"a.ps1\"\nGet-Date\n```\n";
+        let mut e = Editor::load("P", src);
+        e.update(Msg::SetKind(0, Kind::Code { lang: String::new(), file: None }));
+        assert_eq!(kanban_core::markdown::serialize(&e.page), src);
+    }
+
+    #[test]
+    fn picking_a_language_saves_its_tag() {
+        let mut e = Editor::load("P", "```\ngit status\n```\n");
+        e.update(Msg::SetLang(0, crate::code::Lang::Plain));
+        assert_eq!(kanban_core::markdown::serialize(&e.page), "```text\ngit status\n```\n");
+        assert!(e.dirty_at.is_some());
     }
 }
