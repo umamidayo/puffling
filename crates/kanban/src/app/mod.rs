@@ -1078,7 +1078,10 @@ impl App {
     /// A text field has the keyboard: inline edits, and the column menu's WIP field
     /// (text inputs don't capture arrows or Ctrl+Z, so shortcuts would leak through).
     pub fn text_focused(&self) -> bool {
-        self.editing != Editing::None || self.column_menu.is_some() || self.search_focused
+        self.editing != Editing::None
+            || self.column_menu.is_some()
+            || self.search_focused
+            || (self.tab == BoardTab::Docs && self.docs.open.as_ref().is_some_and(|e| e.focus.is_some()))
     }
 
     /// Every reload lands here: keeps the filter valid and toasts columns that just went over their
@@ -1227,6 +1230,9 @@ impl App {
                 } else if self.text_focused() {
                     self.editing = Editing::None;
                     self.search_focused = false;
+                    if let Some(open) = &mut self.docs.open {
+                        open.focus = None;
+                    }
                 } else {
                     self.selected = None;
                 }

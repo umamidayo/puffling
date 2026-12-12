@@ -2,6 +2,7 @@
 
 pub mod editor;
 pub mod pages;
+pub mod spans;
 
 use super::{App, Message};
 use iced::Task;
@@ -30,6 +31,9 @@ pub enum Msg {
     AskDelete(String),
     Delete,
     CancelDelete,
+    /// Typing in the page title at the top of the editor (renames on Enter).
+    TitleInput(String),
+    Editor(editor::Msg),
 }
 
 fn msg(m: Msg) -> Message {
@@ -98,6 +102,16 @@ impl App {
                 }
                 if held.is_some() {
                     self.docs.open = held;
+                }
+            }
+            Msg::TitleInput(v) => {
+                if let Some(open) = &self.docs.open {
+                    self.docs.rename = Some((open.title.clone(), v));
+                }
+            }
+            Msg::Editor(m) => {
+                if let Some(open) = &mut self.docs.open {
+                    open.update(m);
                 }
             }
             Msg::AskDelete(title) => self.docs.delete_ask = Some(title),

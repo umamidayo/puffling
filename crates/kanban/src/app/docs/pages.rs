@@ -2,7 +2,7 @@
 use super::{Msg, RENAME_ID, editor, msg};
 use crate::app::{App, Message};
 use crate::icons;
-use crate::theme::{self, SOFT, resolve, tok, ts};
+use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, Padding};
 
@@ -50,7 +50,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
         list = list.push(item);
     }
     let page: Element<'_, Message> = match &d.open {
-        Some(e) => scrollable(container(editor::view(e)).padding(Padding::ZERO.right(18).bottom(24))).height(Fill).width(Fill).into(),
+        Some(e) => {
+            let draft = d.rename.as_ref().filter(|(from, _)| *from == e.title).map_or(e.title.as_str(), |(_, v)| v.as_str());
+            let title = text_input("Page title", draft)
+                .on_input(|v| msg(Msg::TitleInput(v)))
+                .on_submit(msg(Msg::CommitRename))
+                .font(SEMIBOLD)
+                .size(ts(26.0))
+                .padding([4, 4])
+                .style(|_, _| text_input::Style {
+                    background: iced::Color::TRANSPARENT.into(),
+                    border: iced::Border::default(),
+                    icon: tok().muted,
+                    placeholder: tok().muted,
+                    value: tok().text,
+                    selection: theme::alpha(tok().accent, 0.4),
+                });
+            let body = column![title, editor::view(e)].spacing(10).max_width(860);
+            scrollable(container(body).padding(Padding::ZERO.right(18).bottom(24))).height(Fill).width(Fill).into()
+        }
         None => container(text("Pick or create a page").size(ts(13.0)).color(tok().muted)).padding(24).into(),
     };
     row![container(scrollable(list)).width(230), page].spacing(18).height(Fill).into()
