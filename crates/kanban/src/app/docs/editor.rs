@@ -1,11 +1,12 @@
 //! The page editor: one iced text editor per text block, with inline styles drawn by `SpanHl`.
-use super::spans::{SpanHl, format, line_spans};
+use super::spans::{self, SpanHl, format, line_spans};
 use crate::app::Message;
 use crate::icons;
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, resolve, tok, ts};
 use iced::widget::{Space, column, container, row, text, text_editor, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Font, Padding, Theme};
-use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page};
+use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Style};
+use std::ops::Range;
 use std::time::Instant;
 
 pub struct Editor {
@@ -19,12 +20,21 @@ pub struct Editor {
     /// The page as it now is on disk, when that changed under unsaved typing.
     #[allow(dead_code)] // read by the conflict bar (task 6)
     pub conflict: Option<String>,
+    /// Ctrl+K: (block, selected bytes, url typed so far).
+    pub link: Option<(usize, Range<usize>, String)>,
 }
+
+pub const LINK_ID: &str = "doc-link";
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     Edit(usize, text_editor::Action),
     CalloutTitle(usize, String),
+    /// Ctrl+B / Ctrl+I / Ctrl+E (and the toolbar) on the block's selection.
+    Style(usize, Style),
+    LinkAsk(usize),
+    LinkInput(String),
+    LinkCommit,
 }
 
 fn emsg(m: Msg) -> Message {
@@ -35,7 +45,7 @@ impl Editor {
     pub fn load(title: &str, text: &str) -> Editor {
         let page = markdown::parse(text);
         let contents = page.blocks.iter().map(|b| text_editor::Content::with_text(&b.text)).collect();
-        Editor { title: title.into(), page, contents, focus: None, dirty_at: None, conflict: None }
+        Editor { title: title.into(), page, contents, focus: None, dirty_at: None, conflict: None, link: None }
     }
 
     fn touch(&mut self, i: usize) {
@@ -48,7 +58,51 @@ impl Editor {
             Msg::Edit(i, action) => {
                 let Some(content) = self.contents.get_mut(i) else { return };
                 self.focus = Some(i);
+                let is_edit = action.is_edit();
                 content.perform(action);
+                if !is_edit {
+                    return;
+                }
+                let b = &mut self.page.blocks[i];
+                let new = content.text().replace("\r\n", "\n");
+                spans::adjust(&mut b.spans, &b.text, &new);
+                b.text = new;
+                if !matches!(b.kind, Kind::Code { .. })
+                    && let Some(end) = spans::convert_markers(&mut b.text, &mut b.spans)
+                {
+                    *content = text_editor::Content::with_text(&b.text);
+                    content.move_to(text_editor::Cursor { position: spans::position_of(&b.text, end), selection: None });
+                }
+                self.touch(i);
+            }
+            Msg::Style(i, style) => {
+                let (Some(b), Some(c)) = (self.page.blocks.get_mut(i), self.contents.get(i)) else { return };
+                if let Some(range) = spans::byte_range(&b.text, c.cursor()) {
+                    spans::toggle(&mut b.spans, range, style);
+                    self.touch(i);
+                }
+            }
+            Msg::LinkAsk(i) => {
+                let (Some(b), Some(c)) = (self.page.blocks.get(i), self.contents.get(i)) else { return };
+                if let Some(range) = spans::byte_range(&b.text, c.cursor()) {
+                    let url = b.spans.iter().find_map(|s| match &s.style {
+                        Style::Link(u) if s.range.start < range.end && s.range.end > range.start => Some(u.clone()),
+                        _ => None,
+                    });
+                    self.link = Some((i, range, url.unwrap_or_default()));
+                }
+            }
+            Msg::LinkInput(v) => {
+                if let Some(l) = &mut self.link {
+                    l.2 = v;
+                }
+            }
+            Msg::LinkCommit => {
+                let Some((i, range, url)) = self.link.take() else { return };
+                if let Some(b) = self.page.blocks.get_mut(i).filter(|b| range.end <= b.text.len()) {
+                    spans::set_link(&mut b.spans, range, &url);
+                    self.touch(i);
+                }
             }
             Msg::CalloutTitle(i, v) => {
                 if let Some(Kind::Callout { title, .. }) = self.page.blocks.get_mut(i).map(|b| &mut b.kind) {
@@ -78,7 +132,26 @@ fn edit(e: &Editor, i: usize, size: f32, font: Font) -> Element<'_, Message> {
         .size(ts(size))
         .padding([2, 4])
         .style(plain)
+        .key_binding(move |k| shortcut(i, k))
         .into()
+}
+
+/// Ctrl+B / I / E toggle a style and Ctrl+K asks for a link; other keys do what they normally do.
+fn shortcut(i: usize, k: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    let style = match k.key.as_ref() {
+        iced::keyboard::Key::Character(c) if k.modifiers.command() => match c.to_ascii_lowercase().as_str() {
+            "b" => Some(Msg::Style(i, Style::Bold)),
+            "i" => Some(Msg::Style(i, Style::Italic)),
+            "e" => Some(Msg::Style(i, Style::Code)),
+            "k" => Some(Msg::LinkAsk(i)),
+            _ => None,
+        },
+        _ => None,
+    };
+    match style {
+        Some(m) => Some(text_editor::Binding::Custom(emsg(m))),
+        None => text_editor::Binding::from_key_press(k),
+    }
 }
 
 fn callout_look(k: CalloutKind) -> (&'static str, Color) {
@@ -148,6 +221,16 @@ pub fn view(e: &Editor) -> Element<'_, Message> {
     let mut col = column![].spacing(6).width(Fill).align_x(Alignment::Start);
     for (i, b) in e.page.blocks.iter().enumerate() {
         col = col.push(block_view(e, i, b));
+        if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {
+            let input = text_input("Paste a link and press Enter (empty removes it)", url)
+                .id(LINK_ID)
+                .on_input(|v| emsg(Msg::LinkInput(v)))
+                .on_submit(emsg(Msg::LinkCommit))
+                .size(ts(13.0))
+                .padding([5, 8])
+                .style(crate::theme::text_input_style);
+            col = col.push(container(input).max_width(480));
+        }
     }
     col.into()
 }
@@ -163,5 +246,36 @@ mod tests {
         assert_eq!(e.contents.len(), 3);
         assert_eq!(e.contents[1].text(), "Some bold\nline two");
         assert!(e.focus.is_none() && e.dirty_at.is_none() && e.conflict.is_none());
+    }
+
+    #[test]
+    fn typing_follows_spans_and_keys_toggle_styles() {
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        use kanban_core::markdown::{Span, Style};
+        let mut e = Editor::load("P", "say **hi**\n");
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        assert!(e.dirty_at.is_none(), "moving the caret isn't an edit");
+        e.update(Msg::Edit(0, Action::Edit(Edit::Insert('!'))));
+        let b = &e.page.blocks[0];
+        assert_eq!(b.text, "say hi!");
+        assert_eq!(b.spans, vec![Span { range: 4..7, style: Style::Bold }]);
+        assert!(b.source.is_none() && e.dirty_at.is_some());
+        e.update(Msg::Edit(0, Action::SelectAll));
+        e.update(Msg::Style(0, Style::Italic));
+        assert!(e.page.blocks[0].spans.contains(&Span { range: 0..7, style: Style::Italic }));
+        // Typed markers turn into a style and the text loses them.
+        for c in " *ok*".chars() {
+            e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+            e.update(Msg::Edit(0, Action::Edit(Edit::Insert(c))));
+        }
+        assert_eq!(e.page.blocks[0].text, "say hi! ok");
+        assert_eq!(e.contents[0].text(), "say hi! ok");
+        // Ctrl+K: link the selection.
+        e.update(Msg::Edit(0, Action::SelectAll));
+        e.update(Msg::LinkAsk(0));
+        e.update(Msg::LinkInput("https://x.y".into()));
+        e.update(Msg::LinkCommit);
+        assert!(e.page.blocks[0].spans.iter().any(|s| s.style == Style::Link("https://x.y".into()) && s.range == (0..10)));
+        assert!(e.link.is_none());
     }
 }

@@ -110,8 +110,12 @@ impl App {
                 }
             }
             Msg::Editor(m) => {
+                let asks_link = matches!(m, editor::Msg::LinkAsk(_));
                 if let Some(open) = &mut self.docs.open {
                     open.update(m);
+                    if asks_link && open.link.is_some() {
+                        return iced::widget::operation::focus(editor::LINK_ID);
+                    }
                 }
             }
             Msg::AskDelete(title) => self.docs.delete_ask = Some(title),
