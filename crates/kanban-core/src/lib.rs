@@ -10,3 +10,4 @@ pub mod store;
 pub mod undo;
 pub mod search;
 pub mod lanes;
+pub mod markdown;
