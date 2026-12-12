@@ -348,6 +348,10 @@ fn edit(e: &Editor, i: usize, size: f32, font: Font) -> Element<'_, Message> {
 /// style and Ctrl+K asks for a link (not in code). Other keys do what they normally do.
 fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::Binding<Message>> {
     use iced::keyboard::{Key, key::Named};
+    // iced calls this for every editor on the page; only the focused block may act on a key.
+    if !matches!(k.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
     let (cmd, shift) = (k.modifiers.command(), k.modifiers.shift());
     let m = match k.key.as_ref() {
         Key::Character(c) if cmd && !code => match c.to_ascii_lowercase().as_str() {
@@ -468,6 +472,23 @@ pub fn view(e: &Editor) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn press(named: iced::keyboard::key::Named, status: text_editor::Status) -> text_editor::KeyPress {
+        use iced::keyboard::{Key, Modifiers, key::{Code, Physical}};
+        text_editor::KeyPress { key: Key::Named(named), modified_key: Key::Named(named), physical_key: Physical::Code(Code::Enter), modifiers: Modifiers::default(), text: None, status }
+    }
+
+    /// iced asks every editor on the page about a key press, so only the focused one may answer.
+    #[test]
+    fn only_the_focused_block_answers_keys() {
+        use iced::keyboard::key::Named;
+        let focused = text_editor::Status::Focused { is_hovered: false };
+        assert!(matches!(bind(3, press(Named::Enter, focused), false), Some(text_editor::Binding::Custom(_))));
+        for n in [Named::Enter, Named::Backspace, Named::ArrowUp, Named::ArrowDown] {
+            assert!(bind(3, press(n, text_editor::Status::Active), false).is_none(), "{n:?}");
+            assert!(bind(3, press(n, text_editor::Status::Hovered), true).is_none(), "{n:?}");
+        }
+    }
 
     #[test]
     fn editor_builds_one_content_per_block() {
