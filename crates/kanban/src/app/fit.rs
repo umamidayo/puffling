@@ -165,7 +165,7 @@ mod tests {
                     tags: Some((0..n).map(|i| format!("t{i}")).collect()),
                     priority: Some(Some(board(&app).settings.priorities[0].id.clone())),
                     due: Some(Some(jiff::civil::date(2027, 12, 28))),
-                    linked_doc: Some(Some("Guide".into())),
+                    links: Some(vec!["Guide".into(); 2]),
                     checklist: Some(vec![ChecklistItem { text: "x".into(), done: true }]),
                     ..Default::default()
                 };
@@ -487,7 +487,7 @@ mod tests {
             let entry = kanban_core::model::Entry { id: format!("t{n}"), name: name.into(), color: color.into(), icon: None };
             app.run_op(kanban_core::ops::Op::AddEntry { kind: kanban_core::model::EntryKind::Tag, entry, index: n, restore_on: Vec::new() }).unwrap();
         }
-        let patch = kanban_core::ops::CardPatch { tags: Some(board(&app).settings.tags.iter().map(|e| e.id.clone()).collect()), linked_doc: Some(Some("Trip guide".into())), ..Default::default() };
+        let patch = kanban_core::ops::CardPatch { tags: Some(board(&app).settings.tags.iter().map(|e| e.id.clone()).collect()), links: Some(vec!["Trip guide".into(), "https://www.seat61.com/trains-and-routes".into()]), ..Default::default() };
         app.run_op(kanban_core::ops::Op::UpdateCard { card_id: first.clone(), patch }).unwrap();
         app.run_op(kanban_core::ops::Op::WriteDoc { title: "Trip guide".into(), text: Some("x".into()) }).unwrap();
         app.modal = Modal::None;
@@ -560,6 +560,31 @@ mod tests {
         let _ = app.update(Message::Docs(docs::Msg::Open("Untitled".into())));
         let _ = app.update(edit(0, Action::Edit(E::Insert('/'))));
         shot(&mut app, "page-slash");
+        app.menu = None;
+        // Links, the cards behind them, a photo and a video, and both shown large.
+        let id = board(&app).columns.iter().find_map(|c| c.cards.first()).unwrap().id.clone();
+        let patch = kanban_core::ops::CardPatch { links: Some(vec!["Trip guide".into()]), ..Default::default() };
+        app.run_op(kanban_core::ops::Op::UpdateCard { card_id: id.clone(), patch }).unwrap();
+        let text = format!("See [[Trip guide]] and [x](card:{id}), or https://www.seat61.com/trains first.\n\n![[coast.jpg]]\n\n![[harbour.mp4]]\n");
+        app.run_op(kanban_core::ops::Op::WriteDoc { title: "Links".into(), text: Some(text) }).unwrap();
+        let photo = image::RgbImage::from_fn(800, 300, |x, y| image::Rgb([(x / 4) as u8, (y / 2) as u8, 170]));
+        photo.save(files.join("coast.jpg")).unwrap();
+        app.refresh_docs();
+        let _ = app.update(Message::Docs(docs::Msg::Open("Links".into())));
+        let _ = app.update(Message::Docs(docs::Msg::Loaded(files.join("coast.jpg"), crate::media::load(&files.join("coast.jpg")))));
+        let first = iced::widget::image::Handle::from_rgba(960, 540, (0..960 * 540).flat_map(|i| [40, (i / 960 / 3) as u8, (i % 960 / 5) as u8, 255]).collect::<Vec<u8>>());
+        let _ = app.update(Message::Docs(docs::Msg::Loaded(files.join("harbour.mp4"), crate::media::Loaded::Film(first, Some(std::time::Duration::from_secs(95))))));
+        shot(&mut app, "page-links");
+        for (file, name) in [("coast.jpg", "large-photo"), ("harbour.mp4", "large-video")] {
+            let _ = app.update(Message::Docs(docs::Msg::OpenFile(file.into())));
+            shot(&mut app, name);
+        }
+        let _ = app.update(Message::Docs(docs::Msg::CloseLarge));
+        let _ = app.update(Message::Docs(docs::Msg::Open("Trip guide".into())));
+        shot(&mut app, "page-linked");
+        let _ = app.update(edit(0, Action::Edit(E::Insert('['))));
+        let _ = app.update(edit(0, Action::Edit(E::Insert('['))));
+        shot(&mut app, "page-mention");
         app.menu = None;
         let _ = app.update(Message::Tab(BoardTab::Board));
         app.prefs.text_size = 15;

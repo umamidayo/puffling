@@ -42,8 +42,8 @@ pub struct CardFull {
     pub checklist_items: Vec<ChecklistItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub comment_list: Vec<Comment>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub linked_doc: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -95,7 +95,7 @@ pub fn card_full(b: &Board, c: &Card, column: &str) -> CardFull {
         description: c.description.clone(),
         checklist_items: c.checklist.clone(),
         comment_list: c.comments.clone(),
-        linked_doc: c.linked_doc.clone(),
+        links: c.links.clone(),
     }
 }
 

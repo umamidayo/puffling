@@ -16,7 +16,7 @@ use iced::widget::{Space, button, canvas, column, container, mouse_area, row, sc
 use iced::{Alignment, Color, Element, Fill, Padding, Vector, mouse};
 use jiff::civil::Date;
 use kanban_core::lanes;
-use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy, Layout, LayoutMode, Settings};
+use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy, Layout, LayoutMode, Settings, is_web};
 use std::path::Path;
 use std::time::Instant;
 
@@ -721,10 +721,14 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         rest += about(&label, 10.0) + 22.0;
         right = right.push(container(roll(label, 10.0, iced::Font::with_name("Segoe UI"), c)).padding([1, 7]).id("card-due").style(theme::count_pill(tok().bg, c)));
     }
-    if let Some(doc) = &card.linked_doc {
+    if let [link] = &card.links[..] {
         rest += ts(11.0) + 8.0;
-        let open = button(icons::ui("file-text", 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(super::docs::Msg::Open(doc.clone())));
-        right = right.push(hint(open, doc.as_str(), Position::Top));
+        let to = if is_web(link) { super::docs::Msg::OpenLink(link.clone()) } else { super::docs::Msg::Open(link.clone()) };
+        let open = button(icons::ui(super::details::link_icon(link), 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(to));
+        right = right.push(hint(open, link.as_str(), Position::Top));
+    } else if !card.links.is_empty() {
+        rest += ts(21.0) + 11.0;
+        right = right.push(row![icons::ui("link", 11.0, SOFT), text(card.links.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));
     }
     if !card.comments.is_empty() {
         rest += ts(21.0) + 11.0;

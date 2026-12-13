@@ -77,6 +77,8 @@ pub const LINK_ID: &str = "doc-link";
 #[derive(Debug, Clone)]
 pub enum Msg {
     Edit(usize, text_editor::Action),
+    /// Puts a link with these words where the caret is, in place of the `[[` before it.
+    Mention(usize, Style, String),
     CalloutTitle(usize, String),
     /// Ctrl+B / Ctrl+I / Ctrl+E (and the bar) on the block's selection.
     Style(usize, Style),
@@ -101,6 +103,14 @@ pub enum Msg {
     YouTube(usize, String),
 }
 
+/// What a link in a page leads to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Goal {
+    Card(String),
+    Page(String),
+    Web(String),
+}
+
 fn emsg(m: Msg) -> Message {
     Message::Docs(super::Msg::Editor(m))
 }
@@ -120,6 +130,43 @@ impl Editor {
     /// Where the typing is, to tell later whether it went on.
     pub fn spot(&self) -> Spot {
         self.focus.and_then(|f| Some((f, self.page.blocks.get(f)?.text.clone())))
+    }
+
+    /// What the link under the caret of block `i` leads to. Beside a link isn't on it.
+    pub fn link_here(&self, i: usize) -> Option<Goal> {
+        let b = self.page.blocks.get(i).filter(|b| text_like(&b.kind))?;
+        let at = spans::offset_of(&b.text, self.contents.get(i)?.cursor().position);
+        spans::with_addresses(&b.text, &b.spans).into_iter().filter(|s| s.range.start < at && at < s.range.end).find_map(|s| match s.style {
+            Style::Page(p) => Some(Goal::Page(p)),
+            Style::Link(u) => Some(u.strip_prefix(markdown::CARD).map_or(Goal::Web(u.clone()), |id| Goal::Card(id.into()))),
+            _ => None,
+        })
+    }
+
+    /// Whether `[[` was just typed in block `i`.
+    pub fn asks_mention(&self, i: usize) -> bool {
+        let here = self.page.blocks.get(i).filter(|b| text_like(&b.kind)).zip(self.contents.get(i));
+        here.is_some_and(|(b, c)| b.text[..spans::offset_of(&b.text, c.cursor().position)].ends_with("[["))
+    }
+
+    /// Gives links to cards the card's words of now (`None`: the card is gone, so they stay). The file
+    /// keeps its own words until the block is changed, and the block being typed in is left alone.
+    pub fn name_cards(&mut self, words: impl Fn(&str) -> Option<String>) {
+        for (i, b) in self.page.blocks.iter_mut().enumerate().filter(|(i, b)| self.focus != Some(*i) && !b.spans.is_empty()) {
+            let mut changed = false;
+            for n in 0..b.spans.len() {
+                let Style::Link(url) = &b.spans[n].style else { continue };
+                let Some(now) = url.strip_prefix(markdown::CARD).and_then(&words) else { continue };
+                let range = b.spans[n].range.clone();
+                if b.text[range.clone()] != now && !now.is_empty() {
+                    spans::replace(&mut b.text, &mut b.spans, range, &now);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.contents[i] = text_editor::Content::with_text(&b.text);
+            }
+        }
     }
 
     /// The language block `i` shows, if it's a code block (`Some(None)`: one we don't know).
@@ -259,6 +306,16 @@ impl Editor {
         None
     }
 
+    /// Puts the picture `name` in place of the line that is just `url`, and says which block to focus.
+    /// `None`: that line is gone.
+    pub fn show_picture(&mut self, url: &str, name: String) -> Option<Option<usize>> {
+        let at = self.page.blocks.iter().position(|b| b.kind == Kind::Text && b.text.trim() == url)?;
+        self.set_kind(at, Kind::Embed);
+        self.page.blocks[at].text = name;
+        let typing = self.focus == Some(at) || !self.page.blocks.iter().any(|b| editable(&b.kind));
+        Some(if typing { self.line_below(at) } else { None })
+    }
+
     /// Moves to the empty text block below `at`, adding it if there's none.
     fn line_below(&mut self, at: usize) -> Option<usize> {
         if !self.page.blocks.get(at + 1).is_some_and(|b| b.kind == Kind::Text && b.text.is_empty()) {
@@ -345,6 +402,21 @@ impl Editor {
                 let b = &self.page.blocks[i];
                 self.slash = (b.kind == Kind::Text && b.text == "/").then_some(i);
                 self.touch(i);
+            }
+            Msg::Mention(i, style, words) => {
+                let (b, c) = (self.page.blocks.get(i).filter(|b| text_like(&b.kind))?, self.contents.get(i)?);
+                let at = spans::offset_of(&b.text, c.cursor().position);
+                let from = if b.text[..at].ends_with("[[") { at - 2 } else { at };
+                let (mut text, mut sp) = (b.text.clone(), b.spans.clone());
+                spans::replace(&mut text, &mut sp, from..at, &words);
+                // A space after it, to type on outside the link.
+                let end = from + words.len();
+                if !text[end..].starts_with(char::is_whitespace) {
+                    spans::replace(&mut text, &mut sp, end..end, " ");
+                }
+                sp.push(Span { range: from..end, style });
+                self.set_text(i, text, sp, end + 1);
+                return Some(i);
             }
             Msg::Enter(i) => {
                 let b = self.page.blocks.get(i)?;
@@ -521,7 +593,7 @@ fn edit(e: &Editor, i: usize, size: f32, font: Font) -> Element<'_, Message> {
         .id(block_id(i))
         .placeholder(if here { "Write something, or type / for more" } else { "" })
         .on_action(move |a| emsg(Msg::Edit(i, a)))
-        .highlight_with::<SpanHl>(line_spans(&b.text, &b.spans), format)
+        .highlight_with::<SpanHl>(line_spans(&b.text, &spans::with_addresses(&b.text, &b.spans)), format)
         .font(font)
         .size(ts(size))
         .padding([2, 4])

@@ -79,7 +79,24 @@ pub(super) fn write_doc(ctx: &mut BoardCtx, title: &str, text: Option<&str>) -> 
     Ok(Some(Op::WriteDoc { title: title.into(), text: previous }))
 }
 
-/// Rename a page. A taken name gets " (2)", " (3)"…; cards linked to the page follow it.
+/// `text` with its `[[from]]` and `[[from|…]]` pointing at `to`, if it has any.
+/// shortcut: also inside code; skip those once someone's code has a page's name in double brackets.
+fn relink(text: &str, from: &str, to: &str) -> Option<String> {
+    let (mut out, mut last) = (String::new(), 0);
+    for (i, _) in text.match_indices("[[") {
+        let at = i + 2;
+        let end = at + from.len();
+        let here = text.get(at..end).is_some_and(|t| t.eq_ignore_ascii_case(from)) && (text[end..].starts_with("]]") || text[end..].starts_with('|'));
+        if here && at >= last {
+            out.push_str(&text[last..at]);
+            out.push_str(to);
+            last = end;
+        }
+    }
+    (last > 0).then(|| out + &text[last..])
+}
+
+/// Rename a page. A taken name gets " (2)", " (3)"…; cards and pages that link to the page follow it.
 pub(super) fn rename_doc(ctx: &mut BoardCtx, from: &str, to: &str) -> Result<Option<Op>, OpError> {
     let src = doc_path(&ctx.docs_dir, from);
     if !src.is_file() {
@@ -94,8 +111,12 @@ pub(super) fn rename_doc(ctx: &mut BoardCtx, from: &str, to: &str) -> Result<Opt
     }
     std::fs::rename(&src, ctx.docs_dir.join(format!("{name}.md"))).map_err(io)?;
     for card in ctx.board.columns.iter_mut().flat_map(|c| c.cards.iter_mut()) {
-        if card.linked_doc.as_deref() == Some(from) {
-            card.linked_doc = Some(name.clone());
+        card.links.iter_mut().filter(|l| *l == from).for_each(|l| *l = name.clone());
+    }
+    // The page has moved by now, so a page that can't be read or written just keeps the old name in it.
+    for title in list_docs(&ctx.docs_dir).unwrap_or_default() {
+        if let Some(text) = read_doc(&ctx.docs_dir, &title).ok().and_then(|t| relink(&t, from, &name)) {
+            let _ = crate::storage::atomic_write(&doc_path(&ctx.docs_dir, &title), text.as_bytes());
         }
     }
     Ok(Some(Op::RenameDoc { from: name, to: from.into() }))
@@ -149,12 +170,26 @@ mod tests {
         for t in ["A", "B"] {
             apply(&mut c, &Op::WriteDoc { title: t.into(), text: Some(t.into()) }, Author::User, now()).unwrap();
         }
-        apply(&mut c, &Op::UpdateCard { card_id: "a".into(), patch: CardPatch { linked_doc: Some(Some("A".into())), ..Default::default() } }, Author::User, now()).unwrap();
+        apply(&mut c, &Op::UpdateCard { card_id: "a".into(), patch: CardPatch { links: Some(vec!["A".into(), "https://x.y".into()]), ..Default::default() } }, Author::User, now()).unwrap();
         let inv = apply(&mut c, &Op::RenameDoc { from: "A".into(), to: "B".into() }, Author::User, now()).unwrap().unwrap();
         assert_eq!(list_docs(&c.docs_dir).unwrap(), ["B", "B (2)"]);
-        assert_eq!(c.board.columns[0].cards[0].linked_doc.as_deref(), Some("B (2)"));
+        assert_eq!(c.board.columns[0].cards[0].links, ["B (2)", "https://x.y"]);
         apply(&mut c, &inv, Author::User, now()).unwrap();
         assert_eq!(list_docs(&c.docs_dir).unwrap(), ["A", "B"]);
-        assert_eq!(c.board.columns[0].cards[0].linked_doc.as_deref(), Some("A"));
+        assert_eq!(c.board.columns[0].cards[0].links, ["A", "https://x.y"]);
+    }
+
+    #[test]
+    fn pages_follow_a_rename() {
+        let mut c = ctx_with_docs();
+        let text = "See [[Plan]], [[plan|the plan]], [[Planner]] and ![[Plan.png]]\r\n";
+        for (t, text) in [("Plan", "[[Plan]]"), ("Notes", text)] {
+            apply(&mut c, &Op::WriteDoc { title: t.into(), text: Some(text.into()) }, Author::User, now()).unwrap();
+        }
+        let inv = apply(&mut c, &Op::RenameDoc { from: "Plan".into(), to: "Big plan".into() }, Author::User, now()).unwrap().unwrap();
+        assert_eq!(read_doc(&c.docs_dir, "Notes").unwrap(), "See [[Big plan]], [[Big plan|the plan]], [[Planner]] and ![[Plan.png]]\r\n");
+        assert_eq!(read_doc(&c.docs_dir, "Big plan").unwrap(), "[[Big plan]]");
+        apply(&mut c, &inv, Author::User, now()).unwrap();
+        assert_eq!(read_doc(&c.docs_dir, "Notes").unwrap(), text.replace("[[plan|", "[[Plan|"));
     }
 }

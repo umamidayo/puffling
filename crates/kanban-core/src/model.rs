@@ -151,12 +151,34 @@ pub struct Card {
     pub checklist: Vec<ChecklistItem>,
     #[serde(default)]
     pub comments: Vec<Comment>,
-    #[serde(default)]
-    pub linked_doc: Option<String>,
+    /// Pages of the board by title, and web addresses ([`is_web`]). Older boards have one `linked_doc`.
+    #[serde(default, alias = "linked_doc", deserialize_with = "links")]
+    pub links: Vec<String>,
     #[serde(default)]
     pub last_moved_by: Author,
     pub created: Timestamp,
     pub updated: Timestamp,
+}
+
+/// A list of links, or what was one `linked_doc`: a title or `null`.
+pub(crate) fn links<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Links {
+        Many(Vec<String>),
+        One(Option<String>),
+    }
+    Ok(match Links::deserialize(d)? {
+        Links::Many(v) => v,
+        Links::One(v) => v.into_iter().collect(),
+    })
+}
+
+/// Whether a link is a web address: the only kind that's ever handed to the browser. No page title is one.
+pub fn is_web(link: &str) -> bool {
+    let after = |p: &str| link.get(..p.len()).filter(|s| s.eq_ignore_ascii_case(p)).map(|_| &link[p.len()..]);
+    let rest = after("https://").or_else(|| after("http://"));
+    rest.is_some_and(|r| r.starts_with(char::is_alphanumeric)) && !link.contains(|c: char| c.is_whitespace() || c.is_control() || "\"<>".contains(c))
 }
 
 impl Card {
@@ -172,7 +194,7 @@ impl Card {
             due: None,
             checklist: Vec::new(),
             comments: Vec::new(),
-            linked_doc: None,
+            links: Vec::new(),
             last_moved_by: Author::User,
             created: now,
             updated: now,
@@ -243,6 +265,34 @@ pub struct ArchivedCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_linked_doc_becomes_a_list() {
+        let mut card = serde_json::to_value(Card::new("T", Timestamp::now())).unwrap();
+        let read = |c: &serde_json::Value| serde_json::from_value::<Card>(c.clone()).unwrap().links;
+        card.as_object_mut().unwrap().remove("links");
+        assert!(read(&card).is_empty());
+        for (old, new) in [(serde_json::json!(null), vec![]), (serde_json::json!("Guide"), vec!["Guide"])] {
+            card["linked_doc"] = old.clone();
+            assert_eq!(read(&card), new);
+            // Undo still knows what it was.
+            let patch: crate::ops::CardPatch = serde_json::from_value(serde_json::json!({ "linked_doc": old })).unwrap();
+            assert_eq!(patch.links, Some(new.iter().map(|s| s.to_string()).collect()));
+        }
+        let patch = crate::ops::CardPatch { links: Some(vec!["A".into(), "https://x.y".into()]), ..Default::default() };
+        assert_eq!(serde_json::from_value::<crate::ops::CardPatch>(serde_json::to_value(&patch).unwrap()).unwrap(), patch);
+        assert_eq!(serde_json::from_str::<crate::ops::CardPatch>("{}").unwrap().links, None);
+    }
+
+    #[test]
+    fn only_web_addresses_are_web() {
+        for good in ["https://docs.rs/iced?x=1#y", "http://localhost:80", "HTTPS://Example.com"] {
+            assert!(is_web(good), "{good}");
+        }
+        for bad in ["Guide", "file:///c:/windows", "javascript:alert(1)", "https://", "https:///x", "https://a b", "https://a\"b", "é", "www.x.y"] {
+            assert!(!is_web(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn board_round_trips_json() {

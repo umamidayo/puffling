@@ -35,9 +35,11 @@ use iced::widget::{Space, column, container, float, pin, row, stack, text};
 use iced::{Alignment, Color, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
+use kanban_core::markdown::{MediaKind, media_kind};
 use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
 use crate::prefs::Prefs;
 use crate::widgets::{color_picker, icon_picker};
+use kanban_core::ops::files::files_dir;
 use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
 use kanban_core::presets::Template;
 use kanban_core::store::{Store, StoreError};
@@ -142,6 +144,8 @@ pub struct App {
     pub parting: Option<(Modal, Instant)>,
     /// Last cursor position in window coordinates (tracked only while a drag is active).
     pub cursor: Point,
+    /// Ctrl is down.
+    pub ctrl: bool,
     /// The last thing a menu did to a text box, numbered.
     typed: Option<(u64, crate::widgets::right_click::Edit)>,
     pub card_heights: HashMap<String, f32>,
@@ -249,6 +253,7 @@ pub enum Message {
     Bar(top_bar::Msg),
     /// Pointer position, tracked only while over something right-clickable.
     Pointer(Point),
+    Ctrl(bool),
     OpenCard(String),
     MoveCardTo(String, String),
     ArchiveCard(String),
@@ -385,6 +390,7 @@ impl App {
             drag: Drag::default(),
             anims: Anims::with_enabled(prefs.animations),
             cursor: Point::ORIGIN,
+            ctrl: false,
             typed: None,
             card_heights: HashMap::new(),
             hovered: None,
@@ -1474,7 +1480,7 @@ impl App {
             Action::Redo => self.undo_last(true),
             Action::Escape => {
                 if self.menu.is_some() {
-                    self.menu = None;
+                    return self.close_menu();
                 } else if self.stop_typing() {
                 } else if !matches!(self.modal, Modal::None) {
                     self.close_modal();
@@ -1515,6 +1521,7 @@ impl App {
             self.disk_reload();
         }
         self.stop_stale_audio();
+        self.name_cards();
         self.docs.follow(Instant::now());
         self.settle_panels(false);
         Task::batch([task, self.load_media(), self.flush_alerts()])
@@ -1642,6 +1649,18 @@ impl App {
                 if !self.drag.is_idle() || self.panels.busy() {
                     return Task::none();
                 }
+                if let Some(name) = self.large().filter(|_| matches!(self.modal, Modal::None)) {
+                    use keyboard::key::Named;
+                    return match key {
+                        keyboard::Key::Named(Named::Escape) => self.update(Message::Docs(docs::Msg::CloseLarge)),
+                        keyboard::Key::Named(k @ (Named::ArrowLeft | Named::ArrowRight)) => self.update(Message::Docs(docs::Msg::Turn(k == Named::ArrowRight))),
+                        keyboard::Key::Named(Named::Space) if media_kind(name) == Some(MediaKind::Video) => {
+                            let path = self.ctx.as_ref().map(|c| files_dir(&c.docs_dir).join(name));
+                            path.map_or_else(Task::none, |p| self.update(Message::Docs(docs::Msg::Play(p))))
+                        }
+                        _ => Task::none(),
+                    };
+                }
                 if let Some(step) = self.welcome.as_ref().map(|w| w.step()) {
                     return match key {
                         keyboard::Key::Named(k) => self.welcome_key(step, k),
@@ -1696,6 +1715,7 @@ impl App {
             Message::Menu(m) => return self.menu_msg(m),
             Message::Bar(m) => return self.bar_msg(m),
             Message::Pointer(p) => self.cursor = p,
+            Message::Ctrl(on) => self.ctrl = on,
             Message::OpenCard(id) => self.open_card(id),
             Message::MoveCardTo(card_id, to_column) => {
                 let len = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == to_column)).map(|c| c.cards.len());
@@ -1770,6 +1790,7 @@ impl App {
             {
                 Some(Message::RawKey(key, modifiers))
             }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Ctrl(m.control())),
             Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Message::Window(titlebar::Msg::Resized(size))),
             Event::Window(window::Event::CloseRequested) => Some(Message::Window(titlebar::Msg::Close)),
             Event::Window(window::Event::Focused) => Some(Message::Alerts(alerts::Msg::Focus(true))),
@@ -1782,6 +1803,11 @@ impl App {
         }
         if self.docs.audio.as_ref().is_some_and(|a| !a.paused()) {
             subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Docs(docs::Msg::AudioTick)));
+        }
+        if let Some(v) = &self.docs.video {
+            // A paused one still has to show the place it's dragged to.
+            let wait = Duration::from_millis(if v.now().paused { 100 } else { 16 });
+            subs.push(iced::time::every(wait).map(|_| Message::Docs(docs::Msg::AudioTick)));
         }
         // No cursor tracking and no frame loop while nothing is moving.
         if !self.drag.is_idle() {
@@ -1841,6 +1867,7 @@ impl App {
         let mut layers = stack![column![titlebar::view(self.maximized), self.beside(board.into())]];
         // Always there, like the menu's layer below.
         layers = layers.push(self.floating_panel().unwrap_or_else(|| Space::new().into()));
+        layers = layers.push(docs::media_view::large(self).unwrap_or_else(|| Space::new().into()));
         layers = layers.push(self.modal_layer().unwrap_or_else(|| Space::new().into()));
         layers = layers.push(self.ghost().unwrap_or_else(|| Space::new().into()));
         layers = layers.push(self.context_menu().unwrap_or_else(|| Space::new().into()));
@@ -2797,6 +2824,7 @@ mod review_fixes {
         right_click(&mut app, "trip.mp4");
         assert_eq!(labels(&app), ["Open", "Delete"]);
         let _ = app.update(Message::Docs(docs::Msg::Open("One".into())));
+        let _ = app.update(Message::Docs(docs::Msg::Loaded(files.join("trip.mp4"), crate::media::Loaded::Broken("odd kind".into()))));
         right_click(&mut app, "Opens in your video player");
         assert_eq!(labels(&app), ["Remove from page"]);
         // A line of text gets the keyboard, and its own choices.
@@ -2805,12 +2833,12 @@ mod review_fixes {
         let want = Target::Text { block: Some(0), selected: false };
         assert_eq!(app.menu.as_ref().map(|m| &m.id), Some(&MenuId::Context(want)));
         assert_eq!(app.docs.open.as_ref().unwrap().focus, Some(0));
-        assert_eq!(labels(&app), ["-Cut", "-Copy", "Paste", "Select all", "Turn into…", "Remove from page"]);
+        assert_eq!(labels(&app), ["-Cut", "-Copy", "Paste", "Select all", "Link a card or page", "Turn into…", "Remove from page"]);
         let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Edit(0, iced::widget::text_editor::Action::SelectAll))));
         app.menu = None;
         let field = crate::widgets::right_click::Field { id: Some(docs::editor::block_id(0).into()), selected: None };
         let _ = app.update(Message::Field(field));
-        assert_eq!(labels(&app), ["Cut", "Copy", "Paste", "Select all", "Make it a link", "Turn into…", "Remove from page"]);
+        assert_eq!(labels(&app), ["Cut", "Copy", "Paste", "Select all", "Link a card or page", "Make it a link", "Turn into…", "Remove from page"]);
         // Deleting from the page brings out the list, which asks first.
         let _ = app.update(Message::Docs(docs::Msg::AskDelete("One".into())));
         assert!(app.docs.list_open && app.docs.pages.len() == 2);
@@ -2823,7 +2851,7 @@ mod review_fixes {
 
     #[test]
     fn every_menu_icon_exists() {
-        for name in ["scissors", "copy", "clipboard-paste", "square-dashed-text", "link", "shapes", "trash-2", "external-link", "file-text", "plus", "pencil", "columns-3", "settings-2"] {
+        for name in ["scissors", "copy", "clipboard-paste", "square-dashed-text", "link", "shapes", "trash-2", "external-link", "file-text", "globe", "square-check", "expand", "image", "plus", "pencil", "columns-3", "settings-2"] {
             assert!(crate::icons::builtin(name).is_some(), "{name}");
         }
     }

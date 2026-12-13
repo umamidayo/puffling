@@ -135,6 +135,68 @@ pub enum Style {
     Italic,
     Code,
     Link(String),
+    /// `[[Page]]` or `[[Page|label]]`: the page it names.
+    Page(String),
+}
+
+/// What a link to a card points at: `card:` and its id.
+pub const CARD: &str = "card:";
+
+/// `s` as the text of a link, without the signs that can't be in one.
+pub fn link_label(s: &str) -> String {
+    let fits = |s: &str| {
+        let span = Span { range: 0..s.len(), style: Style::Link("x".into()) };
+        inline_parse(&inline_render(s, std::slice::from_ref(&span))).is_some_and(|(t, v)| t == s && v == [span])
+    };
+    let s = s.replace('[', "(").replace(']', ")").replace(['\n', '\r'], " ");
+    if fits(&s) { s } else { s.replace(['*', '`', '\\', '<', '&', '_', '~', '!'], " ").trim().to_string() }
+}
+
+/// The web addresses written out in `text`, without the full stop or bracket that follows them.
+pub fn web_addresses(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (i, _) in text.match_indices("http") {
+        if out.last().is_some_and(|r| i < r.end) || text[..i].ends_with(char::is_alphanumeric) {
+            continue;
+        }
+        let rest = &text[i..];
+        let mut s = &rest[..rest.find(|c: char| c.is_whitespace() || "\"<>`".contains(c)).unwrap_or(rest.len())];
+        while let Some(c) = s.chars().last()
+            && (".,;:!?'*]".contains(c) || c == ')' && s.matches(')').count() > s.matches('(').count())
+        {
+            s = &s[..s.len() - c.len_utf8()];
+        }
+        if crate::model::is_web(s) {
+            out.push(i..i + s.len());
+        }
+    }
+    out
+}
+
+/// The page and label of the `[[Page]]` that `rest` starts with, and how long it is.
+fn page_link(rest: &str) -> Option<(&str, &str, usize)> {
+    let inner = rest.strip_prefix("[[")?;
+    let mut n = inner.find("]]")?;
+    // A title may end in a bracket.
+    n += inner[n + 2..].chars().take_while(|c| *c == ']').count();
+    let inner = &inner[..n];
+    let (page, label) = inner.split_once('|').unwrap_or((inner, inner));
+    (!page.trim().is_empty() && !label.trim().is_empty() && !inner.contains('\n')).then_some((page, label, n + 4))
+}
+
+/// `md` with its page links blanked out, as their titles may hold signs that mean something elsewhere.
+fn without_pages(md: &str) -> String {
+    let (mut out, mut i) = (String::new(), 0);
+    while let Some(c) = md[i..].chars().next() {
+        if c == '[' && !md[..i].ends_with(['\\', '!']) && let Some((.., n)) = page_link(&md[i..]) {
+            out.push_str(&"x".repeat(n));
+            i += n;
+        } else {
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
 }
 
 fn blank(line: &str) -> bool {
@@ -314,10 +376,11 @@ fn plain_line(l: &str) -> bool {
 
 /// Visible text and spans for the inline Markdown the editor models, or `None` for anything else.
 pub fn inline_parse(md: &str) -> Option<(String, Vec<Span>)> {
-    if ["~~", "__", "![", "[^", "``"].iter().any(|b| md.contains(b)) {
+    let plain = without_pages(md);
+    if ["~~", "__", "![", "[^", "``"].iter().any(|b| plain.contains(b)) {
         return None;
     }
-    let b = md.as_bytes();
+    let b = plain.as_bytes();
     let mut escaped = false;
     for (i, &c) in b.iter().enumerate() {
         if std::mem::take(&mut escaped) {
@@ -361,6 +424,12 @@ pub fn inline_parse(md: &str) -> Option<(String, Vec<Span>)> {
                 text.push_str(&rest[1..1 + j]);
                 spans.push(Span { range: s..text.len(), style: Style::Code });
                 i += j + 2;
+            }
+            '[' if let Some((page, label, n)) = page_link(rest) => {
+                let s = text.len();
+                text.push_str(label);
+                spans.push(Span { range: s..text.len(), style: Style::Page(page.into()) });
+                i += n;
             }
             '[' => {
                 let k = rest.find("](")?;
@@ -418,9 +487,9 @@ pub fn inline_parse(md: &str) -> Option<(String, Vec<Span>)> {
 
 fn rank(s: &Style) -> u8 {
     match s {
-        Style::Link(_) => 0,
-        Style::Bold => 1,
-        Style::Italic => 2,
+        Style::Bold => 0,
+        Style::Italic => 1,
+        Style::Link(_) | Style::Page(_) => 2,
         Style::Code => 3,
     }
 }
@@ -429,11 +498,23 @@ fn rank(s: &Style) -> u8 {
 /// that reads back the same (so hand-written files keep their bytes), else with backslash escapes.
 pub fn inline_render(text: &str, spans: &[Span]) -> String {
     let mut spans = spans.to_vec();
+    // Typed into, a page link's words can become ones that no link can hold.
+    spans.retain(|s| !matches!(s.style, Style::Page(_)) || !text[s.range.clone()].trim().is_empty() && !text[s.range.clone()].contains(['\n', '|']) && !text[s.range.clone()].contains("]]"));
+    // Markdown has no styles within a link's words, only around the whole link.
+    let links: Vec<Span> = spans.iter().filter(|s| rank(&s.style) == 2).cloned().collect();
+    for l in links.iter().map(|l| &l.range) {
+        spans = std::mem::take(&mut spans).into_iter().flat_map(|s| {
+            let r = s.range.clone();
+            let keep = rank(&s.style) == 2 || r.end <= l.start || r.start >= l.end || s.style != Style::Code && r.start <= l.start && r.end >= l.end;
+            let pieces = if keep { [r, 0..0] } else { [r.start..l.start, l.end..r.end] };
+            pieces.map(|range| Span { range, style: s.style.clone() })
+        }).filter(|s| s.range.start < s.range.end).collect();
+    }
     spans.sort_by_key(|s| (s.range.start, Reverse(s.range.end)));
     // Touching spans of one style (`**a****b**` reads as neither) become one.
     let mut merged: Vec<Span> = Vec::new();
     for s in spans {
-        match merged.iter_mut().find(|m| m.style == s.style && m.range.end == s.range.start) {
+        match merged.iter_mut().find(|m| m.style == s.style && !matches!(s.style, Style::Page(_)) && m.range.end == s.range.start) {
             Some(m) => m.range.end = s.range.end,
             None => merged.push(s),
         }
@@ -445,7 +526,7 @@ pub fn inline_render(text: &str, spans: &[Span]) -> String {
 
 fn render_spans(text: &str, spans: &[Span], escape: bool) -> String {
     // Code and link text are written as they are.
-    let verbatim = |a: usize, b: usize| spans.iter().any(|s| matches!(s.style, Style::Code | Style::Link(_)) && s.range.start <= a && b <= s.range.end);
+    let verbatim = |a: usize, b: usize| spans.iter().any(|s| matches!(s.style, Style::Code | Style::Link(_) | Style::Page(_)) && s.range.start <= a && b <= s.range.end);
     let push = |out: &mut String, a: usize, b: usize| {
         if !escape || verbatim(a, b) {
             out.push_str(&text[a..b]);
@@ -465,6 +546,8 @@ fn render_spans(text: &str, spans: &[Span], escape: bool) -> String {
             Style::Italic => ("*".into(), "*".into()),
             Style::Code => ("`".into(), "`".into()),
             Style::Link(url) => ("[".into(), format!("]({url})")),
+            Style::Page(p) if text[s.range.clone()] == **p => ("[[".into(), "]]".into()),
+            Style::Page(p) => (format!("[[{p}|"), "]]".into()),
         };
         let r = rank(&s.style);
         ev.push(((s.range.end, 0, usize::MAX - s.range.start, 3 - r), close));
@@ -701,6 +784,46 @@ mod tests {
         let mut q = p.clone();
         q.blocks.iter_mut().for_each(|b| b.source = None);
         assert_eq!(serialize(&q), src);
+    }
+
+    #[test]
+    fn page_links_round_trip() {
+        let src = "See [[My_plan__v2]], **[[A & B; C|the plan]]** and [[Notes [old]]], [Card · Doing](card:ab12)";
+        let (text, spans) = inline_parse(src).unwrap();
+        assert_eq!(text, "See My_plan__v2, the plan and Notes [old], Card · Doing");
+        let pages: Vec<_> = spans.iter().filter_map(|s| match &s.style { Style::Page(p) => Some((p.as_str(), &text[s.range.clone()])), _ => None }).collect();
+        assert_eq!(pages, [("My_plan__v2", "My_plan__v2"), ("A & B; C", "the plan"), ("Notes [old]", "Notes [old]")]);
+        assert_eq!(inline_render(&text, &spans), src);
+        // Brackets that were only typed stay text, and a label that can't be one does too.
+        let typed = inline_render("a [[b]] c", &[]);
+        assert_eq!(inline_parse(&typed).unwrap(), ("a [[b]] c".into(), vec![]));
+        let broken = [Span { range: 0..3, style: Style::Page("x".into()) }];
+        assert_eq!(inline_parse(&inline_render("a|b", &broken)).unwrap(), ("a|b".into(), vec![]));
+        let twice = [Span { range: 0..1, style: Style::Page("A".into()) }, Span { range: 1..2, style: Style::Page("A".into()) }];
+        assert_eq!(inline_render("AA", &twice), "[[A]][[A]]");
+        // Styles that cut through a link stop at it.
+        let cut = [Span { range: 0..3, style: Style::Bold }, Span { range: 2..5, style: Style::Link("u".into()) }];
+        assert_eq!(inline_render("abcde", &cut), "**ab**[cde](u)");
+        for odd in ["[[]]", "[[ ]]", "[[a|]]", "[[a", "[[a\nb]]"] {
+            assert!(inline_parse(odd).is_none_or(|(_, s)| s.is_empty()), "{odd}");
+        }
+    }
+
+    #[test]
+    fn any_title_fits_in_a_link() {
+        for t in ["Fix [bug] *now*", "a `b` c", "<b>bold</b> &amp; more", "snake_case _x_", "\\ ~~no~~ ![x]", "é 😀", "plain"] {
+            let label = link_label(t);
+            let span = [Span { range: 0..label.len(), style: Style::Link("card:a".into()) }];
+            assert_eq!(inline_parse(&inline_render(&label, &span)), Some((label.clone(), span.to_vec())), "{t}");
+        }
+        assert_eq!(link_label("snake_case"), "snake_case");
+    }
+
+    #[test]
+    fn written_out_addresses_are_found() {
+        let found = |t: &str| web_addresses(t).into_iter().map(|r| t[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(found("See https://a.b/c_(d), (http://x.y/z). Or 'https://q.r?s=1&t'!"), ["https://a.b/c_(d)", "http://x.y/z", "https://q.r?s=1&t"]);
+        assert!(found("http https:// xhttps://a.b file://c").is_empty());
     }
 
     /// Review Focus 2.

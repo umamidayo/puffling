@@ -99,6 +99,7 @@ pub fn strips(e: &Editor, menu: Menu) -> Vec<Strip<Message>> {
         })
         .collect();
     if matches!(menu, Menu::Slash(_)) {
+        v.push(Strip::new("Card or page", Badge::new("link", resolve("blue")), menus::pick(Message::Docs(super::Msg::AskMention(i)))));
         for (name, icon, color, media) in [("Code file", "file-code", "violet", false), ("Media file", "image", "pink", true)] {
             v.push(Strip::new(name, Badge::new(icon, resolve(color)), menus::pick(Message::Docs(super::Msg::PickFile(media)))));
         }
@@ -157,7 +158,8 @@ pub const BAR: &str = "doc-bar";
 /// Block `i` with what pops up at it: the bar over its selected text, or a menu of kinds under it.
 pub fn with_tools<'a>(app: &'a App, e: &'a Editor, i: usize, block: Element<'a, Message>) -> Element<'a, Message> {
     let more = MenuId::Doc(Menu::Kind(i));
-    let id = if app.menu_open(&more) { more } else { MenuId::Doc(Menu::Slash(i)) };
+    let mention = MenuId::Mention(i);
+    let id = if app.menu_open(&more) { more } else if app.menu_open(&mention) { mention } else { MenuId::Doc(Menu::Slash(i)) };
     let bar = if app.menu.is_none() && !app.docs.list_open { bar(e, i) } else { None };
     app.with_menu(id, At::Below, above(block, bar))
 }

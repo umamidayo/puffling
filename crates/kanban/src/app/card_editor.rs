@@ -1169,14 +1169,24 @@ mod tests {
     }
 
     #[test]
-    fn linked_page_is_set_and_cleared() {
+    fn links_go_on_and_off_and_addresses_can_be_typed() {
         let (_d, mut app, id) = opened();
         app.run_op(Op::WriteDoc { title: "Guide".into(), text: Some("x".into()) }).unwrap();
-        assert!(app.detail_strips(Detail::Page).iter().any(|s| s.label == "Guide"));
-        let _ = app.update(Message::Detail(Pick::Page(Some("Guide".into()))));
-        assert_eq!(app.card(&id).unwrap().linked_doc.as_deref(), Some("Guide"));
-        let _ = app.update(Message::Detail(Pick::Page(None)));
-        assert_eq!(app.card(&id).unwrap().linked_doc, None);
+        assert!(app.detail_strips(Detail::Links).iter().any(|s| s.label == "Guide"));
+        use crate::app::menus::{MenuId, Msg as Menu};
+        use crate::widgets::popup::Press;
+        let _ = app.update(Message::Menu(Menu::Toggle(MenuId::Detail(Detail::Links))));
+        for typed in ["guide", "docs.rs/iced"] {
+            let _ = app.update(Message::Menu(Menu::Query(typed.into())));
+            let _ = app.update(Message::Menu(Menu::Key(Press::Enter)));
+            assert!(app.menu.as_ref().is_some_and(|o| o.query.is_empty()), "open for the next one");
+        }
+        assert_eq!(app.card(&id).unwrap().links, ["Guide", "https://docs.rs/iced"]);
+        let _ = app.view();
+        let web = app.detail_strips(Detail::Links).into_iter().find(|s| s.label == "docs.rs/iced").unwrap();
+        assert!(web.on);
+        let _ = app.update(web.press.unwrap());
+        assert_eq!(app.card(&id).unwrap().links, ["Guide"]);
     }
 
     #[test]
@@ -1208,7 +1218,7 @@ mod tests {
     fn the_linked_page_opens_from_the_card_window() {
         let (_d, mut app, _) = opened();
         app.run_op(Op::WriteDoc { title: "Guide".into(), text: Some("x".into()) }).unwrap();
-        let _ = app.update(Message::Detail(Pick::Page(Some("Guide".into()))));
+        let _ = app.update(Message::Detail(Pick::Link("Guide".into())));
         let press = {
             let mut ui = iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view());
             let at = ui.find("Linked page").unwrap().bounds().center();
@@ -1226,8 +1236,8 @@ mod tests {
     #[test]
     fn a_missing_linked_page_can_still_be_changed() {
         let (_d, mut app, _) = opened();
-        let _ = app.update(Message::Detail(Pick::Page(Some("Gone".into()))));
-        assert!(!app.detail_strips(Detail::Page).iter().any(|s| s.label == "Open this page"));
+        let _ = app.update(Message::Detail(Pick::Link("Gone".into())));
+        assert!(app.detail_strips(Detail::Links).iter().any(|s| s.label == "Gone" && s.on));
         let _ = app.view();
     }
 

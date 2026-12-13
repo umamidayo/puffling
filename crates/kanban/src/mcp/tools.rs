@@ -186,9 +186,8 @@ pub struct UpdateCardArg {
     pub due: Option<Option<String>>,
     /// Replaces the whole checklist.
     pub checklist: Option<Vec<CheckItem>>,
-    /// Doc page title, or null.
-    #[serde(default, deserialize_with = "double")]
-    pub linked_doc: Option<Option<String>>,
+    /// Replaces all links: doc page titles and web addresses (https://…).
+    pub links: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -355,7 +354,7 @@ impl Server {
         json(&docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?)
     }
 
-    #[tool(description = "A doc page as Markdown.")]
+    #[tool(description = "A doc page as Markdown. [[Page title]] links to another page, [words](card:<card id>) to a card.")]
     async fn read_doc(&self, Parameters(a): Parameters<DocArg>) -> ToolResult {
         let (_, ctx) = self.board(&a.board)?;
         let titles = docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?;
@@ -462,7 +461,7 @@ impl Server {
             card_type: entry(EntryKind::Type, a.card_type)?,
             priority: entry(EntryKind::Priority, a.priority)?,
             color: a.color,
-            linked_doc: a.linked_doc,
+            links: a.links,
             tags: a.tags.map(|t| t.iter().map(|k| resolve::entry(s, EntryKind::Tag, k)).collect::<Result<_, _>>()).transpose()?,
             due: a.due.map(|o| o.as_deref().map(date).transpose()).transpose()?,
             checklist: a.checklist.map(|l| l.into_iter().map(|i| ChecklistItem { text: i.text, done: i.done }).collect()),
@@ -549,7 +548,7 @@ impl Server {
         self.delete_entry(EntryKind::Tag, a)
     }
 
-    #[tool(description = "Write a whole doc page as Markdown (creates it if new).")]
+    #[tool(description = "Write a whole doc page as Markdown (creates it if new). Link to another page with [[Page title]] and to a card with [words](card:<card id>).")]
     async fn write_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
         let (id, title, _) = self.doc_title(&a.board, &a.title)?;
         done(&self.exec(&id, Op::WriteDoc { title, text: Some(a.markdown) })?, serde_json::json!({}))

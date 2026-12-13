@@ -40,6 +40,10 @@ fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result
     Option::<T>::deserialize(d).map(Some)
 }
 
+fn some_links<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    crate::model::links(d).map(Some)
+}
+
 /// Fields to change on a column. `None` = leave unchanged.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ColumnPatch {
@@ -66,8 +70,8 @@ pub struct CardPatch {
     pub priority: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
     pub color: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
-    pub linked_doc: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "linked_doc", deserialize_with = "some_links")]
+    pub links: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "double_option")]
@@ -133,7 +137,7 @@ pub fn still_current(ctx: &BoardCtx, op: &Op) -> bool {
     match op {
         Op::UpdateCard { card_id, patch } => ctx.board.find_card(card_id).is_none_or(|(ci, ki)| {
             let card = &ctx.board.columns[ci].cards[ki];
-            same!(patch, card, title, description, card_type, priority, color, linked_doc, tags, due, checklist)
+            same!(patch, card, title, description, card_type, priority, color, links, tags, due, checklist)
         }),
         Op::UpdateColumn { column_id, patch } => ctx.board.column_index(column_id)
             .is_none_or(|i| same!(patch, ctx.board.columns[i], name, color, icon, wip_limit)),

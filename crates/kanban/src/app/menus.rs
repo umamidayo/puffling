@@ -10,8 +10,8 @@ use crate::widgets::right_click::{Edit, Field};
 use crate::widgets::scroll::scroll;
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Color, Element, Length, Point, Task};
-use kanban_core::markdown::Kind;
-use kanban_core::model::{CardHeight, CardWidth, Entry, LaneBy, Layout, LayoutMode};
+use kanban_core::markdown::{CARD, Kind, Style};
+use kanban_core::model::{CardHeight, CardWidth, Entry, LaneBy, Layout, LayoutMode, is_web};
 use kanban_core::search::DueFilter;
 
 pub const SEARCH: &str = "menu-search";
@@ -57,6 +57,8 @@ pub enum MenuId {
     Doc(docs::toolbar::Menu),
     /// The language of this code block.
     Lang(usize),
+    /// `[[`: the cards and pages this line can link to.
+    Mention(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -110,12 +112,12 @@ fn one(strips: Vec<Strip<Message>>) -> Vec<Group> {
 impl MenuId {
     /// Settings you go through, so the menu stays open while you pick.
     fn stays(&self) -> bool {
-        matches!(self, MenuId::View | MenuId::Filter | MenuId::Detail(Detail::Tags))
+        matches!(self, MenuId::View | MenuId::Filter | MenuId::Detail(Detail::Tags | Detail::Links))
     }
     /// Shown as circles instead of strips.
     fn circles(&self) -> Option<Detail> {
         match self {
-            MenuId::Detail(d) if *d != Detail::Page => Some(*d),
+            MenuId::Detail(d) if *d != Detail::Links => Some(*d),
             _ => None,
         }
     }
@@ -162,10 +164,24 @@ impl App {
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
             MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),
             MenuId::Doc(m) => one(self.docs.open.as_ref().map_or_else(Vec::new, |e| docs::toolbar::strips(e, *m))),
+            MenuId::Mention(i) => one(self.mention_strips(*i)),
             MenuId::Lang(block) => one(self.docs.open.as_ref().and_then(|e| e.language(*block)).map_or_else(Vec::new, |now| {
                 Lang::ALL.iter().map(|l| item(l.to_string(), "code", Message::Docs(docs::Msg::Editor(docs::editor::Msg::SetLang(*block, *l)))).on(Some(*l) == now)).collect()
             })),
         }
+    }
+
+    fn mention_strips(&self, i: usize) -> Vec<Strip<Message>> {
+        let (Some(ctx), Some(open)) = (&self.ctx, &self.docs.open) else { return Vec::new() };
+        let put = |style, words| Message::Docs(docs::Msg::Editor(docs::editor::Msg::Mention(i, style, words)));
+        let mut v: Vec<_> = self.docs.pages.iter().filter(|p| **p != open.title).map(|p| item(p.clone(), "file-text", put(Style::Page(p.clone()), p.clone()))).collect();
+        for col in &ctx.board.columns {
+            v.extend(col.cards.iter().filter_map(|c| {
+                let words = self.card_words(&c.id)?;
+                Some(Strip::new(words.clone(), Badge::new("square-check", resolve(&col.color)), pick(put(Style::Link(format!("{CARD}{}", c.id)), words))))
+            }));
+        }
+        v
     }
 
     fn card_strips(&self, id: &str) -> Vec<Strip<Message>> {
@@ -229,6 +245,12 @@ impl App {
         ];
         if let Some(i) = block {
             let code = self.docs.open.as_ref().is_some_and(|e| e.language(i).is_some());
+            if !code {
+                if let Some(goal) = self.docs.open.as_ref().and_then(|e| e.link_here(i)) {
+                    v.insert(0, item("Open link", "external-link", Message::Docs(docs::Msg::Go(goal))));
+                }
+                v.push(item("Link a card or page", "link", Message::Docs(docs::Msg::AskMention(i))));
+            }
             if selected && !code {
                 v.push(item("Make it a link", "link", Message::Docs(docs::Msg::Editor(docs::editor::Msg::LinkAsk(i)))));
             }
@@ -244,6 +266,9 @@ impl App {
         let mut v = Vec::new();
         if matches!(b.kind, Kind::Code { .. }) {
             v.push(item("Copy the code", "copy", edit(docs::editor::Msg::Copy(i))));
+        }
+        if b.kind == Kind::Text && is_web(b.text.trim()) {
+            v.push(item("Show as a picture", "image", Message::Docs(docs::Msg::FetchPicture(i))));
         }
         if docs::editor::editable(&b.kind) {
             v.push(item("Turn into…", "shapes", Message::Menu(Msg::Toggle(MenuId::Doc(docs::toolbar::Menu::Kind(i))))));
@@ -358,11 +383,19 @@ impl App {
         ])
     }
 
+    /// Leaving the list of `[[` without a pick goes on typing after it.
+    pub(super) fn close_menu(&mut self) -> Task<Message> {
+        match self.menu.take().map(|o| o.id) {
+            Some(MenuId::Mention(i)) => iced::widget::operation::focus(docs::editor::block_id(i)),
+            _ => Task::none(),
+        }
+    }
+
     pub(super) fn menu_msg(&mut self, m: Msg) -> Task<Message> {
         match m {
             Msg::Toggle(id) if self.menu_open(&id) => self.menu = None,
             Msg::Toggle(id) => return self.open_menu(id),
-            Msg::Close => self.menu = None,
+            Msg::Close => return self.close_menu(),
             Msg::Query(q) => {
                 if let Some(o) = &mut self.menu {
                     o.query = q;
@@ -465,16 +498,16 @@ impl App {
             return scroll(scrollable(container(list).padding(padding)).id(LIST));
         }
         let none = (i == 0).then(|| container(text("Nothing matches").size(ts(13.0)).color(SOFT)).padding([8, 12]).style(theme::fill(tok().strip, 14.0)));
-        let find = container(well(text_input("Find…", &o.query).id(SEARCH).on_input(|q| Message::Menu(Msg::Query(q))).size(ts(13.0)).padding([10, 14]).style(theme::text_input_style), false)).width(ts(WIDTH));
+        let find = container(well(text_input(if o.id == MenuId::Detail(Detail::Links) { "Find a page, or paste an address" } else { "Find…" }, &o.query).id(SEARCH).on_input(|q| Message::Menu(Msg::Query(q))).size(ts(13.0)).padding([10, 14]).style(theme::text_input_style), false)).width(ts(WIDTH));
         column![find, none, container(scroll(scrollable(container(list).padding(padding)).id(LIST))).max_height(ts(330.0))].spacing(GAP).width(Length::Shrink).into()
     }
 }
 
 const GAP: f32 = 6.0;
 
-/// Long lists get a search box; a card's linked page always does.
+/// Long lists get a search box; a card's links always do.
 fn has_search(id: &MenuId, strips: usize) -> bool {
-    *id == MenuId::Detail(Detail::Page) || (strips > MANY && !id.stays() && !matches!(id, MenuId::Doc(_)))
+    matches!(id, MenuId::Detail(Detail::Links) | MenuId::Mention(_)) || (strips > MANY && !id.stays() && !matches!(id, MenuId::Doc(_)))
 }
 
 fn time_strip(t: jiff::civil::Time, on: bool, m: preferences::Msg) -> Strip<Message> {

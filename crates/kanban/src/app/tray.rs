@@ -129,7 +129,7 @@ impl App {
     pub(super) fn hide(&mut self) -> Task<Message> {
         self.tray.hidden = true;
         self.alerts.focused = false;
-        self.docs.audio = None;
+        (self.docs.audio, self.docs.video) = (None, None);
         titlebar::hide()
     }
 }

@@ -220,6 +220,18 @@ The last two templates end in Done, unlike the mockup, because the last column c
 - The installer is the app's own program with a mark at its end (`make-installer.sh`). It installs for the current user without admin rights: `%LOCALAPPDATA%\Programs\Puffling`, a Start menu shortcut, an optional desktop icon, and an entry in Windows' list of apps. Running copies are renamed aside, so updating works while the app or Claude has it open. Removing it never touches the boards.
 - The folder can be changed in the installer, also when updating: the app then moves. It always gets a folder of its own called Puffling. An update and the remover find it through Windows' list. The remover works from the temp folder, because Windows can't move a running program to another drive.
 
+### 3.27 Links **(owner asked for them; the details are calls)**
+- A card has a list of links: pages of the board and web addresses. In the card's window a click on one opens it (the page in Docs, the address in the browser) and a pencil beside them opens one search box where pages go on and off and a pasted address is offered as a new link. On the board one link is an icon that opens it; several are an icon with their number.
+- In a page, `[[` opens a list of cards and pages (also in the `/` menu). Pages are written `[[Page]]` like in Obsidian and follow a rename; cards are written `[Title · Column](card:id)`, and the words follow the card whenever the page opens or the board changes.
+- A click on a card or page opens it; Ctrl+click opens a web address, also one that is just typed. A right click offers "Open link". Only http and https addresses are opened.
+- Under a page's title are the cards that link to it.
+- Boards written before this have one `linked_doc`, which is read as a list of one. An older copy of the app doesn't know the list and drops it when it saves a board.
+
+### 3.28 Pictures and videos **(owner: in the app, like Obsidian; the details are calls)**
+- An address that plainly names a picture, pasted on an empty line, turns into that picture: it is fetched once and kept with the board's files. Any other address stays as it is, because fetching can use up a one-time link; a right click offers "Show as a picture".
+- A click on a picture shows it large over the whole app: scroll to zoom, drag to move, arrows for the page's other pictures, Esc to close, and a button that opens it in Windows' own app.
+- A video shows its first picture with a play button, and plays in the page with Windows' own media engine, so the app carries no player. One sound or video plays at a time. What Windows can't play opens in the video player as before. YouTube opens in the browser: playing it here would take a whole web browser.
+
 ### 3.26 Sounds **(owner's picks, from a page with five for each moment)**
 - You move a card: "crisp snap", three takes. The AI changes something: "card pushed across", three takes. A notification: a desk bell. A card reaches the last column: the card lands, then four plucked notes climb.
 - Takes take turns and differ a little in speed **(call)**. Every sound begins at once, so a card is heard as it is dropped, and a new sound fades out the one before it.

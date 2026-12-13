@@ -86,7 +86,7 @@ pub(super) fn update_card(ctx: &mut BoardCtx, id: &str, patch: &CardPatch, now: 
     }
     let card = card_mut(ctx, id)?;
     let mut inv = CardPatch::default();
-    swap_fields!(inv, patch, card, title, description, card_type, priority, color, linked_doc, tags, due, checklist);
+    swap_fields!(inv, patch, card, title, description, card_type, priority, color, links, tags, due, checklist);
     card.updated = now;
     Ok(Some(Op::UpdateCard { card_id: id.into(), patch: inv }))
 }

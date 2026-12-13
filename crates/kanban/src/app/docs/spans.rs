@@ -3,7 +3,7 @@
 use crate::theme::{MONO, resolve};
 use iced::advanced::text::highlighter::{self, Highlighter};
 use iced::{Font, Theme, font};
-use kanban_core::markdown::{Span, Style};
+use kanban_core::markdown::{Span, Style, web_addresses};
 use iced::widget::text_editor::{Cursor, Position};
 use std::cmp::Reverse;
 use std::ops::Range;
@@ -26,6 +26,24 @@ pub fn line_spans(text: &str, spans: &[Span]) -> LineSpans {
         start = end + 1;
     }
     out
+}
+
+/// `spans`, and as links the addresses that are just written out.
+pub fn with_addresses(text: &str, spans: &[Span]) -> Vec<Span> {
+    let mut all = spans.to_vec();
+    let taken = |r: &Range<usize>| spans.iter().any(|s| !matches!(s.style, Style::Bold | Style::Italic) && s.range.start < r.end && s.range.end > r.start);
+    all.extend(web_addresses(text).into_iter().filter(|r| !taken(r)).map(|range| Span { style: Style::Link(text[range.clone()].into()), range }));
+    all
+}
+
+/// Puts `new` in place of `range`; spans around it follow, and those within end with it.
+pub fn replace(text: &mut String, spans: &mut Vec<Span>, range: Range<usize>, new: &str) {
+    text.replace_range(range.clone(), new);
+    let to = |x: usize| if x >= range.end { x - range.end + range.start + new.len() } else { x.min(range.start + new.len()) };
+    for s in spans.iter_mut() {
+        s.range = to(s.range.start)..to(s.range.end);
+    }
+    spans.retain(|s| s.range.start < s.range.end);
 }
 
 /// Feeds a block's spans to iced's text editor, line by line.
@@ -69,7 +87,7 @@ pub fn format(style: &Style, _: &Theme) -> highlighter::Format<Font> {
         Style::Bold => (Font { weight: font::Weight::Bold, ..base }, None),
         Style::Italic => (Font { style: font::Style::Italic, ..base }, None),
         Style::Code => (MONO, Some(resolve("orange"))),
-        Style::Link(_) => (base, Some(resolve("blue"))),
+        Style::Link(_) | Style::Page(_) => (base, Some(resolve("blue"))),
     };
     highlighter::Format { color, font: Some(font) }
 }
@@ -226,6 +244,17 @@ mod tests {
     fn line_spans_split_across_lines() {
         let spans = [Span { range: 1..4, style: Style::Bold }, Span { range: 4..5, style: Style::Italic }];
         assert_eq!(line_spans("ab\ncd", &spans), vec![(0, 1..2, Style::Bold), (1, 0..1, Style::Bold), (1, 1..2, Style::Italic)]);
+    }
+
+    #[test]
+    fn replacing_words_moves_the_spans_around_them() {
+        let mut text = "a Fix · Doing b".to_string();
+        let r = 2..text.len() - 2;
+        let link = Style::Link("card:x".into());
+        let mut spans = vec![bold(0..text.len()), Span { range: r.clone(), style: link.clone() }];
+        replace(&mut text, &mut spans, r, "Fix · Done and dusted");
+        assert_eq!(text, "a Fix · Done and dusted b");
+        assert_eq!(spans, vec![bold(0..text.len()), Span { range: 2..text.len() - 2, style: link }]);
     }
 
     fn bold(r: std::ops::Range<usize>) -> Span {

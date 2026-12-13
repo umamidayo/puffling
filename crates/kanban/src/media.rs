@@ -4,6 +4,8 @@ use iced::widget::image::Handle;
 use image::codecs::bmp::BmpDecoder;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use kanban_core::markdown::{MediaKind, media_kind};
+use kanban_core::model::is_web;
+use kanban_core::ops::docs::sanitize_title;
 use kanban_core::ops::files::create_free;
 use rodio::{Decoder, Source};
 use std::ffi::OsStr;
@@ -22,6 +24,8 @@ pub enum Loaded {
     Picture(Handle),
     /// How long an audio file is, when it says.
     Clip(Option<Duration>),
+    /// The first picture of a video, and how long it is.
+    Film(Handle, Option<Duration>),
     Broken(String),
 }
 
@@ -52,7 +56,7 @@ pub fn import(src: &Path, dir: &Path) -> Result<String, String> {
     match media_kind(&name) {
         Some(MediaKind::Image) => drop(picture(src).map_err(bad)?),
         Some(MediaKind::Audio) => drop(decoder(src).map_err(bad)?),
-        // Nothing here can read video; its player says if the file is damaged.
+        // It may be a kind that only another player can show.
         Some(MediaKind::Video) => {}
         None => return Err(format!("“{name}” isn't a picture, video or audio file")),
     }
@@ -94,10 +98,11 @@ fn load_picture(path: &Path) -> Result<Loaded, String> {
     Ok(Loaded::Picture(Handle::from_rgba(img.width(), img.height(), img.into_rgba8().into_raw())))
 }
 
-/// Reads a picture, or an audio file's length.
+/// Reads a picture, a video's first one, or an audio file's length.
 pub fn load(path: &Path) -> Loaded {
     match media_kind(&path.to_string_lossy()) {
         Some(MediaKind::Audio) => decoder(path).map(|d| Loaded::Clip(d.total_duration())),
+        Some(MediaKind::Video) => crate::app::docs::video::poster(path).map(|(h, t)| Loaded::Film(h, t)),
         _ => load_picture(path),
     }
     .unwrap_or_else(Loaded::Broken)
@@ -148,7 +153,7 @@ pub fn shape(path: &Path) -> Result<Shape, String> {
     Ok(Shape { bars, length: Duration::from_secs_f64(all as f64 / per_second) })
 }
 
-/// A YouTube thumbnail, fetched on first use: the only thing this app gets from the network.
+/// A YouTube thumbnail, fetched on first use. This and `fetch_picture` are all the app gets from the network.
 /// `path` is `<folder>/<video id>.jpg`.
 pub fn thumbnail(path: &Path) -> Loaded {
     if !path.is_file()
@@ -163,26 +168,78 @@ fn fetch_thumbnail(path: &Path) -> Result<(), String> {
     let id = path.file_stem().unwrap_or_default().to_string_lossy();
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new(""))).map_err(say)?;
     let tmp = path.with_extension("jpg.tmp");
-    let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\curl.exe");
-    let mut cmd = std::process::Command::new(curl);
-    cmd.args(["--silent", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "10", "--max-filesize", "2000000", "-o"])
-        .arg(&tmp)
-        .arg(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
-    let got = match cmd.status() {
-        Ok(s) if s.success() => picture(&tmp).and_then(|_| std::fs::rename(&tmp, path).map_err(say)),
-        Ok(s) => Err(format!("no thumbnail ({s})")),
-        Err(e) => Err(say(e)),
-    };
+    let url = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
+    let got = curl(&url, "=https", &tmp, 10, 2_000_000).and_then(|()| picture(&tmp)).and_then(|_| std::fs::rename(&tmp, path).map_err(say));
     if got.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     got
 }
 
+/// Fetches `url` with the curl of Windows, only over `protocols` and no further than `seconds` and `bytes`.
+fn curl(url: &str, protocols: &str, to: &Path, seconds: u32, bytes: u64) -> Result<(), String> {
+    let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\curl.exe");
+    let mut cmd = std::process::Command::new(curl);
+    cmd.args(["--silent", "--fail", "--location", "--globoff", "--proto", protocols, "--proto-redir", protocols, "--max-time", &seconds.to_string(), "--max-filesize", &bytes.to_string(), "-o"])
+        .arg(to)
+        .arg("--")
+        .arg(url);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    match cmd.status().map_err(say)?.code() {
+        Some(0) => Ok(()),
+        Some(6 | 7) => Err("the website can't be reached".into()),
+        Some(22) => Err("the website doesn't give it out".into()),
+        Some(28) => Err("it took too long".into()),
+        Some(63) => Err("it's too large".into()),
+        _ => Err("it couldn't be fetched".into()),
+    }
+}
+
+/// The last part of an address's path.
+fn file_of(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.split_once("://").and_then(|(_, p)| p.rsplit_once('/')).map_or("", |(_, f)| f)
+}
+
+/// Whether an address plainly names a picture, by its file name or something like `?format=png`.
+pub fn picture_address(url: &str) -> bool {
+    let is = |s: &str| media_kind(&format!("x.{}", s.rsplit('.').next().unwrap_or(s))) == Some(MediaKind::Image);
+    let query = url.split('#').next().and_then(|u| u.split_once('?')).map_or("", |(_, q)| q);
+    let file = file_of(url);
+    is_web(url) && (file.contains('.') && is(file) || query.split('&').filter_map(|p| p.split_once('=')).any(|(_, v)| is(v)))
+}
+
+/// The file name for a picture from `url`: the address's own, with the ending the picture really has.
+fn picture_name(url: &str, ending: &str) -> String {
+    let file = file_of(url);
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s).replace("%20", " ");
+    // Signs that can't be in the `![[name]]` of a page go too.
+    let stem: String = stem.chars().filter(|c| c.is_alphanumeric() || " -_().".contains(*c)).take(60).collect();
+    let stem = stem.trim_matches([' ', '.']);
+    sanitize_title(&format!("{}.{ending}", if stem.is_empty() { "Picture" } else { stem }))
+}
+
+/// Fetches the picture at `url` into `dir`; returns its new name.
+pub fn fetch_picture(url: &str, dir: &Path) -> Result<String, String> {
+    let tmp = std::env::temp_dir().join(format!("puffling-{}.tmp", kanban_core::ids::new_id()));
+    let kind = |p: &Path| ImageReader::open(p).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.format());
+    let got = curl(url, "=http,https", &tmp, 30, 25_000_000).and_then(|()| {
+        let ending = kind(&tmp).and_then(|f| f.extensions_str().first().copied()).filter(|e| media_kind(&format!("x.{e}")) == Some(MediaKind::Image));
+        let ending = ending.ok_or("there's no picture there")?;
+        picture(&tmp)?;
+        save(dir, &picture_name(url, ending), |mut to| std::io::copy(&mut File::open(&tmp)?, &mut to).map(drop))
+    });
+    let _ = std::fs::remove_file(&tmp);
+    got.map_err(|e| format!("Couldn't show that address as a picture: {e}"))
+}
+
 /// Opens a file or link in its default program.
 pub fn open(target: &OsStr) -> Result<(), String> {
+    // A test must never open anything on the computer it runs on.
+    if cfg!(test) {
+        return Ok(());
+    }
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let wide: Vec<u16> = target.encode_wide().chain([0]).collect();
@@ -363,6 +420,48 @@ mod tests {
         assert_eq!(paste_kind(false, false, true), Some(Paste::Files));
         assert_eq!(paste_kind(false, true, true), Some(Paste::Files));
         assert_eq!(paste_kind(false, false, false), None);
+    }
+
+    #[test]
+    fn addresses_that_plainly_name_a_picture() {
+        for good in ["https://a.b/c/photo.JPG", "http://a.b/x.png?w=200#top", "https://a.b/i?id=3&format=webp", "https://a.b/?u=/y/z.jpeg"] {
+            assert!(picture_address(good), "{good}");
+        }
+        for bad in ["https://photo.png", "https://a.b/login?token=abc", "https://a.b/page.html", "file:///c:/x.png", "https://a.b/jpg", "x.png", "https://a.b/v.mp4"] {
+            assert!(!picture_address(bad), "{bad}");
+        }
+        assert_eq!(picture_name("https://a.b/my%20cat[1].jpeg?x=/y.gif", "png"), "my cat1.png");
+        assert_eq!(picture_name("https://a.b/", "png"), "Picture.png");
+        assert_eq!(picture_name("https://a.b/con.jpg", "jpg"), "con_.jpg");
+    }
+
+    /// A page on this computer stands in for the website.
+    #[test]
+    fn pictures_are_fetched_from_an_address() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", server.local_addr().unwrap());
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(3, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        std::thread::spawn(move || {
+            for mut s in server.incoming().flatten() {
+                let mut asked = [0; 1024];
+                let n = s.read(&mut asked).unwrap_or(0);
+                let (state, body): (&str, &[u8]) = match asked[..n].split(|b| *b == b' ').nth(1) {
+                    Some(b"/cat.jpg") => ("200 OK", png.get_ref()),
+                    Some(b"/page.png") => ("200 OK", b"<html>"),
+                    _ => ("404 Not Found", b""),
+                };
+                let _ = s.write_all(format!("HTTP/1.1 {state}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = s.write_all(body);
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(fetch_picture(&format!("{at}/cat.jpg"), d.path()).unwrap(), "cat.png", "named after what it is");
+        assert_eq!(size(load(&d.path().join("cat.png"))), Some((3, 2)));
+        assert!(fetch_picture(&format!("{at}/page.png"), d.path()).unwrap_err().ends_with("there's no picture there"));
+        assert!(fetch_picture(&format!("{at}/gone.png"), d.path()).unwrap_err().ends_with("doesn't give it out"));
+        assert_eq!(files(d.path()), 1);
     }
 
     #[test]

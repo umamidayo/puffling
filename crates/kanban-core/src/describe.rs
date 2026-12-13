@@ -44,7 +44,7 @@ fn edited(p: &crate::ops::CardPatch, card: &str) -> String {
         (p.card_type.is_some(), "type"),
         (p.priority.is_some(), "priority"),
         (p.color.is_some(), "color"),
-        (p.linked_doc.is_some(), "linked page"),
+        (p.links.is_some(), "links"),
         (p.tags.is_some(), "tags"),
         (p.due.is_some(), "due date"),
         (p.checklist.is_some(), "checklist"),

@@ -6,6 +6,7 @@ pub mod media_view;
 pub mod pages;
 pub mod spans;
 pub mod toolbar;
+pub mod video;
 
 use super::anim::Glide;
 use super::menus::{MenuId, Target};
@@ -13,7 +14,8 @@ use super::{App, BoardTab, Message, Modal, blocking};
 use crate::code::{self, Lang};
 use crate::media::{self, Loaded, Paste, Shape};
 use iced::Task;
-use kanban_core::model::Author;
+use iced::widget::text_editor::{Action, Edit};
+use kanban_core::model::{Author, is_web};
 use kanban_core::markdown::{self, Kind, MediaKind, embed_file, media_kind, youtube_id};
 use kanban_core::ops::Op;
 use kanban_core::ops::docs::{list_docs, read_doc};
@@ -40,6 +42,9 @@ pub struct State {
     /// Pictures, clips and thumbnails on the open page, by path. `None` while loading.
     pub media: HashMap<PathBuf, Option<Loaded>>,
     pub audio: Option<audio::Playing>,
+    pub video: Option<video::Video>,
+    /// The picture or video shown over the whole app.
+    pub large: Option<String>,
     /// The shape being dragged along: which clip, and where to (seconds).
     pub scrub: Option<(PathBuf, f32)>,
     /// The shapes of the sounds seen so far, kept while the app runs. `None` while it's worked out, or
@@ -65,6 +70,7 @@ impl State {
     /// How long a sound is: what the file says, or else what playing it through showed.
     pub fn length(&self, path: &Path) -> Option<Duration> {
         match self.media.get(path) {
+            Some(Some(Loaded::Film(_, t))) => *t,
             Some(Some(Loaded::Clip(t))) => t.or_else(|| Some(self.shapes.get(path)?.as_ref()?.length)),
             _ => None,
         }
@@ -116,9 +122,22 @@ pub enum Msg {
     Imported { title: String, dir: PathBuf, spot: editor::Spot, result: Result<String, String> },
     Loaded(PathBuf, Loaded),
     Shaped(PathBuf, Option<Shape>),
-    /// Opens an attachment, or a YouTube link, outside the app.
+    /// Opens an attachment: pictures and videos large in the app, the rest outside it.
     OpenFile(String),
+    /// Opens an attachment in Windows' own app for it.
+    Outside(String),
+    CloseLarge,
+    /// The large view goes to the next (`true`) or previous picture.
+    Turn(bool),
+    /// Fetches the picture that block `i`'s address leads to.
+    FetchPicture(usize),
+    Fetched { title: String, dir: PathBuf, url: String, result: Result<String, String> },
+    /// Opens a web address in the browser.
     OpenLink(String),
+    /// A link in a page was clicked.
+    Go(editor::Goal),
+    /// Asks which card or page block `i` should link to.
+    AskMention(usize),
     /// Moves an attachment to the Recycle Bin (the toast can undo it).
     RemoveFile(String),
     /// Plays a clip, or pauses and continues it.
@@ -135,7 +154,7 @@ fn msg(m: Msg) -> Message {
 
 /// A page's menus know their block by its place, which an outside change moves.
 fn close_page_menu(menu: &mut Option<super::menus::Open>) {
-    menu.take_if(|o| matches!(o.id, MenuId::Doc(_) | MenuId::Lang(_) | MenuId::Context(Target::Text { block: Some(_), .. } | Target::Block(_))));
+    menu.take_if(|o| matches!(o.id, MenuId::Doc(_) | MenuId::Lang(_) | MenuId::Mention(_) | MenuId::Context(Target::Text { block: Some(_), .. } | Target::Block(_))));
 }
 
 /// `base`, or `base (2)`, `base (3)`… whichever no page uses yet (Windows names ignore case).
@@ -228,6 +247,28 @@ impl App {
         self.save_doc(&title, text)
     }
 
+    /// The page with this name, in the spelling of the list (Windows names ignore case).
+    pub(super) fn page_named(&self, title: &str) -> Option<&str> {
+        self.docs.pages.iter().find(|p| p.eq_ignore_ascii_case(title)).map(String::as_str)
+    }
+
+    /// How a page names a card: its title and where it is.
+    pub(super) fn card_words(&self, id: &str) -> Option<String> {
+        let ctx = self.ctx.as_ref()?;
+        let (title, place) = match ctx.board.find_card(id) {
+            Some((c, k)) => (&ctx.board.columns[c].cards[k].title, ctx.board.columns[c].name.as_str()),
+            None => (&ctx.archive.iter().find(|a| a.card.id == id)?.card.title, "archived"),
+        };
+        Some(markdown::link_label(&format!("{title} · {place}")))
+    }
+
+    /// Links to cards say what the card is called and where it is now.
+    pub(super) fn name_cards(&mut self) {
+        let Some(mut open) = self.docs.open.take() else { return };
+        open.name_cards(|id| self.card_words(id));
+        self.docs.open = Some(open);
+    }
+
     /// Saves before leaving the open page; `false` (with a toast) when that would drop typing.
     pub(super) fn leave_doc(&mut self) -> bool {
         let ok = self.flush_doc();
@@ -255,12 +296,13 @@ impl App {
 
     /// Starts loading what the open page shows and doesn't have yet.
     pub(super) fn load_media(&mut self) -> Task<Message> {
-        let (BoardTab::Docs, Some(ctx), Some(open)) = (self.tab, &self.ctx, &self.docs.open) else { return Task::none() };
+        let (BoardTab::Docs, Some(ctx)) = (self.tab, &self.ctx) else { return Task::none() };
         let mut tasks = Vec::new();
-        for b in &open.page.blocks {
+        let large = self.docs.large.as_ref().map(|f| markdown::Block::new(Kind::Embed, f.as_str()));
+        for b in self.docs.open.iter().flat_map(|e| &e.page.blocks).chain(&large) {
             let (path, load): (PathBuf, fn(&Path) -> Loaded) = match b.kind {
                 Kind::Embed => match embed_file(&b.text) {
-                    Some(f) if self.docs.has_file(f) && media_kind(f) != Some(MediaKind::Video) => (files_dir(&ctx.docs_dir).join(f), media::load),
+                    Some(f) if self.docs.has_file(f) => (files_dir(&ctx.docs_dir).join(f), media::load),
                     _ => continue,
                 },
                 Kind::YouTube => match youtube_id(&b.text) {
@@ -291,21 +333,65 @@ impl App {
 
     /// Whether the open page still shows this clip. Leaving it stops the sound.
     fn keeps_playing(&self, path: &Path) -> bool {
-        let (BoardTab::Docs, Some(ctx), Some(open)) = (self.tab, &self.ctx, &self.docs.open) else { return false };
+        let (BoardTab::Docs, Some(ctx)) = (self.tab, &self.ctx) else { return false };
         let dir = files_dir(&ctx.docs_dir);
-        open.page.blocks.iter().any(|b| b.kind == Kind::Embed && embed_file(&b.text).is_some_and(|f| self.docs.has_file(f) && dir.join(f) == path))
+        if self.large().is_some_and(|f| dir.join(f) == path) {
+            return true;
+        }
+        self.docs.open.iter().flat_map(|e| &e.page.blocks).any(|b| b.kind == Kind::Embed && embed_file(&b.text).is_some_and(|f| self.docs.has_file(f) && dir.join(f) == path))
     }
 
     pub(super) fn stop_stale_audio(&mut self) {
         if self.docs.audio.as_ref().is_some_and(|a| a.ended() || !self.keeps_playing(&a.path)) {
             self.docs.audio = None;
         }
+        if let Some(v) = &self.docs.video {
+            let (broken, keeps) = (v.now().error, self.keeps_playing(&v.path));
+            if let Some(e) = broken {
+                let name = v.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.docs.video = None;
+                self.error(format!("Couldn't play “{name}”: {e}"));
+            } else if !keeps {
+                self.docs.video = None;
+            }
+        }
+    }
+
+    /// What the large view shows now, if it's on screen.
+    pub(super) fn large(&self) -> Option<&str> {
+        self.docs.large.as_deref().filter(|f| self.tab == BoardTab::Docs && self.ctx.is_some() && self.docs.has_file(f))
+    }
+
+    /// What the large view goes through: the page's pictures and videos, or else all of the board's.
+    pub(super) fn large_set(&self) -> Vec<&str> {
+        let seen = |f: &&str| matches!(media_kind(f), Some(MediaKind::Image | MediaKind::Video)) && self.docs.has_file(f);
+        let page: Vec<&str> = self.docs.open.iter().flat_map(|e| &e.page.blocks).filter(|b| b.kind == Kind::Embed).filter_map(|b| embed_file(&b.text)).filter(seen).collect();
+        if self.docs.large.as_deref().is_some_and(|l| page.contains(&l)) { page } else { self.docs.files.iter().map(String::as_str).filter(seen).collect() }
+    }
+
+    /// Fetches the picture at block `i`'s address in the background; the address stays until it's there.
+    fn fetch_picture(&self, i: usize) -> Task<Message> {
+        let (Some(ctx), Some(open)) = (&self.ctx, &self.docs.open) else { return Task::none() };
+        let Some(url) = open.page.blocks.get(i).map(|b| b.text.trim().to_string()).filter(|u| is_web(u)) else { return Task::none() };
+        let (title, dir) = (open.title.clone(), files_dir(&ctx.docs_dir));
+        let (from, to) = (url.clone(), dir.clone());
+        Task::perform(blocking(move || media::fetch_picture(&from, &to)), move |r| {
+            msg(Msg::Fetched { title: title.clone(), dir: dir.clone(), url: url.clone(), result: r.unwrap_or_else(|| Err("That picture is damaged".into())) })
+        })
     }
 
     /// Starts a clip in place of the one that's playing. If it can't, that one plays on.
     fn play(&mut self, path: &Path, at: Duration, paused: bool) {
+        if media_kind(&path.to_string_lossy()) == Some(MediaKind::Video) {
+            self.docs.audio = None;
+            self.docs.video = Some(video::Video::start(path, at, paused));
+            return;
+        }
         match audio::Playing::start(path, at, paused) {
-            Ok(clip) => self.docs.audio = Some(clip),
+            Ok(clip) => {
+                self.docs.video = None;
+                self.docs.audio = Some(clip);
+            }
             Err(e) => self.error(format!("Couldn't play “{}”: {e}", path.file_name().unwrap_or_default().to_string_lossy())),
         }
     }
@@ -349,6 +435,10 @@ impl App {
         match m {
             // Also how a card's linked-doc icon gets here, from the Board tab.
             Msg::Open(title) => {
+                let Some(title) = self.page_named(&title).map(String::from) else {
+                    self.error(format!("There's no page called “{title}”"));
+                    return Task::none();
+                };
                 if !self.leave_doc() {
                     return Task::none();
                 }
@@ -399,6 +489,8 @@ impl App {
                 }
                 if held.is_some() {
                     self.docs.open = held;
+                    // The page may name itself, which the rename changed.
+                    self.refresh_docs();
                 }
             }
             Msg::TitleInput(v) => {
@@ -411,7 +503,31 @@ impl App {
                     return iced::clipboard::write(b.text.clone());
                 }
             }
+            Msg::Go(editor::Goal::Page(p)) => {
+                // `[[Page#Heading]]` opens the page.
+                let title = if self.page_named(&p).is_none() { p.split('#').next().unwrap_or_default().to_string() } else { p };
+                return self.docs_msg(Msg::Open(title));
+            }
+            Msg::Go(editor::Goal::Web(url)) => return self.docs_msg(Msg::OpenLink(url)),
+            Msg::Go(editor::Goal::Card(id)) => {
+                if self.card(&id).is_some() {
+                    return self.update(Message::OpenCard(id));
+                }
+                self.error("That card was archived or deleted");
+            }
+            Msg::AskMention(i) => {
+                if let Some(open) = &mut self.docs.open {
+                    open.clear_slash();
+                    return self.open_menu(MenuId::Mention(i));
+                }
+            }
             Msg::Editor(m) => {
+                let clicked = if let editor::Msg::Edit(i, Action::Click(_)) = &m { Some(*i) } else { None };
+                let picture = match &m {
+                    editor::Msg::Edit(i, Action::Edit(Edit::Paste(s))) if media::picture_address(s.trim()) => Some(*i),
+                    _ => None,
+                };
+                let typed = if let editor::Msg::Edit(i, Action::Edit(Edit::Insert('['))) = &m { Some(*i) } else { None };
                 let asks_link = matches!(m, editor::Msg::LinkAsk(_));
                 if let Some(open) = &mut self.docs.open {
                     let was = open.slash;
@@ -426,6 +542,17 @@ impl App {
                         }
                     }
                     let Some(open) = &mut self.docs.open else { return Task::none() };
+                    // A card or page opens at a click; an address needs Ctrl, so its words can be clicked into.
+                    if let Some(goal) = clicked.and_then(|i| open.link_here(i)).filter(|g| self.ctrl || !matches!(g, editor::Goal::Web(_))) {
+                        return self.docs_msg(Msg::Go(goal));
+                    }
+                    // On a line of its own it becomes the picture.
+                    if let Some(i) = picture.filter(|i| open.page.blocks.get(*i).is_some_and(|b| b.kind == Kind::Text && media::picture_address(b.text.trim()))) {
+                        return self.fetch_picture(i);
+                    }
+                    if let Some(i) = typed.filter(|i| open.asks_mention(*i)) {
+                        return self.open_menu(MenuId::Mention(i));
+                    }
                     if asks_link && open.link.is_some() {
                         return iced::widget::operation::focus(editor::LINK_ID);
                     }
@@ -536,7 +663,35 @@ impl App {
             Msg::Shaped(path, shape) => {
                 self.docs.shapes.insert(path, shape);
             }
-            Msg::OpenFile(name) => {
+            Msg::OpenFile(name) if self.docs.has_file(&name) && matches!(media_kind(&name), Some(MediaKind::Image | MediaKind::Video)) => {
+                self.docs.large = Some(name);
+                self.menu = None;
+                if let Some(open) = &mut self.docs.open {
+                    open.focus = None;
+                }
+                // Nothing has this name, so whatever had the keyboard lets go of it.
+                return iced::widget::operation::focus("nothing");
+            }
+            Msg::CloseLarge => self.docs.large = None,
+            Msg::Turn(on) => {
+                let set = self.large_set();
+                if let Some(at) = set.iter().position(|f| Some(*f) == self.docs.large.as_deref()) {
+                    let next = set[(at + if on { 1 } else { set.len() - 1 }) % set.len()].to_string();
+                    self.docs.large = Some(next);
+                }
+            }
+            Msg::FetchPicture(i) => return self.fetch_picture(i),
+            Msg::Fetched { result: Err(e), .. } => self.error(e),
+            Msg::Fetched { title, dir, url, result: Ok(name) } => {
+                self.refresh_docs();
+                let here = self.ctx.as_ref().is_some_and(|c| files_dir(&c.docs_dir) == dir);
+                match self.docs.open.as_mut().filter(|e| here && e.title == title).and_then(|e| e.show_picture(&url, name)) {
+                    Some(Some(i)) if self.docs.rename.is_none() => return iced::widget::operation::focus(editor::block_id(i)),
+                    Some(_) => {}
+                    None => self.error("The line with that address is gone; the picture is in Files"),
+                }
+            }
+            Msg::OpenFile(name) | Msg::Outside(name) => {
                 let path = self.ctx.as_ref().filter(|_| self.docs.has_file(&name) && media_kind(&name).is_some()).map(|c| files_dir(&c.docs_dir).join(&name));
                 match path.map(|p| media::open(p.as_os_str())) {
                     Some(Ok(())) => {}
@@ -549,10 +704,14 @@ impl App {
                 if self.docs.audio.as_ref().is_some_and(|a| a.path.file_name().is_some_and(|f| f.eq_ignore_ascii_case(&name))) {
                     self.docs.audio = None;
                 }
+                if let Some(v) = self.docs.video.take_if(|v| v.path.file_name().is_some_and(|f| f.eq_ignore_ascii_case(&name))) {
+                    v.stop();
+                }
                 self.run_op(Op::RemoveFile { name });
             }
             Msg::Play(path) => match self.docs.audio.as_ref().filter(|a| a.path == path) {
                 Some(clip) => clip.toggle(),
+                None if let Some(v) = self.docs.video.as_ref().filter(|v| v.path == path) => v.toggle(),
                 None => self.play(&path, Duration::ZERO, false),
             },
             Msg::Scrub(path, at) => self.docs.scrub = Some((path, at)),
@@ -560,12 +719,15 @@ impl App {
                 let Some((path, at)) = self.docs.scrub.take() else { return Task::none() };
                 let total = self.docs.length(&path);
                 let paused = self.docs.audio.as_ref().is_some_and(|a| a.path == path && a.paused());
-                self.play(&path, audio::seek_target(at, total), paused);
+                match self.docs.video.as_ref().filter(|v| v.path == path) {
+                    Some(v) => v.seek(audio::seek_target(at, total)),
+                    None => self.play(&path, audio::seek_target(at, total), paused),
+                }
             }
             Msg::AudioTick => {}
             Msg::OpenLink(url) => {
-                if youtube_id(&url).is_none() {
-                    self.error("That isn't a link to a YouTube video");
+                if !is_web(&url) {
+                    self.error("That isn't a web address");
                 } else if let Err(e) = media::open(url.as_ref()) {
                     self.error(e);
                 }
@@ -911,6 +1073,241 @@ mod tests {
         (d, app)
     }
 
+    /// Clicks in the middle of these words of the open page's first line.
+    fn click_line(app: &mut crate::app::App) {
+        let messages: Vec<_> = {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view());
+            let b = ui.find(iced::widget::Id::from(editor::block_id(0))).unwrap().bounds();
+            // A little into the line, where the link is.
+            ui.point_at(iced::Point::new(b.x + 30.0, b.center_y()));
+            let _ = ui.simulate(iced_test::simulator::click());
+            ui.into_messages().collect()
+        };
+        for m in messages {
+            let _ = app.update(m);
+        }
+    }
+
+    #[test]
+    fn a_pasted_picture_address_becomes_the_picture() {
+        let url = "https://example.com/cat.png";
+        let (_d, mut app) = open_page("");
+        let _ = paste(&mut app, 0, url);
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks[0].text, url, "shown as it is until it's there");
+        put_file(&app, "cat.png", b"x");
+        let dir = attachments(&app);
+        let fetched = |result| Message::Docs(Msg::Fetched { title: "A".into(), dir: dir.clone(), url: url.into(), result });
+        let _ = app.update(fetched(Err("no".into())));
+        assert_eq!(last_toast(&app), "no");
+        let _ = app.update(fetched(Ok("cat.png".into())));
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert!(file(&app, "A").starts_with("![[cat.png]]"), "{}", file(&app, "A"));
+        assert_eq!(app.docs.open.as_ref().unwrap().focus, Some(1), "typing goes on below");
+        // Its line is gone by now.
+        let _ = app.update(fetched(Ok("cat.png".into())));
+        assert!(last_toast(&app).contains("in Files"));
+        // Any other address can be shown as one on request.
+        let _ = paste(&mut app, 1, "https://example.com/login?token=1");
+        assert!(app.menu_groups(&MenuId::Context(Target::Block(1))).remove(0).strips.iter().any(|s| s.label == "Show as a picture"));
+    }
+
+    /// Other addresses aren't fetched: it could use up a one-time link.
+    #[test]
+    fn only_picture_addresses_on_their_own_line_are_fetched() {
+        for (text, pasted, fetches) in [("", "https://example.com/cat.png", true), ("", "https://example.com/login?token=1", false), ("see ", "https://example.com/cat.png", false)] {
+            let (_d, mut app) = open_page(text);
+            assert_eq!(paste(&mut app, 0, pasted).units() > 0, fetches, "{text}{pasted}");
+        }
+    }
+
+    fn paste(app: &mut crate::app::App, i: usize, s: &str) -> Task<Message> {
+        app.update(Message::Docs(Msg::Editor(E::Edit(i, Action::Edit(Edit::Paste(std::sync::Arc::new(s.to_string())))))))
+    }
+
+    #[test]
+    fn pictures_open_large_and_take_turns() {
+        use iced::keyboard::{Key, Modifiers, key::Named};
+        let (_d, mut app) = open_page("![[a.png]]\n\nwords\n\n![[b.mp4]]\n");
+        for f in ["a.png", "b.mp4", "c.png"] {
+            put_file(&app, f, b"x");
+        }
+        app.refresh_docs();
+        app.docs.open.as_mut().unwrap().focus = Some(1);
+        let press = |app: &mut crate::app::App, k| drop(app.update(Message::RawKey(Key::Named(k), Modifiers::empty())));
+        let _ = app.update(Message::Docs(Msg::OpenFile("a.png".into())));
+        assert_eq!((app.large(), app.docs.open.as_ref().unwrap().focus), (Some("a.png"), None));
+        let mut seen = vec![];
+        for k in [Named::ArrowRight, Named::ArrowRight, Named::ArrowLeft] {
+            press(&mut app, k);
+            seen.push(app.large().unwrap().to_string());
+            let _ = app.view();
+        }
+        assert_eq!(seen, ["b.mp4", "a.png", "b.mp4"], "only the page's own");
+        press(&mut app, Named::Escape);
+        assert!(app.large().is_none());
+        // One that isn't on the page goes through all of the board's.
+        let _ = app.update(Message::Docs(Msg::OpenFile("c.png".into())));
+        assert!(matches!(app.docs.media.get(&attachments(&app).join("c.png")), Some(None)), "loading");
+        press(&mut app, Named::ArrowRight);
+        assert_eq!(app.large(), Some("a.png"));
+        std::fs::remove_file(attachments(&app).join("a.png")).unwrap();
+        app.refresh_docs();
+        assert!(app.large().is_none());
+    }
+
+    /// A real video, from the page to its large view: VIDEO_DIR holds an a.mp4.
+    #[test]
+    #[ignore = "plays a video"]
+    fn a_real_video_plays_through_the_app() {
+        let (_d, mut app) = open_page("![[a.mp4]]\n");
+        let path = attachments(&app).join("a.mp4");
+        std::fs::create_dir_all(attachments(&app)).unwrap();
+        std::fs::copy(Path::new(&std::env::var("VIDEO_DIR").unwrap()).join("a.mp4"), &path).unwrap();
+        app.refresh_docs();
+        let first = media::load(&path);
+        assert!(matches!(first, Loaded::Film(_, Some(_))));
+        let _ = app.update(Message::Docs(Msg::Loaded(path.clone(), first)));
+        let wait = |app: &mut crate::app::App, ms| {
+            std::thread::sleep(Duration::from_millis(ms));
+            let _ = app.update(Message::Docs(Msg::AudioTick));
+            let _ = app.view();
+            app.docs.video.as_ref().unwrap().now()
+        };
+        let _ = app.update(Message::Docs(Msg::Play(path.clone())));
+        let a = wait(&mut app, 1000);
+        assert!(a.frame.is_some() && !a.paused && a.at > Duration::ZERO, "{:?}", a.at);
+        // It goes on when shown large.
+        let _ = app.update(Message::Docs(Msg::OpenFile("a.mp4".into())));
+        let b = wait(&mut app, 300);
+        assert!(b.at > a.at);
+        let _ = app.update(Message::Docs(Msg::Play(path.clone())));
+        let c = wait(&mut app, 300);
+        assert!(c.paused);
+        let _ = app.update(Message::Docs(Msg::Scrub(path.clone(), 0.5)));
+        let _ = app.update(Message::Docs(Msg::ScrubDone));
+        let d = wait(&mut app, 500);
+        assert!(d.paused && d.at.abs_diff(Duration::from_millis(500)) < Duration::from_millis(150), "{:?}", d.at);
+        // Deleted while open: the file is let go first.
+        let _ = app.update(Message::Docs(Msg::RemoveFile("a.mp4".into())));
+        assert!(!path.exists() && app.docs.video.is_none() && app.large().is_none());
+    }
+
+    #[test]
+    fn a_video_stops_when_its_page_is_left() {
+        let (_d, mut app) = open_page("![[a.mp4]]\n");
+        put_file(&app, "a.mp4", b"x");
+        app.refresh_docs();
+        let path = attachments(&app).join("a.mp4");
+        app.docs.video = Some(video::Video::start(&path, Duration::ZERO, true));
+        assert!(app.keeps_playing(&path));
+        let _ = app.update(Message::Tab(BoardTab::Board));
+        assert!(app.docs.video.is_none());
+    }
+
+    #[test]
+    fn links_in_a_page_open() {
+        let (_d, mut app) = open_page("[[b|the other page]]\n");
+        app.size = iced::Size::new(1280.0, 800.0);
+        write(&mut app, "B", "two\n");
+        click_line(&mut app);
+        assert_eq!(app.docs.open.as_ref().unwrap().title, "B");
+
+        let id = crate::app::tests::add_card(&mut app, 0, "Fix the [old] login");
+        let column = crate::app::tests::board(&app).columns[0].name.clone();
+        write(&mut app, "C", &format!("[old words](card:{id}) and more\n"));
+        let _ = app.update(Message::Docs(Msg::Open("C".into())));
+        let words = format!("Fix the (old) login · {column}");
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks[0].text, format!("{words} and more"));
+        assert!(app.docs.open.as_ref().unwrap().dirty_at.is_none(), "only shown, not saved");
+        click_line(&mut app);
+        assert!(matches!(&app.modal, Modal::CardEditor(s) if s.card.id == id));
+        let _ = app.update(Message::CloseModal);
+        app.docs.open.as_mut().unwrap().focus = None;
+        let _ = app.update(Message::ArchiveCard(id.clone()));
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks[0].text, "Fix the (old) login · archived and more");
+        click_line(&mut app);
+        assert!(matches!(app.modal, Modal::None) && last_toast(&app).contains("archived"));
+
+        // An address is opened only with Ctrl, and only the web.
+        write(&mut app, "D", "https://example.com/a/b/c\n");
+        let _ = app.update(Message::Docs(Msg::Open("D".into())));
+        let n = app.toasts.items.len();
+        click_line(&mut app);
+        assert_eq!(app.docs.open.as_ref().unwrap().link_here(0), Some(editor::Goal::Web("https://example.com/a/b/c".into())));
+        assert_eq!(app.toasts.items.len(), n);
+        let _ = app.update(Message::Docs(Msg::Go(editor::Goal::Web("file:///c:/windows/notepad.exe".into()))));
+        assert_eq!(last_toast(&app), "That isn't a web address");
+        let _ = app.update(Message::Docs(Msg::Go(editor::Goal::Page("b#Part".into()))));
+        assert_eq!(app.docs.open.as_ref().unwrap().title, "B");
+        let _ = app.update(Message::Docs(Msg::Go(editor::Goal::Page("Nope".into()))));
+        assert_eq!(last_toast(&app), "There's no page called “Nope”");
+    }
+
+    #[test]
+    fn two_brackets_offer_cards_and_pages() {
+        use crate::app::menus::Msg as Menu;
+        use crate::widgets::popup::Press;
+        let (_d, mut app) = open_page("see\n");
+        write(&mut app, "Plan", "x\n");
+        let id = crate::app::tests::add_card(&mut app, 0, "Login");
+        let column = crate::app::tests::board(&app).columns[0].name.clone();
+        for (typed, query) in [(" [[", "plan"), ("[[", "login")] {
+            type_into(&mut app, "A", typed);
+            assert!(app.menu_open(&MenuId::Mention(0)));
+            let _ = app.view();
+            let _ = app.update(Message::Menu(Menu::Query(query.into())));
+            let _ = app.update(Message::Menu(Menu::Key(Press::Enter)));
+            assert!(app.menu.is_none());
+        }
+        type_into(&mut app, "A", "!");
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert_eq!(file(&app, "A"), format!("see [[Plan]] [Login · {column}](card:{id}) !\n"));
+        // From the `/` menu, and left without a pick.
+        let _ = app.update(Message::Docs(Msg::Editor(E::Enter(0))));
+        let _ = app.update(Message::Docs(Msg::Editor(E::Edit(1, Action::Edit(Edit::Insert('/'))))));
+        let strip = app.menu_groups(&app.menu.as_ref().unwrap().id.clone()).remove(0).strips.into_iter().find(|s| s.label == "Card or page").unwrap();
+        let _ = app.update(strip.press.unwrap());
+        assert!(app.menu_open(&MenuId::Mention(1)));
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks[1].text, "");
+        assert!(app.update(Message::Key(crate::app::keys::Action::Escape)).units() > 0, "typing goes on");
+        assert!(app.menu.is_none());
+        // Brackets in code are code.
+        write(&mut app, "Code", "```bash\nif [\n```\n");
+        type_into(&mut app, "Code", "[");
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn a_renamed_page_that_names_itself_has_no_conflict() {
+        let (_d, mut app) = open_page("[[A]]\n");
+        let _ = app.update(Message::Docs(Msg::StartRename("A".into())));
+        let _ = app.update(Message::Docs(Msg::RenameInput("Z".into())));
+        let _ = app.update(Message::Docs(Msg::CommitRename));
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks[0].text, "Z");
+        type_into(&mut app, "Z", "!");
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert!(app.docs.open.as_ref().unwrap().conflict.is_none());
+        assert_eq!(file(&app, "Z"), "[[Z]]!\n");
+    }
+
+    #[test]
+    fn a_page_lists_the_cards_that_link_to_it() {
+        let (_d, mut app) = open_page("x\n");
+        app.size = iced::Size::new(1280.0, 800.0);
+        let id = crate::app::tests::add_card(&mut app, 0, "Login");
+        let patch = kanban_core::ops::CardPatch { links: Some(vec!["a".into()]), ..Default::default() };
+        app.run_op(Op::UpdateCard { card_id: id.clone(), patch }).unwrap();
+        let messages: Vec<_> = {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), app.size, app.view());
+            ui.click("Login").unwrap();
+            ui.into_messages().collect()
+        };
+        for m in messages {
+            let _ = app.update(m);
+        }
+        assert!(matches!(&app.modal, Modal::CardEditor(s) if s.card.id == id));
+    }
+
     #[test]
     fn dropped_media_lands_in_the_page_and_files() {
         let (d, mut app) = open_page("intro\n");
@@ -959,11 +1356,12 @@ mod tests {
         app.refresh_docs();
         assert!(app.load_media().units() > 0);
         let pic = attachments(&app).join("a.png");
-        assert!(matches!(app.docs.media.get(&pic), Some(None)) && app.docs.media.len() == 1, "a video has nothing to load");
+        assert!(matches!(app.docs.media.get(&pic), Some(None)) && app.docs.media.len() == 2);
         assert_eq!(app.load_media().units(), 0, "each file is loaded once");
         let _ = app.update(Message::Docs(Msg::Loaded(pic.clone(), Loaded::Clip(None))));
         assert!(matches!(app.docs.media.get(&pic), Some(Some(_))));
         std::fs::remove_file(&pic).unwrap();
+        std::fs::remove_file(attachments(&app).join("v.mp4")).unwrap();
         app.refresh_docs();
         assert!(app.docs.media.is_empty());
         // A result that comes in late for a page that's gone is dropped.
@@ -1020,7 +1418,7 @@ mod tests {
             assert_eq!(app.toasts.items.len(), n + 1, "{name}");
         }
         let n = app.toasts.items.len();
-        let _ = app.update(Message::Docs(Msg::OpenLink("https://evil.com/".into())));
+        let _ = app.update(Message::Docs(Msg::OpenLink("file:///c:/windows/notepad.exe".into())));
         assert_eq!(app.toasts.items.len(), n + 1);
     }
 
@@ -1124,7 +1522,7 @@ mod tests {
         press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Insert('/'))));
         assert!(app.menu_open(&slash));
         let names: Vec<_> = app.menu_groups(&slash).into_iter().flat_map(|g| g.strips).map(|s| s.label).collect();
-        assert!(names.len() == 13 && names.contains(&"Code file".into()) && names.contains(&"Media file".into()), "{names:?}");
+        assert!(names.len() == 14 && names.contains(&"Code file".into()) && names.contains(&"Media file".into()), "{names:?}");
         press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Insert('x'))));
         assert!(app.menu.is_none(), "typing on closes it");
         press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Backspace)));

@@ -1,4 +1,4 @@
-//! A card's details (type, priority, due date, tags, color, linked page) and their choices, shown as
+//! A card's details (type, priority, due date, tags, color, links) and their choices, shown as
 //! colored circles. The card window and the blank new card both use them.
 use super::card_editor::new_entry;
 use super::menus::{self, MenuId};
@@ -14,7 +14,7 @@ use iced::widget::{Space, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Point, Shadow, Task, Vector};
 use jiff::ToSpan;
 use jiff::civil::{Date, Weekday};
-use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE};
+use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE, is_web};
 use kanban_core::ops::{CardPatch, Op};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,11 +24,11 @@ pub enum Detail {
     Tags,
     Due,
     Color,
-    Page,
+    Links,
 }
 
 impl Detail {
-    pub const ALL: [Detail; 6] = [Detail::Type, Detail::Priority, Detail::Tags, Detail::Due, Detail::Page, Detail::Color];
+    pub const ALL: [Detail; 6] = [Detail::Type, Detail::Priority, Detail::Tags, Detail::Due, Detail::Links, Detail::Color];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -37,7 +37,7 @@ impl Detail {
             Detail::Tags => "Tags",
             Detail::Due => "Due",
             Detail::Color => "Color",
-            Detail::Page => "Linked page",
+            Detail::Links => "Links",
         }
     }
     fn icon(self) -> &'static str {
@@ -47,7 +47,7 @@ impl Detail {
             Detail::Tags => "tag",
             Detail::Due => "calendar",
             Detail::Color => "droplet",
-            Detail::Page => "file-text",
+            Detail::Links => "link",
         }
     }
     /// The board's list this is picked from.
@@ -69,9 +69,10 @@ pub enum Pick {
     Tag(String),
     Due(Option<Date>),
     Color(Option<String>),
-    Page(Option<String>),
-    /// Leaves the card for its linked page.
-    OpenPage(String),
+    /// Adds the link, or takes it off: a page's title or a web address.
+    Link(String),
+    /// Opens the link: a page (which leaves the card), or a web address in the browser.
+    Open(String),
     /// Any color: opens the color panel.
     AnyColor,
     /// "New…": asks for a name.
@@ -103,7 +104,7 @@ pub fn is_set(card: &Card, d: Detail) -> bool {
         Detail::Tags => !card.tags.is_empty(),
         Detail::Due => card.due.is_some(),
         Detail::Color => card.color.is_some(),
-        Detail::Page => card.linked_doc.is_some(),
+        Detail::Links => !card.links.is_empty(),
     }
 }
 
@@ -128,8 +129,34 @@ fn shown(b: &Board, card: &Card, d: Detail, dir: &std::path::Path) -> Option<(Ba
             (Badge::new(d.icon(), board_view::due_color(due, today)), words)
         }),
         Detail::Color => card.color.as_ref().map(|c| (Badge::new(d.icon(), resolve(c)), named_color(c))),
-        Detail::Page => card.linked_doc.as_ref().map(|p| (Badge::new(d.icon(), resolve("blue")), p.clone())),
+        Detail::Links => (!card.links.is_empty()).then(|| (Badge::new(d.icon(), resolve("blue")), card.links.iter().map(|l| link_name(l)).collect::<Vec<_>>().join(", "))),
     }
+}
+
+/// A link as it's shown: the page's title, or the address without what every address has.
+pub fn link_name(link: &str) -> &str {
+    if !is_web(link) {
+        return link;
+    }
+    let s = link.split_once("://").map_or(link, |(_, s)| s);
+    s.strip_prefix("www.").unwrap_or(s).trim_end_matches('/')
+}
+
+pub fn link_icon(link: &str) -> &'static str {
+    if is_web(link) { "globe" } else { "file-text" }
+}
+
+/// The web address that was typed, also without its `https://`.
+fn typed_address(s: &str) -> Option<String> {
+    let s = s.trim();
+    if is_web(s) {
+        return Some(s.into());
+    }
+    let host = s.split(['/', '?', '#', ':']).next()?;
+    let (name, end) = host.rsplit_once('.')?;
+    let ok = !name.is_empty() && end.len() > 1 && end.chars().all(|c| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_alphanumeric() || "-.".contains(c));
+    let full = format!("https://{s}");
+    (ok && is_web(&full)).then_some(full)
 }
 
 fn named_color(c: &str) -> String {
@@ -149,10 +176,9 @@ impl App {
         }
     }
 
-    /// The card's linked page, if it's still there.
-    fn linked_page(&self, card: &Card) -> Option<&str> {
-        let want = card.linked_doc.as_ref()?;
-        self.docs.pages.iter().find(|p| p.eq_ignore_ascii_case(want)).map(String::as_str)
+    /// Whether a click can open the link: a page may be gone.
+    fn link_opens(&self, link: &str) -> bool {
+        is_web(link) || self.page_named(link).is_some()
     }
 
     /// The choices for one detail; pages are strips, the rest circles.
@@ -191,12 +217,17 @@ impl App {
                 v.push(none("None", Pick::Color(None)));
                 v.push(Strip::new("More…", Badge::new("pipette", own.map_or(tok().accent, resolve)), pick(Pick::AnyColor)).on(own.is_some()));
             }
-            Detail::Page => {
-                if let (Modal::CardEditor(_), Some(p)) = (&self.modal, self.linked_page(card)) {
-                    v.push(Strip::new("Open this page", Badge::new("external-link", resolve("blue")), pick(Pick::OpenPage(p.into()))));
+            Detail::Links => {
+                let has = |l: &str| card.links.iter().any(|c| c.eq_ignore_ascii_case(l));
+                // The typed address is part of the words, so the search keeps it.
+                let typed = self.menu.as_ref().filter(|o| o.id == MenuId::Detail(d)).and_then(|o| Some((o.query.trim(), typed_address(&o.query)?)));
+                if let Some((words, address)) = typed.filter(|(_, a)| !has(a)) {
+                    v.push(Strip::new(format!("Link {words}"), Badge::new("plus", tok().accent), pick(Pick::Link(address))));
                 }
-                v.push(none("No page", Pick::Page(None)));
-                v.extend(self.docs.pages.iter().map(|p| Strip::new(p.clone(), Badge::new("file-text", tok().accent), pick(Pick::Page(Some(p.clone())))).on(card.linked_doc.as_ref() == Some(p))));
+                // Addresses, and pages that are gone, are only in the card's own list.
+                let own = card.links.iter().filter(|l| self.page_named(l).is_none());
+                v.extend(own.map(|l| Strip::new(link_name(l), Badge::new(link_icon(l), resolve("blue")), pick(Pick::Link(l.clone()))).on(true)));
+                v.extend(self.docs.pages.iter().map(|p| Strip::new(p.clone(), Badge::new("file-text", tok().accent), pick(Pick::Link(p.clone()))).on(has(p))));
             }
         }
         if d.kind().is_some() {
@@ -218,7 +249,8 @@ impl App {
                     self.open_picker(PickTarget::Card(s.card.id.clone()));
                 }
             }
-            Pick::OpenPage(title) => {
+            Pick::Open(link) if is_web(&link) => return self.update(Message::Docs(super::docs::Msg::OpenLink(link))),
+            Pick::Open(title) => {
                 let closed = self.update(Message::CloseModal);
                 // Typing that couldn't be saved keeps the card open.
                 if matches!(self.modal, Modal::CardEditor(_)) {
@@ -227,6 +259,7 @@ impl App {
                 return Task::batch([closed, self.update(Message::Docs(super::docs::Msg::Open(title)))]);
             }
             p => {
+                let links = matches!(p, Pick::Link(_));
                 if let Modal::CardEditor(s) = &self.modal {
                     let id = s.card.id.clone();
                     // A tag goes on or off the newest saved list, so Claude's tags aren't lost.
@@ -239,7 +272,14 @@ impl App {
                     }
                 } else {
                     put(&mut self.blank, p);
-                    return iced::widget::operation::focus(board_view::EDIT_ID);
+                    if !links {
+                        return iced::widget::operation::focus(board_view::EDIT_ID);
+                    }
+                }
+                // The search starts over for the next link.
+                if let Some(o) = self.menu.as_mut().filter(|_| links) {
+                    (o.query, o.at) = (String::new(), None);
+                    return iced::widget::operation::focus(menus::SEARCH);
                 }
             }
         }
@@ -306,54 +346,22 @@ impl App {
 
     /// One detail of `card` as a piece to click: badge, small name and value; a faint outline when not set.
     pub(super) fn detail<'a>(&'a self, b: &'a Board, card: &Card, d: Detail, keyed: bool) -> Element<'a, Message> {
-        let badge = ts(30.0);
-        let pad = ts(7.0);
         let id = MenuId::Detail(d);
         let open = self.menu_open(&id);
-        let now = shown(b, card, d, self.store.data_dir());
-        let value = now.as_ref().map_or(String::new(), |n| n.1.clone());
-        let words: Element<'a, Message> = match &now {
-            Some((_, v)) => column![text(d.name()).size(ts(11.0)).color(SOFT), roll(v.clone(), 13.0, MEDIUM, tok().text)].into(),
-            None => text(d.name()).size(ts(13.0)).color(SOFT).into(),
-        };
-        let body = row![Space::new().width(badge).height(badge), cut(container(words).max_width(ts(250.0)).clip(true), value.clone(), ts(13.0), MEDIUM)].spacing(ts(9.0)).align_y(Alignment::Center);
-        let (color, icon) = now.map_or((None, glyph("plus")), |(b, _)| (Some(b.color), b.icon));
-        let pen = glyph("pencil");
-        let page = (d == Detail::Page).then(|| self.linked_page(card)).flatten();
-        let (toggle, opens) = (Message::Menu(menus::Msg::Toggle(id.clone())), page.is_some());
-        let press = page.map_or(toggle.clone(), |p| Message::Detail(Pick::OpenPage(p.into())));
-        let l = live(container(body).padding([pad, ts(11.0)]).style(|_| Default::default()), move |p, l| {
-            let t = tok();
-            let lit = l.hover.max(l.on);
-            p.fill(p.bounds, ts(15.0), alpha(t.text, 0.075 * lit));
-            let at = Point::new(p.bounds.x + ts(11.0) + badge / 2.0, p.bounds.center_y());
-            // A new value makes the badge bounce once.
-            let bump = l.click.map_or(0.0, |s| ((s / 0.21).min(1.0) * std::f32::consts::PI).sin() * 0.22);
-            match color {
-                Some(c) => {
-                    p.circle(at, badge * (1.0 + bump), mix(t.dialog, c, 0.5));
-                    p.icon(&icon, at, badge * 0.52 * (1.0 + bump), Color::WHITE, 0.0);
-                }
-                None => {
-                    let edge = iced::Rectangle::new(Point::new(at.x - badge / 2.0, at.y - badge / 2.0), iced::Size::new(badge, badge));
-                    p.quad(edge, Border { color: mix(t.muted, t.text, 0.3 * lit), width: 1.5, radius: (badge / 2.0).into() }, Shadow::default(), Color::TRANSPARENT.into());
-                    p.icon(&icon, at, badge * 0.5, mix(SOFT, t.text, lit), 0.0);
-                }
-            }
-            if color.is_some() && !opens {
-                pencil(p, &pen, l.hover);
-            }
-            super::card_editor::rim(p, ts(15.0), keyed);
-        })
-        .on(open)
-        .pulse(value, 0.21)
-        .on_press(press);
-        if !opens {
-            return self.with_menu(id, At::Below, l);
+        let toggle = Message::Menu(menus::Msg::Toggle(id.clone()));
+        if d != Detail::Links || card.links.is_empty() {
+            return self.with_menu(id, At::Below, piece(d.name(), shown(b, card, d, self.store.data_dir()), open, keyed, true).on_press(toggle));
         }
-        // A click opens the page, so changing it has a button of its own.
-        let change = round_in("pencil", "Link another page", SOFT, 26.0, Some(toggle));
-        self.with_menu(id, At::Below, row![hint(l, "Open this page", iced::widget::tooltip::Position::Bottom), change].align_y(Alignment::Center))
+        // A click opens a link, so changing them has a button of its own.
+        let all = card.links.iter().map(|l| {
+            let web = is_web(l);
+            let now = (Badge::new(link_icon(l), resolve("blue")), link_name(l).to_string());
+            let opens = self.link_opens(l);
+            let p = piece(if web { "Web page" } else { "Linked page" }, Some(now), open, keyed, false).on_press(if opens { Message::Detail(Pick::Open(l.clone())) } else { toggle.clone() });
+            hint(p, if web { l.clone() } else if opens { "Open this page".into() } else { "This page is gone".into() }, iced::widget::tooltip::Position::Bottom)
+        });
+        let change = round_in("pencil", "Change the links", SOFT, 26.0, Some(toggle.clone()));
+        self.with_menu(id, At::Below, row(all).push(change).align_y(Alignment::Center).wrap())
     }
 
     /// A small round button for a detail of the blank card.
@@ -375,6 +383,45 @@ impl App {
         let named = hint(l, d.name(), iced::widget::tooltip::Position::Bottom);
         self.with_menu(id, At::Below, named)
     }
+}
+
+/// A piece to click: badge, small name and value; a faint outline when not set. `changes`: a click changes it.
+fn piece<'a>(name: &'static str, now: Option<(Badge, String)>, open: bool, keyed: bool, changes: bool) -> crate::widgets::live::Live<'a, Message> {
+    let badge = ts(30.0);
+    let pad = ts(7.0);
+    let value = now.as_ref().map_or(String::new(), |n| n.1.clone());
+    let words: Element<'a, Message> = match &now {
+        Some((_, v)) => column![text(name).size(ts(11.0)).color(SOFT), roll(v.clone(), 13.0, MEDIUM, tok().text)].into(),
+        None => text(name).size(ts(13.0)).color(SOFT).into(),
+    };
+    let body = row![Space::new().width(badge).height(badge), cut(container(words).max_width(ts(250.0)).clip(true), value.clone(), ts(13.0), MEDIUM)].spacing(ts(9.0)).align_y(Alignment::Center);
+    let (color, icon) = now.map_or((None, glyph("plus")), |(b, _)| (Some(b.color), b.icon));
+    let pen = glyph("pencil");
+    live(container(body).padding([pad, ts(11.0)]).style(|_| Default::default()), move |p, l| {
+        let t = tok();
+        let lit = l.hover.max(l.on);
+        p.fill(p.bounds, ts(15.0), alpha(t.text, 0.075 * lit));
+        let at = Point::new(p.bounds.x + ts(11.0) + badge / 2.0, p.bounds.center_y());
+        // A new value makes the badge bounce once.
+        let bump = l.click.map_or(0.0, |s| ((s / 0.21).min(1.0) * std::f32::consts::PI).sin() * 0.22);
+        match color {
+            Some(c) => {
+                p.circle(at, badge * (1.0 + bump), mix(t.dialog, c, 0.5));
+                p.icon(&icon, at, badge * 0.52 * (1.0 + bump), Color::WHITE, 0.0);
+            }
+            None => {
+                let edge = iced::Rectangle::new(Point::new(at.x - badge / 2.0, at.y - badge / 2.0), iced::Size::new(badge, badge));
+                p.quad(edge, Border { color: mix(t.muted, t.text, 0.3 * lit), width: 1.5, radius: (badge / 2.0).into() }, Shadow::default(), Color::TRANSPARENT.into());
+                p.icon(&icon, at, badge * 0.5, mix(SOFT, t.text, lit), 0.0);
+            }
+        }
+        if color.is_some() && changes {
+            pencil(p, &pen, l.hover);
+        }
+        super::card_editor::rim(p, ts(15.0), keyed);
+    })
+    .on(open)
+    .pulse(value, 0.21)
 }
 
 /// The circles of a pop-up, and what goes under them.
@@ -416,8 +463,13 @@ fn put(c: &mut Card, p: Pick) {
         },
         Pick::Due(d) => c.due = d,
         Pick::Color(v) => c.color = v,
-        Pick::Page(v) => c.linked_doc = v,
-        Pick::AnyColor | Pick::New | Pick::OpenPage(_) => {}
+        Pick::Link(l) => match c.links.iter().position(|x| x.eq_ignore_ascii_case(&l)) {
+            Some(i) => {
+                c.links.remove(i);
+            }
+            None => c.links.push(l),
+        },
+        Pick::AnyColor | Pick::New | Pick::Open(_) => {}
     }
 }
 
@@ -432,7 +484,7 @@ pub fn diff(from: &Card, to: &Card) -> Option<Op> {
         card_type: d(&from.card_type, &to.card_type),
         priority: d(&from.priority, &to.priority),
         color: d(&from.color, &to.color),
-        linked_doc: d(&from.linked_doc, &to.linked_doc),
+        links: d(&from.links, &to.links),
         tags: d(&from.tags, &to.tags),
         due: d(&from.due, &to.due),
         checklist: d(&from.checklist, &to.checklist),
@@ -482,6 +534,15 @@ mod tests {
             seen.dedup();
             assert_eq!(seen.len(), days.len(), "{days:?}");
         }
+    }
+
+    #[test]
+    fn addresses_are_known_and_shown_short() {
+        for (typed, want) in [("docs.rs/iced", Some("https://docs.rs/iced")), (" http://a.b ", Some("http://a.b")), ("a.b.co:80?x", Some("https://a.b.co:80?x")), ("Trip guide", None), ("v1.2", None), ("file:///c:/x.com", None), ("a b.com", None), ("", None)] {
+            assert_eq!(typed_address(typed).as_deref(), want, "{typed}");
+        }
+        assert_eq!(link_name("https://www.example.com/docs/"), "example.com/docs");
+        assert_eq!(link_name("Guide"), "Guide");
     }
 
     #[test]

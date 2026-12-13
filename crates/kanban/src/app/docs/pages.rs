@@ -96,6 +96,28 @@ fn list(app: &App) -> Element<'_, Message> {
     mouse_area(list).on_right_press(Message::Context(Target::Pages)).into()
 }
 
+/// The cards that link to this page.
+fn linked_from<'a>(app: &'a App, title: &str) -> Element<'a, Message> {
+    let Some(b) = app.ctx.as_ref().map(|c| &c.board) else { return Space::new().into() };
+    let cards = b.columns.iter().flat_map(|col| col.cards.iter().map(move |c| (col, c))).filter(|(_, c)| c.links.iter().any(|l| l.eq_ignore_ascii_case(title)));
+    let mut all = cards.map(|(col, c)| {
+        let color = resolve(&col.color);
+        let words = row![text(c.title.as_str()).size(ts(13.0)), text(col.name.as_str()).size(ts(12.0)).color(theme::mix(color, iced::Color::WHITE, 0.25))].spacing(8).align_y(Alignment::Center);
+        live(container(words).padding(Padding::from([5, 12]).left(26)), move |p, l| {
+            let t = tok();
+            p.fill(p.bounds, ts(12.0), theme::alpha(t.text, 0.05 + 0.07 * l.hover));
+            p.circle(iced::Point::new(p.bounds.x + 14.0, p.bounds.center_y()), 8.0, color);
+        })
+        .on_press(Message::OpenCard(c.id.clone()))
+        .into()
+    }).peekable();
+    if all.peek().is_none() {
+        return Space::new().into();
+    }
+    let first: Element<'_, Message> = text("Cards with this page").size(ts(12.0)).color(tok().muted).into();
+    container(row(std::iter::once(first).chain(all)).spacing(8).align_y(Alignment::Center).wrap().vertical_spacing(6)).padding(Padding::ZERO.left(4).bottom(12)).into()
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let d = &app.docs;
     let page: Element<'_, Message> = match &d.open {
@@ -135,7 +157,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 });
                 slot = container(bar).padding(Padding::ZERO.bottom(10)).into();
             }
-            let body = column![title, column![slot, editor::view(app, e)]].spacing(10).max_width(1000);
+            let body = column![title, column![linked_from(app, &e.title), slot, editor::view(app, e)]].spacing(10).max_width(1000);
             let right = if app.main_width() < 700.0 { 20.0 } else { 44.0 };
             scroll(scrollable(container(body).padding(Padding::new(20.0).left(44).right(right))).auto_scroll(true).height(Fill).width(Fill))
         }

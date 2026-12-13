@@ -70,7 +70,7 @@ Using something else? Any app that supports [MCP](https://modelcontextprotocol.i
 ## Your boards stay yours
 
 - **Everything is saved on your own computer**, as ordinary files in your user folder (`Kanban`). There is no account and no cloud.
-- **Nothing is tracked.** Puffling only goes online to show the preview picture of a YouTube link in a doc.
+- **Nothing is tracked.** Puffling only goes online for a doc: to show the preview picture of a YouTube link, or a picture whose address you paste into it.
 - **An AI only sees your boards if you connect one.** What it reads is then handled by that AI app, under its own privacy rules.
 
 Found a security problem? Please [tell us privately](SECURITY.md).
