@@ -68,6 +68,9 @@ fn split_spans(spans: &[Span], at: usize) -> (Vec<Span>, Vec<Span>) {
     (left, right)
 }
 
+/// The focused block and its text.
+pub type Spot = Option<(usize, String)>;
+
 pub const LINK_ID: &str = "doc-link";
 
 #[derive(Debug, Clone)]
@@ -113,6 +116,11 @@ impl Editor {
         Editor { title: title.into(), page, contents, expanded, focus: None, dirty_at: None, conflict: None, link: None, slash: None, saved_text: text.into() }
     }
 
+    /// Where the typing is, to tell later whether it went on.
+    pub fn spot(&self) -> Spot {
+        self.focus.and_then(|f| Some((f, self.page.blocks.get(f)?.text.clone())))
+    }
+
     /// Long code showing only its first lines.
     pub fn collapsed(&self, i: usize) -> bool {
         let b = &self.page.blocks[i];
@@ -152,6 +160,16 @@ impl Editor {
         self.slash = None;
         self.link = None;
         self.page.blocks.remove(i)
+    }
+
+    /// Takes block `i` out; the block above gets its separator, or a new one when that has no blank
+    /// line (as next to a picture) and would join the neighbours.
+    fn cut_block(&mut self, i: usize) {
+        let gone = self.remove_block(i);
+        if i > 0 {
+            let joins = i < self.page.blocks.len() && gone.gap.matches('\n').count() < 2;
+            self.page.blocks[i - 1].gap = if joins { String::new() } else { gone.gap };
+        }
     }
 
     /// Moves the caret into block `j` (at its end, or start) and asks for focus there.
@@ -208,6 +226,20 @@ impl Editor {
         };
         self.slash = None;
         self.line_below(at)
+    }
+
+    /// Adds a file whose copy just finished: where the typing is if it's still at `from` or on an empty
+    /// line, otherwise below it, leaving the caret alone.
+    pub fn insert_import(&mut self, name: String, from: &Spot) -> Option<usize> {
+        let spot = self.spot();
+        let empty = self.focus.is_some_and(|f| self.page.blocks.get(f).is_some_and(|b| b.kind == Kind::Text && b.text.is_empty()));
+        if self.link.is_none() && (spot == *from || empty) {
+            return self.insert_media(Kind::Embed, name);
+        }
+        let link = self.link.take();
+        self.insert_after_focus(Block::new(Kind::Embed, name));
+        self.link = link;
+        None
     }
 
     /// Moves to the empty text block below `at`, adding it if there's none.
@@ -341,9 +373,9 @@ impl Editor {
                     return None;
                 }
                 if empty {
-                    let gone = self.remove_block(i);
-                    self.page.blocks[i - 1].gap = gone.gap;
+                    // With nothing above to type in, the line stays.
                     let target = (0..i).rev().find(|j| editable(&self.page.blocks[*j].kind))?;
+                    self.cut_block(i);
                     return self.enter_block(target, true);
                 }
                 if !text_like(&self.page.blocks[i - 1].kind) {
@@ -439,10 +471,7 @@ impl Editor {
             Msg::Copy(_) => {}
             Msg::Remove(i) => {
                 self.page.blocks.get(i)?;
-                let gone = self.remove_block(i);
-                if i > 0 {
-                    self.page.blocks[i - 1].gap = gone.gap;
-                }
+                self.cut_block(i);
                 if !self.page.blocks.iter().any(|b| editable(&b.kind)) {
                     self.insert_block(i, Block::new(Kind::Text, ""));
                 }
@@ -992,5 +1021,24 @@ mod tests {
         assert!(!markdown::serialize(&e.page).contains("nope"));
         e.update(Msg::YouTube(0, link.into()));
         assert!(markdown::serialize(&e.page).contains(link));
+    }
+
+    #[test]
+    fn removing_a_picture_keeps_its_neighbours_apart() {
+        for above in ["# Setup", "> [!note] N\n> body", "- item", "plain"] {
+            let mut e = Editor::load("P", &format!("{above}\n\n![[a.png]]\nThen run it.\n"));
+            let before = kinds(&e);
+            e.update(Msg::Remove(1));
+            let md = markdown::serialize(&e.page);
+            assert_eq!(kinds(&Editor::load("P", &md)), [before[0].clone(), before[2].clone()], "{md:?}");
+        }
+    }
+
+    #[test]
+    fn line_below_a_first_picture_stays() {
+        let mut e = Editor::load("P", "![[a.png]]\n");
+        e.focus = Some(1);
+        assert_eq!(e.update(Msg::Backspace(1)), None);
+        assert_eq!((kinds(&e), e.focus), (vec![Kind::Embed, Kind::Text], Some(1)));
     }
 }

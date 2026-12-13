@@ -83,8 +83,8 @@ pub enum Msg {
     Dropped(PathBuf),
     /// Ctrl+V with a picture or files on the clipboard.
     PasteMedia(Paste),
-    /// A media file was copied into `dir` for the page `title`.
-    Imported { title: String, dir: PathBuf, result: Result<String, String> },
+    /// A media file was copied into `dir` for the page `title`; `spot` is where the typing was at the start.
+    Imported { title: String, dir: PathBuf, spot: editor::Spot, result: Result<String, String> },
     Loaded(PathBuf, Loaded),
     /// Opens an attachment, or a YouTube link, outside the app.
     OpenFile(String),
@@ -124,9 +124,10 @@ impl App {
         self.docs.pages = list_docs(&ctx.docs_dir).unwrap_or_default();
         self.docs.files = list_files(&ctx.docs_dir);
         let dir = files_dir(&ctx.docs_dir);
-        // A file that's gone may come back different. Thumbnails aren't in the list and stay.
+        // A file that's gone may come back different, and an unreadable one may have been half copied.
+        // Thumbnails aren't in the list and stay.
         let d = &mut self.docs;
-        d.media.retain(|p, _| p.parent() != Some(&dir) || p.file_name().is_some_and(|n| d.files.iter().any(|f| f.eq_ignore_ascii_case(&n.to_string_lossy()))));
+        d.media.retain(|p, m| p.parent() != Some(&dir) || !matches!(m, Some(Loaded::Broken(_))) && p.file_name().is_some_and(|n| d.files.iter().any(|f| f.eq_ignore_ascii_case(&n.to_string_lossy()))));
         let Some(open) = &mut self.docs.open else { return };
         let dirty = open.dirty_at.is_some();
         if !self.docs.pages.contains(&open.title) {
@@ -265,10 +266,10 @@ impl App {
     /// Copies a media file into the board in the background; `Imported` then puts it on the page.
     fn import(&self, copy: impl FnOnce(&Path) -> Result<String, String> + Send + 'static) -> Task<Message> {
         let (Some(ctx), Some(open)) = (&self.ctx, &self.docs.open) else { return Task::none() };
-        let (title, dir) = (open.title.clone(), files_dir(&ctx.docs_dir));
+        let (title, dir, spot) = (open.title.clone(), files_dir(&ctx.docs_dir), open.spot());
         let to = dir.clone();
         Task::perform(blocking(move || copy(&to)), move |r| {
-            msg(Msg::Imported { title: title.clone(), dir: dir.clone(), result: r.unwrap_or_else(|| Err("Couldn't add that file: it's damaged".into())) })
+            msg(Msg::Imported { title: title.clone(), dir: dir.clone(), spot: spot.clone(), result: r.unwrap_or_else(|| Err("Couldn't add that file: it's damaged".into())) })
         })
     }
 
@@ -400,9 +401,11 @@ impl App {
                     Ok(_) => self.error(if redo { "Nothing to redo on this page" } else { "Nothing to undo on this page" }),
                     Err(e) => self.error(e),
                 }
-                // The reload replaced the editor; keep typing where you were.
+                // The reload replaced the editor; keep typing where you were, or just above if that's gone.
+                // With no block focused, the next Ctrl+Z would be the board's.
                 if let (Some(open), Some(f)) = (self.docs.open.as_mut(), focus)
-                    && f < open.page.blocks.len()
+                    && let Some(f) = (0..open.page.blocks.len().min(f + 1)).rev().find(|j| editor::editable(&open.page.blocks[*j].kind))
+                        .or_else(|| open.page.blocks.iter().position(|b| editor::editable(&b.kind)))
                 {
                     open.focus = Some(f);
                     open.expanded[f] = true;
@@ -437,12 +440,15 @@ impl App {
             Msg::PasteMedia(Paste::Picture) => return self.import(media::import_clipboard),
             Msg::PasteMedia(Paste::Files) => return Task::batch(media::clipboard_files().into_iter().map(|f| self.add_file(f)).collect::<Vec<_>>()),
             Msg::Imported { result: Err(e), .. } => self.error(e),
-            Msg::Imported { title, dir, result: Ok(name) } => {
+            Msg::Imported { title, dir, spot, result: Ok(name) } => {
                 self.refresh_docs();
                 let here = self.ctx.as_ref().is_some_and(|c| files_dir(&c.docs_dir) == dir);
                 match self.docs.open.as_mut().filter(|e| here && e.title == title) {
                     Some(open) => {
-                        if let Some(i) = open.insert_media(Kind::Embed, name) {
+                        // A name being typed keeps the keyboard.
+                        if let Some(i) = open.insert_import(name, &spot)
+                            && self.docs.rename.is_none()
+                        {
                             return iced::widget::operation::focus(editor::block_id(i));
                         }
                     }
@@ -836,7 +842,7 @@ mod tests {
         assert_eq!(app.docs.open.as_ref().unwrap().page.blocks.len(), 1, "nothing until it's copied");
         put_file(&app, "pic.png", b"x");
         let dir = attachments(&app);
-        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, result: Ok("pic.png".into()) }));
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, spot: None, result: Ok("pic.png".into()) }));
         assert_eq!(app.docs.files, ["pic.png"]);
         let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
         assert!(file(&app, "A").starts_with("intro\n\n![[pic.png]]\n"));
@@ -849,10 +855,10 @@ mod tests {
         write(&mut app, "B", "two\n");
         let _ = app.update(Message::Docs(Msg::Open("B".into())));
         let dir = attachments(&app);
-        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, result: Ok("pic.png".into()) }));
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, spot: None, result: Ok("pic.png".into()) }));
         assert_eq!(last_toast(&app), "“A” isn't open any more; the file is in Files");
         // The same page name on another board.
-        let _ = app.update(Message::Docs(Msg::Imported { title: "B".into(), dir: PathBuf::from("C:/elsewhere/attachments"), result: Ok("pic.png".into()) }));
+        let _ = app.update(Message::Docs(Msg::Imported { title: "B".into(), dir: PathBuf::from("C:/elsewhere/attachments"), spot: None, result: Ok("pic.png".into()) }));
         let open = app.docs.open.as_ref().unwrap();
         assert_eq!((open.page.blocks.len(), open.dirty_at), (1, None));
     }
@@ -861,7 +867,7 @@ mod tests {
     fn failed_import_says_why() {
         let (_d, mut app) = open_page("intro\n");
         let dir = attachments(&app);
-        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, result: Err("Couldn't read “x.png”: odd".into()) }));
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, spot: None, result: Err("Couldn't read “x.png”: odd".into()) }));
         assert_eq!(last_toast(&app), "Couldn't read “x.png”: odd");
         assert!(app.docs.open.as_ref().unwrap().dirty_at.is_none());
     }
@@ -939,5 +945,56 @@ mod tests {
         let n = app.toasts.items.len();
         let _ = app.update(Message::Docs(Msg::OpenLink("https://evil.com/".into())));
         assert_eq!(app.toasts.items.len(), n + 1);
+    }
+
+    #[test]
+    fn half_copied_file_shows_once_its_complete() {
+        let (_d, mut app) = open_page("![[a.png]]\n");
+        put_file(&app, "a.png", b"half");
+        app.refresh_docs();
+        let path = attachments(&app).join("a.png");
+        let thumb = thumb_path(&app.ctx.as_ref().unwrap().docs_dir, "aqz-KE-bpKQ");
+        app.docs.media.insert(path.clone(), Some(Loaded::Broken("cut off".into())));
+        app.docs.media.insert(thumb.clone(), Some(Loaded::Broken("offline".into())));
+        app.refresh_docs();
+        assert!(!app.docs.media.contains_key(&path), "read again");
+        assert!(app.docs.media.contains_key(&thumb), "offline thumbnails aren't fetched on every save");
+    }
+
+    #[test]
+    fn undoing_a_picture_keeps_the_caret_in_the_page() {
+        let (_d, mut app) = open_page("one\n");
+        let _ = app.update(Message::Docs(Msg::Editor(editor::Msg::Edit(0, iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd)))));
+        put_file(&app, "a.png", b"x");
+        let (dir, spot) = (attachments(&app), app.docs.open.as_ref().unwrap().spot());
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, spot, result: Ok("a.png".into()) }));
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert_eq!(app.docs.open.as_ref().unwrap().focus, Some(2));
+        let _ = app.update(Message::Docs(Msg::Undo(false)));
+        assert_eq!(file(&app, "A"), "one\n");
+        // Without a focused block, the next Ctrl+Z would be the board's.
+        assert_eq!(app.docs.open.as_ref().unwrap().focus, Some(0));
+    }
+
+    #[test]
+    fn finished_import_never_moves_the_caret_off_new_typing() {
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        let (_d, mut app) = open_page("one\n\ntwo\n");
+        put_file(&app, "a.png", b"x");
+        let dir = attachments(&app);
+        let edit = |a| Message::Docs(Msg::Editor(editor::Msg::Edit(0, a)));
+        let _ = app.update(edit(Action::Move(Motion::DocumentEnd)));
+        let spot = app.docs.open.as_ref().unwrap().spot();
+        let _ = app.update(edit(Action::Edit(Edit::Insert('!'))));
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir: dir.clone(), spot, result: Ok("a.png".into()) }));
+        let open = app.docs.open.as_ref().unwrap();
+        assert_eq!(open.focus, Some(0));
+        assert_eq!(markdown::serialize(&open.page), "one!\n\n![[a.png]]\n\ntwo\n");
+        // Nor out of a link being typed.
+        let spot = open.spot();
+        app.docs.open.as_mut().unwrap().link = Some((0, 0..3, "https://".into()));
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, spot, result: Ok("a.png".into()) }));
+        let open = app.docs.open.as_ref().unwrap();
+        assert_eq!((open.focus, open.link.is_some()), (Some(0), true));
     }
 }
