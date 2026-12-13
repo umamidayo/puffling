@@ -1,0 +1,312 @@
+//! Pictures, video and audio for pages: adding files, reading them, and opening them in Windows.
+//! Everything here may take a while; run it off the UI thread.
+use iced::widget::image::Handle;
+use image::codecs::bmp::BmpDecoder;
+use image::{DynamicImage, ImageDecoder, ImageReader};
+use kanban_core::markdown::{MediaKind, media_kind};
+use kanban_core::ops::files::create_free;
+use rodio::{Decoder, Source};
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{BufReader, Cursor};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Largest file that can be added to a page.
+pub const MAX_BYTES: u64 = 200 * 1024 * 1024;
+/// Pictures are kept in memory at most this large: twice the page width, and not endlessly tall.
+const MAX_PIXELS: (u32, u32) = (1720, 4096);
+
+#[derive(Debug, Clone)]
+pub enum Loaded {
+    Picture { handle: Handle, width: u32, height: u32 },
+    /// How long an audio file is, when it says.
+    Clip(Option<Duration>),
+    Broken(String),
+}
+
+fn say(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn picture(path: &Path) -> Result<DynamicImage, String> {
+    let mut d = ImageReader::open(path).map_err(say)?.with_guessed_format().map_err(say)?.into_decoder().map_err(say)?;
+    let turn = d.orientation().map_err(say)?;
+    let mut img = DynamicImage::from_decoder(d).map_err(say)?;
+    img.apply_orientation(turn);
+    Ok(img)
+}
+
+pub fn decoder(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
+    Decoder::try_from(File::open(path).map_err(say)?).map_err(say)
+}
+
+/// Checks `src` and copies it into `dir`; returns its new name.
+pub fn import(src: &Path, dir: &Path) -> Result<String, String> {
+    let name = src.file_name().unwrap_or_default().to_string_lossy();
+    let len = std::fs::metadata(src).map_err(|e| format!("Couldn't read “{name}”: {e}"))?.len();
+    if len > MAX_BYTES {
+        return Err(format!("That file is {} MB; files can be up to 200 MB", len.div_ceil(1024 * 1024)));
+    }
+    let bad = |e| format!("Couldn't read “{name}”: {e}");
+    match media_kind(&name) {
+        Some(MediaKind::Image) => drop(picture(src).map_err(bad)?),
+        Some(MediaKind::Audio) => drop(decoder(src).map_err(bad)?),
+        // Nothing here can read video; its player says if the file is damaged.
+        Some(MediaKind::Video) => {}
+        None => return Err(format!("“{name}” isn't a picture, video or audio file")),
+    }
+    save(dir, &name, |mut to| std::io::copy(&mut File::open(src)?, &mut to).map(drop))
+}
+
+/// A new file in `dir`, or nothing at all when writing it fails.
+fn save(dir: &Path, name: &str, write: impl FnOnce(&File) -> std::io::Result<()>) -> Result<String, String> {
+    let failed = |e| format!("Couldn't save “{name}”: {e}");
+    let (name, to) = create_free(dir, name).map_err(failed)?;
+    let done = write(&to);
+    drop(to);
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(dir.join(&name));
+        return Err(failed(e));
+    }
+    Ok(name)
+}
+
+/// The clipboard's picture, saved as `Pasted image yyyymmddhhmmss.png`.
+pub fn import_clipboard(dir: &Path) -> Result<String, String> {
+    let dib: Vec<u8> = clipboard_win::get_clipboard(clipboard_win::formats::RawData(DIB)).map_err(|e| format!("Couldn't read the clipboard: {e}"))?;
+    save_dib(&dib, dir, jiff::ZonedDateTime::now().datetime())
+}
+
+/// A clipboard bitmap is a BMP without its file header.
+fn save_dib(dib: &[u8], dir: &Path, now: jiff::civil::DateTime) -> Result<String, String> {
+    let img = BmpDecoder::new_without_file_header(Cursor::new(dib)).and_then(DynamicImage::from_decoder).map_err(|e| format!("Couldn't read the copied picture: {e}"))?;
+    save(dir, &format!("Pasted image {}.png", now.strftime("%Y%m%d%H%M%S")), |to| {
+        img.write_to(&mut std::io::BufWriter::new(to), image::ImageFormat::Png).map_err(std::io::Error::other)
+    })
+}
+
+fn load_picture(path: &Path) -> Result<Loaded, String> {
+    let mut img = picture(path)?;
+    if img.width() > MAX_PIXELS.0 || img.height() > MAX_PIXELS.1 {
+        img = img.thumbnail(MAX_PIXELS.0, MAX_PIXELS.1);
+    }
+    let (width, height) = (img.width(), img.height());
+    Ok(Loaded::Picture { handle: Handle::from_rgba(width, height, img.into_rgba8().into_raw()), width, height })
+}
+
+/// Reads a picture, or an audio file's length.
+pub fn load(path: &Path) -> Loaded {
+    match media_kind(&path.to_string_lossy()) {
+        Some(MediaKind::Audio) => decoder(path).map(|d| Loaded::Clip(d.total_duration())),
+        _ => load_picture(path),
+    }
+    .unwrap_or_else(Loaded::Broken)
+}
+
+/// A YouTube thumbnail, fetched on first use: the only thing this app gets from the network.
+/// `path` is `<folder>/<video id>.jpg`.
+pub fn thumbnail(path: &Path) -> Loaded {
+    if !path.is_file()
+        && let Err(e) = fetch_thumbnail(path)
+    {
+        return Loaded::Broken(e);
+    }
+    load_picture(path).unwrap_or_else(Loaded::Broken)
+}
+
+fn fetch_thumbnail(path: &Path) -> Result<(), String> {
+    let id = path.file_stem().unwrap_or_default().to_string_lossy();
+    std::fs::create_dir_all(path.parent().unwrap_or(Path::new(""))).map_err(say)?;
+    let tmp = path.with_extension("jpg.tmp");
+    let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\curl.exe");
+    let mut cmd = std::process::Command::new(curl);
+    cmd.args(["--silent", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "10", "--max-filesize", "2000000", "-o"])
+        .arg(&tmp)
+        .arg(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    let got = match cmd.status() {
+        Ok(s) if s.success() => picture(&tmp).and_then(|_| std::fs::rename(&tmp, path).map_err(say)),
+        Ok(s) => Err(format!("no thumbnail ({s})")),
+        Err(e) => Err(say(e)),
+    };
+    if got.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    got
+}
+
+/// Opens a file or link in its default program.
+pub fn open(target: &OsStr) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide: Vec<u16> = target.encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    // SAFETY: both strings end in a zero and outlive the call; the other pointers may be null.
+    let code = unsafe { ShellExecuteW(0, verb.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    if code > 32 { Ok(()) } else { Err(format!("Windows couldn't open “{}”", target.to_string_lossy())) }
+}
+
+const TEXT: u32 = 13;
+const DIB: u32 = 8;
+const FILES: u32 = 15;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Paste {
+    Picture,
+    Files,
+}
+
+/// What Ctrl+V adds besides text. Text wins: Excel and Word copy a picture of it as well.
+pub fn paste_kind(text: bool, picture: bool, files: bool) -> Option<Paste> {
+    match (text, files, picture) {
+        (true, ..) => None,
+        (_, true, _) => Some(Paste::Files),
+        (_, _, true) => Some(Paste::Picture),
+        _ => None,
+    }
+}
+
+/// `paste_kind` for what's on the clipboard now.
+pub fn clipboard_kind() -> Option<Paste> {
+    let has = clipboard_win::is_format_avail;
+    paste_kind(has(TEXT), has(DIB), has(FILES))
+}
+
+pub fn clipboard_files() -> Vec<PathBuf> {
+    clipboard_win::get_clipboard(clipboard_win::formats::FileList).unwrap_or_default()
+}
+
+/// Silence: 8 kHz, mono, 16 bit.
+#[cfg(test)]
+pub(crate) fn wav(seconds: u32) -> Vec<u8> {
+    let data = seconds * 16000;
+    let mut v = b"RIFF".to_vec();
+    v.extend((36 + data).to_le_bytes());
+    v.extend(b"WAVEfmt ");
+    v.extend(16u32.to_le_bytes());
+    v.extend([1, 0, 1, 0]);
+    v.extend(8000u32.to_le_bytes());
+    v.extend(16000u32.to_le_bytes());
+    v.extend([2, 0, 16, 0]);
+    v.extend(b"data");
+    v.extend(data.to_le_bytes());
+    v.resize(44 + data as usize, 0);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(l: Loaded) -> Option<(u32, u32)> {
+        match l {
+            Loaded::Picture { width, height, .. } => Some((width, height)),
+            _ => None,
+        }
+    }
+
+    fn files(dir: &Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, |d| d.count())
+    }
+
+    #[test]
+    fn imports_are_copied_under_free_names() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("attachments");
+        let (pic, clip) = (d.path().join("pic.png"), d.path().join("clip.wav"));
+        DynamicImage::new_rgb8(3, 2).save(&pic).unwrap();
+        std::fs::write(&clip, wav(1)).unwrap();
+        assert_eq!(import(&pic, &dir).unwrap(), "pic.png");
+        assert_eq!(import(&pic, &dir).unwrap(), "pic (2).png");
+        assert_eq!(import(&clip, &dir).unwrap(), "clip.wav");
+        assert_eq!(std::fs::read(dir.join("pic (2).png")).unwrap(), std::fs::read(&pic).unwrap());
+        assert!(clip.is_file());
+    }
+
+    #[test]
+    fn bad_files_are_refused_and_leave_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("attachments");
+        for (name, bytes) in [("a.png", "not a picture"), ("b.mp3", "not a song"), ("c.png", ""), ("d.txt", "hi")] {
+            std::fs::write(d.path().join(name), bytes).unwrap();
+            assert!(import(&d.path().join(name), &dir).is_err(), "{name}");
+        }
+        assert!(import(&d.path().join("gone.mp4"), &dir).is_err());
+        assert_eq!(files(&dir), 0);
+    }
+
+    #[test]
+    fn too_large_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let big = d.path().join("big.mp4");
+        File::create(&big).unwrap().set_len(201 * 1024 * 1024).unwrap();
+        assert_eq!(import(&big, &d.path().join("a")).unwrap_err(), "That file is 201 MB; files can be up to 200 MB");
+    }
+
+    #[test]
+    fn pictures_load_scaled_and_turned() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.png");
+        DynamicImage::new_rgb8(3, 2).save(&p).unwrap();
+        assert_eq!(size(load(&p)), Some((3, 2)));
+        DynamicImage::new_rgb8(4000, 10).save(&p).unwrap();
+        assert_eq!(size(load(&p)).unwrap().0, 1720);
+        // A phone photo: the pixels lie on their side and an EXIF tag says so.
+        let mut jpg = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(30, 20).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        let mut bytes = jpg.into_inner();
+        let mut exif = vec![0xFF, 0xE1, 0, 34];
+        exif.extend(b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+        bytes.splice(2..2, exif);
+        let p = d.path().join("b.jpg");
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(size(load(&p)), Some((20, 30)));
+    }
+
+    #[test]
+    fn clips_load_with_their_length() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.wav");
+        std::fs::write(&p, wav(2)).unwrap();
+        assert!(matches!(load(&p), Loaded::Clip(Some(t)) if t == Duration::from_secs(2)));
+        let p = d.path().join("a.mp3");
+        assert!(matches!(load(&p), Loaded::Broken(_)));
+        std::fs::write(&p, "no").unwrap();
+        assert!(matches!(load(&p), Loaded::Broken(_)));
+    }
+
+    #[test]
+    fn clipboard_picture_becomes_a_png() {
+        let d = tempfile::tempdir().unwrap();
+        let mut dib = Vec::new();
+        for n in [40u32, 2, 1, 1 | 32 << 16, 3, 0, 0, 0, 0, 0, 0xff0000, 0xff00, 0xff] {
+            dib.extend(n.to_le_bytes());
+        }
+        dib.extend([1, 2, 3, 0, 4, 5, 6, 0]);
+        let now = jiff::civil::date(2026, 12, 12).at(20, 15, 1, 0);
+        assert_eq!(save_dib(&dib, d.path(), now).unwrap(), "Pasted image 20261212201501.png");
+        let img = picture(&d.path().join("Pasted image 20261212201501.png")).unwrap().to_rgb8();
+        assert_eq!(img.into_raw(), [3, 2, 1, 6, 5, 4]);
+        assert!(save_dib(b"junk", d.path(), now).is_err());
+        assert_eq!(files(d.path()), 1);
+    }
+
+    #[test]
+    fn text_wins_over_a_picture() {
+        assert_eq!(paste_kind(true, true, false), None);
+        assert_eq!(paste_kind(false, true, false), Some(Paste::Picture));
+        assert_eq!(paste_kind(false, false, true), Some(Paste::Files));
+        assert_eq!(paste_kind(false, true, true), Some(Paste::Files));
+        assert_eq!(paste_kind(false, false, false), None);
+    }
+
+    #[test]
+    fn cached_thumbnail_needs_no_network() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("aqz-KE-bpKQ.jpg");
+        DynamicImage::new_rgb8(32, 18).save(&p).unwrap();
+        assert_eq!(size(thumbnail(&p)), Some((32, 18)));
+    }
+}

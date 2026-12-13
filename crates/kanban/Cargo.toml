@@ -20,9 +20,11 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std",
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 notify = "9.0.0"
 notify-debouncer-mini = "0.8.0"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "5.5.0", features = ["std"] }
 windows-sys = { version = "0.52.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
