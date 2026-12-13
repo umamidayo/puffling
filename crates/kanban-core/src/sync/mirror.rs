@@ -1,19 +1,33 @@
 //! The app's side: the board as the server has it, and one's own changes that wait for its answer.
 use super::change::{Change, Named, Shelved, Stage, neighbours};
-use super::fit::{Refusal, Undone};
+use super::fit::{Refusal, Thing, Undone};
 use super::referee::{Answer, Numbered};
 use super::space::Space;
+use super::text::Clash;
 use crate::ids::new_id;
 use crate::model::Author;
 use crate::ops::docs::sanitize_title;
-use crate::ops::{Op, Stamp, sign};
-use crate::shelf::same;
+use crate::ops::{BoardCtx, Op, Stamp, apply_on, sign};
+use crate::shelf::{Memory, same};
 use jiff::Timestamp;
 use std::collections::HashMap;
 
 /// A number is missing, or the boards differ: fetch the whole board.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lost;
+
+/// What was on screen when someone made a change. Others' changes may have come since.
+pub struct Seen<'a> {
+    pub ctx: &'a BoardCtx,
+    /// The text of the page it writes.
+    pub page: Option<&'a str>,
+}
+
+pub struct Made {
+    pub change: Change,
+    /// Where others changed the same part since: theirs stays on the board.
+    pub clashes: Vec<(Thing, Clash)>,
+}
 
 pub struct Mirror {
     who: String,
@@ -37,7 +51,29 @@ impl Mirror {
     }
 
     /// Makes a change here, and leaves it waiting in `pending`.
-    pub fn make(&mut self, mut op: Op, by: Author, now: Timestamp) -> Result<Change, Refusal> {
+    pub fn make(&mut self, op: Op, by: Author, now: Timestamp) -> Result<Change, Refusal> {
+        self.begin(op, (None, Vec::new()), by, now).map(|m| m.change)
+    }
+
+    /// Like `make`, for a change to what was on screen.
+    /// shortcut: a title or other single value that someone changed since is replaced without saying so; the board on
+    /// screen would have to know its number.
+    pub fn make_seen(&mut self, op: Op, seen: Seen, by: Author, now: Timestamp) -> Result<Made, Refusal> {
+        let was = match (&op, seen.page) {
+            (Op::WriteDoc { title, .. }, Some(text)) => (Some(Op::WriteDoc { title: title.clone(), text: Some(text.into()) }), Vec::new()),
+            (Op::WriteDoc { .. }, None) => (None, Vec::new()),
+            _ if (&seen.ctx.board, &seen.ctx.archive) == (&self.shown.ctx.board, &self.shown.ctx.archive) => (None, Vec::new()),
+            _ => {
+                let mut ctx = seen.ctx.clone();
+                // Pages and files aren't among what was seen: those ops fail here, and start from the newest board.
+                let was = apply_on(&mut ctx, &mut Memory::default(), &op, &Stamp { by, who: Some(&self.who), now });
+                was.map_or((None, Vec::new()), |was| (was, neighbours(&op, &ctx)))
+            }
+        };
+        self.begin(op, was, by, now)
+    }
+
+    fn begin(&mut self, mut op: Op, (was, after): (Option<Op>, Vec<Option<String>>), by: Author, now: Timestamp) -> Result<Made, Refusal> {
         sign(&mut op, &Stamp { by, who: Some(&self.who), now });
         let mut names = self.shown.named(&[&op], &[]);
         let new = match &op {
@@ -50,7 +86,7 @@ impl Mirror {
             names.retain(|n| n.kind != kind || !same(&n.name, &name));
             names.push(Named { kind, name, id: new_id() });
         }
-        let change = Change { id: new_id(), op, was: None, seen: self.seq, after: Vec::new(), names, at: now, by, undoes: None, stage: Stage::Waiting };
+        let change = Change { id: new_id(), op, was, seen: self.seq, after, names, at: now, by, undoes: None, stage: Stage::Waiting };
         self.add(change, None)
     }
 
@@ -67,7 +103,7 @@ impl Mirror {
                     id: new_id(), op: u.op.clone(), was: None, seen: self.seq, after: Vec::new(),
                     names: u.names.to_vec(), at: now, by, undoes: Some(id.into()), stage: Stage::Waiting,
                 };
-                self.add(change, Some(u))
+                self.add(change, Some(u)).map(|m| m.change)
             }
             None => Err(Refusal::Invalid("there's nothing to undo".into())),
         };
@@ -77,7 +113,7 @@ impl Mirror {
         result
     }
 
-    fn add(&mut self, mut change: Change, undone: Option<Undone>) -> Result<Change, Refusal> {
+    fn add(&mut self, mut change: Change, undone: Option<Undone>) -> Result<Made, Refusal> {
         let fitted = self.shown.fit(&change, &self.who, undone)?;
         let stamp = Stamp { by: change.by, who: Some(&self.who), now: change.at };
         change.was = self.shown.play(&fitted.op, &stamp, &fitted.names).map_err(|e| self.shown.refusal(e, &self.who))?;
@@ -86,11 +122,25 @@ impl Mirror {
         change.names = self.shown.named(&ops, &fitted.names);
         change.op = fitted.op;
         self.pending.push(change.clone());
-        Ok(change)
+        Ok(Made { change, clashes: fitted.clashes })
     }
 
     /// The next numbered change, one's own included.
     pub fn hear(&mut self, n: &Numbered) -> Result<(), Lost> {
+        self.hear_all(std::slice::from_ref(n))
+    }
+
+    /// Several at once, up to the first that doesn't follow.
+    pub fn hear_all(&mut self, news: &[Numbered]) -> Result<(), Lost> {
+        let before = self.seq;
+        let heard = news.iter().try_for_each(|n| self.confirm(n));
+        if self.seq != before {
+            self.show();
+        }
+        heard
+    }
+
+    fn confirm(&mut self, n: &Numbered) -> Result<(), Lost> {
         if n.seq <= self.seq {
             return Ok(());
         }
@@ -101,10 +151,40 @@ impl Mirror {
         self.confirmed.hear(n).map_err(|_| Lost)?;
         self.seq = n.seq;
         self.log.insert(e.id.clone(), n.clone());
-        self.pending.retain(|c| c.id != e.id || c.stage == Stage::Waiting);
+        self.pending.retain(|c| c.id != e.id || matches!(c.stage, Stage::Waiting | Stage::Sent));
         self.pending.iter_mut().filter(|c| c.id == e.id).for_each(|c| c.stage = Stage::Heard);
-        self.show();
         Ok(())
+    }
+
+    /// What to send now; from then on it counts as sent. `again`: the connection is new, so also what was sent before
+    /// and had no answer.
+    pub fn to_send(&mut self, again: bool) -> Vec<Change> {
+        self.join();
+        let now = self.pending.iter_mut().filter(|c| match c.stage {
+            Stage::Waiting => true,
+            Stage::Sent | Stage::Heard => again,
+            Stage::Answered(_) => false,
+        });
+        now.map(|c| {
+            if c.stage == Stage::Waiting {
+                c.stage = Stage::Sent;
+            }
+            c.clone()
+        }).collect()
+    }
+
+    /// Makes one of the saves of a page that follow each other, as long as none was sent.
+    fn join(&mut self) {
+        let undone: Vec<String> = self.pending.iter().filter_map(|c| c.undoes.clone()).collect();
+        let mut out: Vec<Change> = Vec::new();
+        for mut c in std::mem::take(&mut self.pending) {
+            if let Some(p) = out.pop_if(|p| !undone.contains(&p.id) && follows(p, &c)) {
+                c.names.extend(p.names.into_iter().filter(|n| !c.names.iter().any(|m| (m.kind, &m.id) == (n.kind, &n.id))).collect::<Vec<_>>());
+                (c.was, c.seen) = (p.was, p.seen);
+            }
+            out.push(c);
+        }
+        self.pending = out;
     }
 
     /// The server's answer to one's own change. Gives the change back the first time, to tell about a refusal or
@@ -144,6 +224,13 @@ impl Mirror {
             }
         }
     }
+}
+
+fn follows(first: &Change, next: &Change) -> bool {
+    let saves = matches!((&first.op, &next.op), (Op::WriteDoc { title: a, text: Some(_) }, Op::WriteDoc { title: b, text: Some(_) }) if a == b);
+    let called = |n: &Named| next.names.iter().all(|m| (m.kind, &m.id) != (n.kind, &n.id) || m.name == n.name);
+    let unsent = [first, next].iter().all(|c| c.stage == Stage::Waiting && c.undoes.is_none());
+    saves && unsent && first.by == next.by && first.names.iter().all(called)
 }
 
 fn undone<'a>(pending: &'a [Change], log: &'a HashMap<String, Numbered>, id: &str) -> Option<Undone<'a>> {

@@ -51,6 +51,8 @@ pub struct Change {
 pub enum Stage {
     #[default]
     Waiting,
+    /// It may have reached the server.
+    Sent,
     /// It's on the board, but the answer with its clashes hasn't come: send it again to get that.
     Heard,
     /// The answer has come; the change itself, with this number, hasn't.

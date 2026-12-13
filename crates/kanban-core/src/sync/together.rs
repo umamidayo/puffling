@@ -2,7 +2,7 @@
 use super::Dice;
 use super::change::{Change, Named, Shelved, Stage};
 use super::fit::{Refusal, Replaced, Thing};
-use super::mirror::{Lost, Mirror};
+use super::mirror::{Lost, Mirror, Seen};
 use super::referee::{Answer, Numbered, Referee};
 use super::space::Space;
 use super::text::Clash;
@@ -951,6 +951,8 @@ fn three_people_end_up_alike() {
         let mut made: Vec<Vec<Change>> = vec![Vec::new(); 3];
         let mut settled = std::collections::HashMap::new();
         let mut told: Vec<String> = Vec::new();
+        // What each person's screen shows, which can lag behind.
+        let mut screens: Vec<_> = r.people.iter().map(|p| p.shown.ctx.clone()).collect();
         for n in 0..20_000 {
             let w = d.roll(3);
             let over = n >= 200;
@@ -963,7 +965,12 @@ fn three_people_end_up_alike() {
                     let by = if d.roll(4) == 0 { Author::Claude } else { Author::User };
                     let whose = d.roll(3);
                     let change = match op {
-                        Some(op) => r.people[w].make(op, by, now()),
+                        Some(op) => {
+                            if d.roll(2) == 0 {
+                                screens[w] = r.people[w].shown.ctx.clone();
+                            }
+                            r.people[w].make_seen(op, seen(&screens[w], None), by, now()).map(|m| m.change)
+                        }
                         None => one(&mut d, &made[whose]).map_or(Err(Refusal::NotShared), |c| r.people[w].undo(&c.id, by, now())),
                     };
                     if let Ok(c) = change {
@@ -1031,4 +1038,126 @@ fn three_people_end_up_alike() {
     }
     assert!(counted > 5_000 && refusals > 100, "{counted} counted, {refusals} refused");
     assert!(rounds > 100 || t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+}
+
+fn seen<'a>(r: &'a crate::ops::BoardCtx, page: Option<&'a str>) -> Seen<'a> {
+    Seen { ctx: r, page }
+}
+
+#[test]
+fn a_drop_goes_after_the_card_it_was_dropped_after() {
+    let mut r = room();
+    let todo = r.col(0);
+    r.make(ROBIN, add(&todo, 2, "c"));
+    r.send(ROBIN);
+    let screen = r.people[ROBIN].shown.ctx.clone();
+    r.make(SAM, add(&todo, 0, "new"));
+    r.send(SAM);
+    r.people[ROBIN].make_seen(to("c", &todo, 1), seen(&screen, None), Author::User, now()).unwrap();
+    r.send(ROBIN).into_iter().for_each(smooth);
+    assert_eq!(r.column(0), ["new", "a", "c", "b"]);
+    r.alike();
+}
+
+#[test]
+fn tags_added_since_stay() {
+    let mut r = room();
+    r.make(ROBIN, tags("a", &["x"]));
+    r.send(ROBIN);
+    let screen = r.people[ROBIN].shown.ctx.clone();
+    r.make(SAM, tags("a", &["x", "y"]));
+    r.send(SAM);
+    r.people[ROBIN].make_seen(tags("a", &["x", "z"]), seen(&screen, None), Author::User, now()).unwrap();
+    r.send(ROBIN);
+    assert_eq!(r.card("a").tags, ["x", "y", "z"]);
+    r.alike();
+}
+
+#[test]
+fn a_save_merges_with_what_came_since() {
+    let mut r = room();
+    let before = "one\n\ntwo\n\nthree\n";
+    r.make(SAM, write("Guide", "ONE\n\ntwo\n\nthree\n"));
+    r.send(SAM);
+    let screen = r.people[ROBIN].shown.ctx.clone();
+    let made = r.people[ROBIN].make_seen(write("Guide", "one\n\nTWO\n\nthree\n"), seen(&screen, Some(before)), Author::User, now()).unwrap();
+    assert!(made.clashes.is_empty());
+    assert_eq!(r.people[ROBIN].shown.shelf.page("Guide").unwrap(), "ONE\n\nTWO\n\nthree\n");
+    let made = r.people[ROBIN].make_seen(write("Guide", "mine\n\nTWO\n\nthree\n"), seen(&screen, Some(before)), Author::User, now()).unwrap();
+    assert_eq!(made.clashes.iter().map(|c| c.1.mine.trim()).collect::<Vec<_>>(), ["mine"]);
+    assert_eq!(r.people[ROBIN].shown.shelf.page("Guide").unwrap(), "ONE\n\nTWO\n\nthree\n");
+}
+
+#[test]
+fn saves_that_wait_are_joined() {
+    let mut r = room();
+    let texts = |p: &[Change]| p.iter().map(|c| if let Op::WriteDoc { text: Some(t), .. } = &c.op { t.clone() } else { "-".into() }).collect::<Vec<_>>();
+    for t in ["1\n", "2\n", "3\n"] {
+        r.make(ROBIN, write("Guide", t));
+    }
+    let last = r.people[ROBIN].pending[2].id.clone();
+    let sent = r.people[ROBIN].to_send(false);
+    assert_eq!((texts(&sent), &sent[0].id), (vec!["3\n".into()], &last));
+    assert!(matches!(&sent[0].was, Some(Op::WriteDoc { text: Some(t), .. }) if t.starts_with("one")));
+    assert_eq!(r.people[ROBIN].pending.len(), 1);
+    // It's on its way, so the next one stands by itself.
+    r.make(ROBIN, write("Guide", "4\n"));
+    assert_eq!(texts(&r.people[ROBIN].to_send(false)), ["4\n"]);
+    // Something in between, another page, and an undo keep them apart.
+    let a = r.make(ROBIN, write("Guide", "5\n"));
+    r.undo(ROBIN, &a);
+    r.make(ROBIN, write("Guide", "6\n"));
+    r.make(ROBIN, title("a", "x"));
+    r.make(ROBIN, write("Guide", "7\n"));
+    r.make(ROBIN, write("Plan", "8\n"));
+    assert_eq!(texts(&r.people[ROBIN].to_send(false)), ["5\n", "4\n", "6\n", "-", "7\n", "8\n"]);
+    r.send(ROBIN).into_iter().for_each(smooth);
+    assert_eq!((r.page("Guide"), r.page("Plan")), ("7\n".into(), "8\n".into()));
+    r.alike();
+}
+
+#[test]
+fn a_new_page_saved_twice_is_one_new_page() {
+    let mut r = room();
+    r.make(ROBIN, write("Notes", "a\n"));
+    r.make(ROBIN, write("Notes", "a\n\nb [[Guide]]\n"));
+    assert_eq!(r.people[ROBIN].to_send(false).len(), 1);
+    r.send(ROBIN).into_iter().for_each(smooth);
+    assert_eq!(r.page("Notes"), "a\n\nb [[Guide]]\n");
+    r.alike();
+}
+
+#[test]
+fn sent_again_after_a_cut() {
+    let mut r = room();
+    let c = r.make(ROBIN, title("a", "x"));
+    let robin = &mut r.people[ROBIN];
+    assert_eq!(robin.to_send(false).len(), 1);
+    assert_eq!(robin.to_send(false).len(), 0);
+    assert_eq!(robin.to_send(true).iter().map(|c| &c.id).collect::<Vec<_>>(), [&c.id]);
+    // It came back, but not its answer.
+    let Answer::Done { numbered, .. } = r.server.take(c.clone(), WHO[ROBIN], now()) else { panic!() };
+    let robin = &mut r.people[ROBIN];
+    robin.hear(&numbered).unwrap();
+    assert_eq!((robin.to_send(false).len(), robin.to_send(true).len()), (0, 1));
+}
+
+#[test]
+fn heard_together_is_heard_one_by_one() {
+    let mut r = room();
+    r.make(ROBIN, tags("a", &["r"]));
+    let news: Vec<Numbered> = ["1", "2", "3", "4"].iter().map(|t| {
+        let c = r.make(SAM, title("a", t));
+        let Answer::Done { numbered, .. } = r.server.take(c, WHO[SAM], now()) else { panic!() };
+        *numbered
+    }).collect();
+    let robin = &r.people[ROBIN];
+    let again = || Mirror::open("robin", robin.confirmed.clone(), 0, robin.pending.clone());
+    let (mut one, mut all) = (again(), again());
+    news.iter().for_each(|n| one.hear(n).unwrap());
+    all.hear_all(&news).unwrap();
+    assert_eq!((one.shown.checksum(), one.seq, one.pending.len()), (all.shown.checksum(), all.seq, all.pending.len()));
+    let mut gap = again();
+    assert_eq!(gap.hear_all(&[news[0].clone(), news[2].clone()]), Err(Lost));
+    assert_eq!((gap.seq, gap.shown.ctx.board.find_card("a").map(|(c, k)| gap.shown.ctx.board.columns[c].cards[k].title.clone())), (1, Some("1".into())));
 }
