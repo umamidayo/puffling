@@ -158,6 +158,8 @@ pub struct Prefs {
     pub notify: NotifyPrefs,
     pub boards_panel: PanelPrefs,
     pub activity_panel: PanelPrefs,
+    /// Docs fold the boards list, unless it was opened there.
+    pub boards_open_in_docs: bool,
 }
 
 impl Default for Prefs {
@@ -174,6 +176,7 @@ impl Default for Prefs {
             notify: NotifyPrefs::default(),
             boards_panel: PanelPrefs { right: false, width: 200.0, folded: false },
             activity_panel: PanelPrefs { right: true, width: 340.0, folded: false },
+            boards_open_in_docs: false,
         }
     }
 }

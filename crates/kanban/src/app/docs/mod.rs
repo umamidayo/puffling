@@ -7,9 +7,11 @@ pub mod pages;
 pub mod spans;
 pub mod toolbar;
 
+use super::anim::Glide;
+use super::menus::MenuId;
 use super::{App, BoardTab, Message, Modal, blocking};
 use crate::code::{self, Lang};
-use crate::media::{self, Loaded, Paste};
+use crate::media::{self, Loaded, Paste, Shape};
 use iced::Task;
 use kanban_core::model::Author;
 use kanban_core::markdown::{self, Kind, MediaKind, embed_file, media_kind, youtube_id};
@@ -38,14 +40,44 @@ pub struct State {
     /// Pictures, clips and thumbnails on the open page, by path. `None` while loading.
     pub media: HashMap<PathBuf, Option<Loaded>>,
     pub audio: Option<audio::Playing>,
-    /// The seek bar being dragged: which clip, and where to (seconds).
+    /// The shape being dragged along: which clip, and where to (seconds).
     pub scrub: Option<(PathBuf, f32)>,
+    /// The shapes of the sounds seen so far, kept while the app runs. `None` while it's worked out, or
+    /// when it can't be.
+    pub shapes: HashMap<PathBuf, Option<Shape>>,
+    /// The page is moved aside, so the list shows.
+    pub list_open: bool,
+    /// The light in the list on its way to the open page, in rows. `None`: no page is open.
+    pub lit: Option<Glide>,
 }
 
 impl State {
     /// Windows names ignore case.
     pub fn has_file(&self, name: &str) -> bool {
         self.files.iter().any(|f| f.eq_ignore_ascii_case(name))
+    }
+
+    /// For another board: only the sounds' shapes are still good.
+    pub fn fresh(&mut self) -> State {
+        State { shapes: std::mem::take(&mut self.shapes), ..State::default() }
+    }
+
+    /// How long a sound is: what the file says, or else what playing it through showed.
+    pub fn length(&self, path: &Path) -> Option<Duration> {
+        match self.media.get(path) {
+            Some(Some(Loaded::Clip(t))) => t.or_else(|| Some(self.shapes.get(path)?.as_ref()?.length)),
+            _ => None,
+        }
+    }
+
+    /// Sends the light in the list to the open page.
+    pub fn follow(&mut self, now: Instant) {
+        let row = self.open.as_ref().and_then(|e| self.pages.iter().position(|p| *p == e.title));
+        self.lit = row.map(|r| {
+            let mut g = self.lit.unwrap_or_default();
+            g.go(r as f32, if self.lit.is_some() { 200 } else { 0 }, now);
+            g
+        });
     }
 }
 
@@ -57,6 +89,8 @@ fn thumb_path(docs_dir: &Path, id: &str) -> PathBuf {
 pub enum Msg {
     Open(String),
     New,
+    /// Moves the page aside, or back over the list.
+    List(bool),
     StartRename(String),
     RenameInput(String),
     CommitRename,
@@ -81,6 +115,7 @@ pub enum Msg {
     /// A media file was copied into `dir` for the page `title`; `spot` is where the typing was at the start.
     Imported { title: String, dir: PathBuf, spot: editor::Spot, result: Result<String, String> },
     Loaded(PathBuf, Loaded),
+    Shaped(PathBuf, Option<Shape>),
     /// Opens an attachment, or a YouTube link, outside the app.
     OpenFile(String),
     OpenLink(String),
@@ -123,6 +158,7 @@ impl App {
         // Thumbnails aren't in the list and stay.
         let d = &mut self.docs;
         d.media.retain(|p, m| p.parent() != Some(&dir) || !matches!(m, Some(Loaded::Broken(_))) && p.file_name().is_some_and(|n| d.files.iter().any(|f| f.eq_ignore_ascii_case(&n.to_string_lossy()))));
+        d.shapes.retain(|p, _| p.parent() != Some(&dir) || p.file_name().is_some_and(|n| d.files.iter().any(|f| f.eq_ignore_ascii_case(&n.to_string_lossy()))));
         let Some(open) = &mut self.docs.open else { return };
         let dirty = open.dirty_at.is_some();
         if !self.docs.pages.contains(&open.title) {
@@ -226,6 +262,15 @@ impl App {
                 },
                 _ => continue,
             };
+            if b.kind == Kind::Embed && media_kind(&path.to_string_lossy()) == Some(MediaKind::Audio) && !self.docs.shapes.contains_key(&path) {
+                self.docs.shapes.insert(path.clone(), None);
+                let from = path.clone();
+                // shortcut: a very long recording is read to its end even if its page is closed meanwhile; stop it then once that is noticeable.
+                tasks.push(Task::perform(blocking(move || media::shape(&from).ok()), {
+                    let path = path.clone();
+                    move |s| msg(Msg::Shaped(path.clone(), s.flatten()))
+                }));
+            }
             if !self.docs.media.contains_key(&path) {
                 self.docs.media.insert(path.clone(), None);
                 let from = path.clone();
@@ -302,7 +347,12 @@ impl App {
                 }
                 self.tab = BoardTab::Docs;
                 self.menu = None;
+                self.docs.list_open = false;
                 self.open_doc(&title);
+            }
+            Msg::List(open) => {
+                self.docs.list_open = open;
+                self.docs.delete_ask = None;
             }
             Msg::New => {
                 if !self.leave_doc() {
@@ -310,6 +360,7 @@ impl App {
                 }
                 let name = free_name(&self.docs.pages, "Untitled");
                 if self.run_op(Op::WriteDoc { title: name.clone(), text: Some(String::new()) }).is_some() {
+                    self.docs.list_open = false;
                     self.open_doc(&name);
                 }
             }
@@ -355,7 +406,18 @@ impl App {
             Msg::Editor(m) => {
                 let asks_link = matches!(m, editor::Msg::LinkAsk(_));
                 if let Some(open) = &mut self.docs.open {
+                    let was = open.slash;
                     let focus = open.update(m);
+                    // `/` on an empty line opens its menu; typing on closes it.
+                    if open.slash != was {
+                        let slash = open.slash.map(|i| MenuId::Doc(toolbar::Menu::Slash(i)));
+                        if let Some(id) = slash {
+                            return self.open_menu(id);
+                        } else if matches!(&self.menu, Some(o) if matches!(o.id, MenuId::Doc(toolbar::Menu::Slash(_)))) {
+                            self.menu = None;
+                        }
+                    }
+                    let Some(open) = &mut self.docs.open else { return Task::none() };
                     if asks_link && open.link.is_some() {
                         return iced::widget::operation::focus(editor::LINK_ID);
                     }
@@ -407,7 +469,9 @@ impl App {
                 }
             }
             Msg::PickFile(media) => {
-                let Some(title) = self.docs.open.as_ref().map(|e| e.title.clone()) else { return Task::none() };
+                let Some(open) = &mut self.docs.open else { return Task::none() };
+                open.clear_slash();
+                let title = open.title.clone();
                 let dialog = rfd::AsyncFileDialog::new();
                 let dialog = if media {
                     dialog.set_title("Choose a picture, video or audio file").add_filter("Pictures, video and audio", &markdown::MEDIA_EXTENSIONS)
@@ -455,6 +519,9 @@ impl App {
                     *waiting = Some(loaded);
                 }
             }
+            Msg::Shaped(path, shape) => {
+                self.docs.shapes.insert(path, shape);
+            }
             Msg::OpenFile(name) => {
                 let path = self.ctx.as_ref().filter(|_| self.docs.has_file(&name) && media_kind(&name).is_some()).map(|c| files_dir(&c.docs_dir).join(&name));
                 match path.map(|p| media::open(p.as_os_str())) {
@@ -477,10 +544,7 @@ impl App {
             Msg::Scrub(path, at) => self.docs.scrub = Some((path, at)),
             Msg::ScrubDone => {
                 let Some((path, at)) = self.docs.scrub.take() else { return Task::none() };
-                let total = match self.docs.media.get(&path) {
-                    Some(Some(Loaded::Clip(t))) => *t,
-                    _ => None,
-                };
+                let total = self.docs.length(&path);
                 let paused = self.docs.audio.as_ref().is_some_and(|a| a.path == path && a.paused());
                 self.play(&path, audio::seek_target(at, total), paused);
             }
@@ -499,6 +563,8 @@ impl App {
                 if self.docs.open.as_ref().is_some_and(|e| e.title == title) {
                     self.docs.open = None;
                 }
+                // With no page left to read, the others are what's wanted.
+                self.docs.list_open = true;
                 self.run_op(Op::WriteDoc { title, text: None });
             }
         }
@@ -510,7 +576,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::test_app;
-    use crate::app::{BoardTab, Message};
+    use crate::app::{App, BoardTab, Message};
     use kanban_core::ops::Op;
 
     fn write(app: &mut crate::app::App, title: &str, text: &str) {
@@ -990,5 +1056,116 @@ mod tests {
         let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, spot, result: Ok("a.png".into()) }));
         let open = app.docs.open.as_ref().unwrap();
         assert_eq!((open.focus, open.link.is_some()), (Some(0), true));
+    }
+
+    fn see(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view())
+    }
+
+    /// Does what a click (or whatever `act` does) on the screen asks for.
+    fn act(app: &mut App, act: impl FnOnce(&mut iced_test::Simulator<'_, Message>)) {
+        let mut ui = see(app);
+        act(&mut ui);
+        for m in ui.into_messages().collect::<Vec<_>>() {
+            let _ = app.update(m);
+        }
+    }
+
+    #[test]
+    fn the_list_is_under_the_page() {
+        crate::app::anim::set_on(false);
+        let (_d, mut app) = test_app();
+        write(&mut app, "One", "1");
+        write(&mut app, "Two", "2");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        assert!(app.docs.list_open, "nothing is open yet, so it shows the pages");
+        act(&mut app, |ui| drop(ui.click("Two").unwrap()));
+        assert_eq!(app.docs.open.as_ref().map(|e| e.title.as_str()), Some("Two"));
+        assert!(!app.docs.list_open && see(&app).find("New page").is_err(), "picking a page slides it back");
+        assert_eq!(app.docs.lit.map(|l| l.target()), Some(1.0));
+        act(&mut app, |ui| drop(ui.click(iced::widget::Id::new(crate::widgets::aside::HANDLE)).unwrap()));
+        assert!(app.docs.list_open && see(&app).find("New page").is_ok());
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
+        assert!(!app.docs.list_open);
+        let _ = app.update(Message::Docs(Msg::AskDelete("Two".into())));
+        let _ = app.update(Message::Docs(Msg::Delete));
+        assert!(app.docs.list_open && app.docs.lit.is_none());
+        crate::app::anim::set_on(true);
+    }
+
+    fn press(app: &mut App, m: editor::Msg) {
+        let _ = app.update(msg(Msg::Editor(m)));
+    }
+
+    #[test]
+    fn a_slash_opens_the_round_choices() {
+        use iced::widget::text_editor::{Action, Edit};
+        let (_d, mut app) = test_app();
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        let _ = app.update(Message::Docs(Msg::New));
+        let slash = MenuId::Doc(toolbar::Menu::Slash(0));
+        press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Insert('/'))));
+        assert!(app.menu_open(&slash));
+        let names: Vec<_> = app.menu_groups(&slash).into_iter().flat_map(|g| g.strips).map(|s| s.label).collect();
+        assert!(names.len() == 13 && names.contains(&"Code file".into()) && names.contains(&"Media file".into()), "{names:?}");
+        press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Insert('x'))));
+        assert!(app.menu.is_none(), "typing on closes it");
+        press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Backspace)));
+        assert!(app.menu_open(&slash));
+        act(&mut app, |ui| drop(ui.click("Warning").unwrap()));
+        let b = &app.docs.open.as_ref().unwrap().page.blocks[0];
+        assert!(matches!(b.kind, Kind::Callout { kind: markdown::CalloutKind::Warning, .. }) && b.text.is_empty() && app.menu.is_none(), "{b:?}");
+        // The box's badge changes its kind.
+        let badge = MenuId::Doc(toolbar::Menu::Box(0));
+        let _ = app.update(Message::Menu(crate::app::menus::Msg::Toggle(badge.clone())));
+        assert_eq!(app.menu_groups(&badge)[0].strips.iter().map(|s| s.on).collect::<Vec<_>>(), [true, false, false, false]);
+        act(&mut app, |ui| drop(ui.click("Danger").unwrap()));
+        assert!(matches!(app.docs.open.as_ref().unwrap().page.blocks[0].kind, Kind::Callout { kind: markdown::CalloutKind::Danger, .. }));
+        // Turned into plain text, it has no badge and no menu.
+        press(&mut app, editor::Msg::SetKind(0, Kind::Text));
+        assert!(app.menu_groups(&badge)[0].strips.is_empty());
+    }
+
+    #[test]
+    fn selecting_text_shows_the_bar() {
+        use iced::widget::text_editor::{Action, Motion};
+        let bar = || iced::widget::Id::new(toolbar::BAR);
+        let (_d, mut app) = test_app();
+        write(&mut app, "P", "some words\n\n```\ncode\n```\n");
+        let _ = app.update(Message::Docs(Msg::Open("P".into())));
+        press(&mut app, editor::Msg::Edit(0, Action::Move(Motion::DocumentStart)));
+        assert!(see(&app).find(bar()).is_err());
+        press(&mut app, editor::Msg::Edit(0, Action::Select(Motion::WordRight)));
+        let at = see(&app).find(bar()).unwrap().bounds();
+        assert!(at.x > 0.0 && at.x + at.width < app.size.width, "{at:?}");
+        act(&mut app, |ui| drop(ui.click("B").unwrap()));
+        let open = app.docs.open.as_ref().unwrap();
+        assert_eq!(open.page.blocks[0].spans, vec![markdown::Span { range: 0..4, style: markdown::Style::Bold }]);
+        assert!(see(&app).find(bar()).is_ok(), "it stays for the next change");
+        // A click somewhere else takes it away.
+        let mut ui = see(&app);
+        ui.point_at(iced::Point::new(700.0, 600.0));
+        ui.simulate(iced_test::simulator::click());
+        assert!(ui.find(bar()).is_err());
+        drop(ui);
+        // Code has only the kinds.
+        press(&mut app, editor::Msg::Edit(1, Action::SelectAll));
+        assert!(see(&app).find(bar()).is_ok() && see(&app).find("B").is_err());
+    }
+
+    #[test]
+    fn a_sound_without_a_length_gets_it_from_its_shape() {
+        let (_d, mut app) = test_app();
+        let path = PathBuf::from("x.mp3");
+        app.docs.media.insert(path.clone(), Some(Loaded::Clip(None)));
+        assert_eq!(app.docs.length(&path), None);
+        let shape = Shape { bars: vec![1.0; media::BARS], length: Duration::from_secs(9) };
+        let _ = app.update(msg(Msg::Shaped(path.clone(), Some(shape.clone()))));
+        assert_eq!(app.docs.length(&path), Some(Duration::from_secs(9)));
+        app.docs.media.insert(path.clone(), Some(Loaded::Clip(Some(Duration::from_secs(8)))));
+        assert_eq!(app.docs.length(&path), Some(Duration::from_secs(8)), "what the file says goes first");
+        // Opening another board keeps the shapes.
+        crate::app::tests::new_board(&mut app);
+        assert_eq!(app.docs.shapes.get(&path), Some(&Some(shape)));
     }
 }

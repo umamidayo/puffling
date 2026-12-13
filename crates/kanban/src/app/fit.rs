@@ -22,11 +22,6 @@ impl App {
     pub fn tight(&self) -> bool {
         Self::under(self.size.width, 1100.0)
     }
-
-    /// Docs show the page list above the page instead of beside it.
-    pub fn docs_stacked(&self) -> bool {
-        Self::under(self.main_width(), 700.0)
-    }
 }
 
 #[cfg(test)]
@@ -302,6 +297,31 @@ mod tests {
         let _ = app.update(Message::Tab(BoardTab::Docs));
         let _ = app.update(Message::Docs(docs::Msg::New));
         shot(&mut app, "docs");
+        // A fuller page: boxes, code, a sound, and what pops up over it.
+        let files = kanban_core::ops::files::files_dir(&app.ctx.as_ref().unwrap().docs_dir);
+        std::fs::create_dir_all(&files).unwrap();
+        for f in ["walkthrough.mp3", "harbour.mp4"] {
+            std::fs::write(files.join(f), b"x").unwrap();
+        }
+        let page = "Read this before the trip. The **morning** train is the cheapest.\n\n## Before you leave\n\n- Passports\n- Tickets\n\n> [!tip] Seats\n> Book on the left side for the view.\n\n> [!warning] Luggage\n> Only one large bag each.\n\n```powershell\nGet-Date\n```\n\n![[walkthrough.mp3]]\n\n![[harbour.mp4]]\n\n---\n\nhttps://youtu.be/dQw4w9WgXcQ\n";
+        app.run_op(kanban_core::ops::Op::WriteDoc { title: "Trip guide".into(), text: Some(page.into()) }).unwrap();
+        let _ = app.update(Message::Docs(docs::Msg::Open("Trip guide".into())));
+        let sound = files.join("walkthrough.mp3");
+        let _ = app.update(Message::Docs(docs::Msg::Loaded(sound.clone(), crate::media::Loaded::Clip(None))));
+        let bars = (0..crate::media::BARS).map(|i| 0.3 + 0.7 * (i as f32 * 0.7).sin().abs()).collect();
+        let _ = app.update(Message::Docs(docs::Msg::Shaped(sound.clone(), Some(crate::media::Shape { bars, length: std::time::Duration::from_secs(200) }))));
+        let _ = app.update(Message::Docs(docs::Msg::Scrub(sound, 70.0)));
+        shot(&mut app, "page");
+        let edit = |i, a| Message::Docs(docs::Msg::Editor(docs::editor::Msg::Edit(i, a)));
+        use iced::widget::text_editor::{Action, Edit as E, Motion};
+        let _ = app.update(edit(0, Action::Select(Motion::DocumentEnd)));
+        shot(&mut app, "page-bar");
+        let _ = app.update(Message::Docs(docs::Msg::List(true)));
+        shot(&mut app, "page-list");
+        let _ = app.update(Message::Docs(docs::Msg::Open("Untitled".into())));
+        let _ = app.update(edit(0, Action::Edit(E::Insert('/'))));
+        shot(&mut app, "page-slash");
+        app.menu = None;
         let _ = app.update(Message::Tab(BoardTab::Board));
         app.prefs.text_size = 15;
         app.apply_look();

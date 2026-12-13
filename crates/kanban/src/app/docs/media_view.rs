@@ -4,9 +4,11 @@ use super::editor::{self, block_id, boxed};
 use super::{Msg, msg, thumb_path};
 use crate::app::{App, Message};
 use crate::icons;
-use crate::media::Loaded;
+use crate::media::{BARS, Loaded};
 use crate::theme::{self, SEMIBOLD, SOFT, tok, ts};
-use iced::widget::{Space, button, column, container, image, mouse_area, row, slider, text, text_input};
+use crate::widgets::bars::{Bars, bars};
+use crate::widgets::live::{glyph, live};
+use iced::widget::{Space, button, column, container, image, mouse_area, row, text, text_input};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::markdown::{Block, Kind, MediaKind, embed_file, media_kind, youtube_id};
 use kanban_core::ops::files::files_dir;
@@ -24,7 +26,7 @@ fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
 /// A one-line box: an icon, what it is, and ×.
 fn strip<'a>(i: usize, icon: &str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let line = row![icons::ui(icon, 18.0, SOFT), container(body).width(Fill), remove(i)].spacing(10).align_y(Alignment::Center);
-    container(line).padding([10, 12]).width(Fill).style(boxed(tok().panel, tok().line)).into()
+    container(line).padding([10, 12]).width(Fill).style(boxed).into()
 }
 
 /// A card that opens something outside the app, by its button or a click anywhere on it.
@@ -37,7 +39,7 @@ fn card<'a>(i: usize, art: Element<'a, Message>, title: &'a str, note: &'a str, 
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let card = container(line).padding([10, 12]).width(Fill).style(boxed(tok().panel, tok().line));
+    let card = container(line).padding([10, 12]).width(Fill).style(boxed);
     mouse_area(card).on_press(msg(open)).interaction(mouse::Interaction::Pointer).into()
 }
 
@@ -65,30 +67,49 @@ pub fn view<'a>(app: &'a App, i: usize, b: &'a Block) -> Element<'a, Message> {
         ]
         .spacing(2)
         .into(),
-        Some(Some(Loaded::Clip(length))) => player(app, i, name, files_dir(&ctx.docs_dir).join(name), *length),
+        Some(Some(Loaded::Clip(_))) => player(app, i, name, files_dir(&ctx.docs_dir).join(name)),
         Some(Some(Loaded::Broken(e))) => strip(i, "triangle-alert", muted(format!("Couldn't read “{name}”: {e}"))),
         _ => strip(i, "image", muted("Loading…")),
     }
 }
 
-fn player<'a>(app: &'a App, i: usize, name: &'a str, path: PathBuf, length: Option<Duration>) -> Element<'a, Message> {
+fn player<'a>(app: &'a App, i: usize, name: &'a str, path: PathBuf) -> Element<'a, Message> {
     let clip = app.docs.audio.as_ref().filter(|a| a.path == path);
     let playing = clip.is_some_and(|a| !a.paused());
+    let length = app.docs.length(&path);
     let dragged = app.docs.scrub.as_ref().filter(|s| s.0 == path).map(|s| s.1);
     let at = dragged.unwrap_or_else(|| clip.map_or(0.0, |a| a.position().as_secs_f32()));
     let shown = clock(Duration::try_from_secs_f32(at).unwrap_or_default());
-    let toggle = button(icons::ui(if playing { "pause" } else { "play" }, 16.0, tok().text)).padding(8).style(theme::choice(tok().accent, true)).on_press(msg(Msg::Play(path.clone())));
-    // An MP3 can play on past the length it states.
-    let bar = length.map(|t| slider(0.0..=t.as_secs_f32(), at.min(t.as_secs_f32()), move |v| msg(Msg::Scrub(path.clone(), v))).step(0.1_f32).on_release(msg(Msg::ScrubDone)));
-    let time = muted(length.map_or(shown.clone(), |t| format!("{shown} / {}", clock(t))));
+    let time = muted(length.map_or(shown.clone(), |t| format!("{shown} / {}", clock(t)))).wrapping(text::Wrapping::None);
+    let (d, g) = (ts(44.0), glyph(if playing { "pause" } else { "play" }));
+    let toggle = live(Space::new().width(d).height(d), move |p, l| {
+        // It gives a little when clicked.
+        let give = l.click.map_or(0.0, |s| ((s / 0.17).min(1.0) * std::f32::consts::PI).sin() * 0.12);
+        let at = p.bounds.center();
+        p.circle(at, d * (1.0 + 0.06 * l.hover - give), tok().accent);
+        p.icon(&g, at, d * 0.42, theme::on(tok().accent), 0.0);
+    })
+    .after_click(0.17, false)
+    .on_press(msg(Msg::Play(path.clone())));
+    let shape = app.docs.shapes.get(&path).and_then(|s| s.as_ref());
+    let total = length.map_or(0.0, |t| t.as_secs_f32());
+    let wave = Bars {
+        heights: shape.map_or_else(|| vec![0.35; BARS], |s| s.bars.clone()),
+        // A file can play on past the length it states.
+        value: if total > 0.0 { (at / total).min(1.0) } else { 0.0 },
+        standing: false,
+        set: (total > 0.0).then(|| Box::new(move |v: f32| msg(Msg::Scrub(path.clone(), v * total))) as Box<dyn Fn(f32) -> Message>),
+        done: msg(Msg::ScrubDone),
+    };
+    let name = container(text(name).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true);
     let line = row![
         toggle,
-        column![text(name).size(ts(13.0)), row![bar, time].spacing(10).align_y(Alignment::Center)].spacing(4).width(Fill),
+        column![row![name, time].spacing(10).align_y(Alignment::Center), bars(wave, 46.0)].spacing(2).width(Fill),
         remove(i),
     ]
-    .spacing(12)
+    .spacing(14)
     .align_y(Alignment::Center);
-    container(line).padding([10, 12]).width(Fill).style(boxed(tok().panel, tok().line)).into()
+    container(line).padding([12, 14]).width(Fill).style(boxed).into()
 }
 
 fn youtube_input<'a>(i: usize, typed: &'a str) -> Element<'a, Message> {

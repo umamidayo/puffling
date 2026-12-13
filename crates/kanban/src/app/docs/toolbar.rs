@@ -1,11 +1,15 @@
-//! The editor toolbar (block style, B / I / code, Insert) and the `/` menu.
+//! What changes a page's look: the bar over selected text, the round choices of `/`, and a box's badge.
 use super::editor::{Editor, Msg};
+use super::spans::byte_range;
 use crate::app::menus::{self, MenuId};
 use crate::app::{App, Message};
-use crate::theme::{self, MONO, SEMIBOLD, resolve, tok, ts};
-use crate::widgets::controls::{Badge, Strip, strip};
-use iced::widget::{button, column, row, text};
-use iced::{Alignment, Color, Element, Font, font};
+use crate::theme::{self, SEMIBOLD, alpha, mix, resolve, tok, ts};
+use crate::widgets::above::above;
+use crate::widgets::controls::{Badge, Strip, tip};
+use crate::widgets::live::{glyph, live};
+use crate::widgets::popup::At;
+use iced::widget::{Space, container, row, text, tooltip};
+use iced::{Alignment, Color, Element, Font, Point, Rectangle, Size, font};
 use kanban_core::markdown::{CalloutKind, Kind, Style};
 
 fn emsg(m: Msg) -> Message {
@@ -29,7 +33,7 @@ pub fn choices() -> Vec<Choice> {
         Choice("Danger", callout(CalloutKind::Danger)),
         Choice("Code", Kind::Code { lang: String::new(), file: None }),
         Choice("Divider", Kind::Divider),
-        Choice("YouTube link", Kind::YouTube),
+        Choice("YouTube", Kind::YouTube),
     ]
 }
 
@@ -42,12 +46,7 @@ fn current(kind: &Kind) -> Option<Choice> {
     })
 }
 
-/// The block being typed in, if its style can change.
-fn focused(e: &Editor) -> Option<usize> {
-    e.focus.filter(|f| e.page.blocks.get(*f).is_some_and(|b| super::editor::editable(&b.kind)))
-}
-
-fn look(kind: &Kind) -> (&'static str, Color) {
+pub fn look(kind: &Kind) -> (&'static str, Color) {
     let t = tok();
     match kind {
         Kind::Heading => ("heading-1", t.accent),
@@ -66,57 +65,118 @@ fn look(kind: &Kind) -> (&'static str, Color) {
     }
 }
 
-/// The Style menu (or the Insert menu) as label, icon, color, chosen, message.
-pub fn strips(e: &Editor, insert: bool) -> Vec<(&'static str, &'static str, Color, bool, Message)> {
-    let focus = focused(e);
-    let now = focus.filter(|_| !insert).and_then(|f| current(&e.page.blocks[f].kind));
+/// What a menu of round choices is for; the number is the block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Menu {
+    /// `/` on an empty line: everything a line can become.
+    Slash(usize),
+    /// The bar's "More kinds".
+    Kind(usize),
+    /// The badge of a Tip, Warning, Note or Danger box.
+    Box(usize),
+}
+
+/// The menu's choices; none once its block is something else.
+pub fn strips(e: &Editor, menu: Menu) -> Vec<Strip<Message>> {
+    let (Menu::Slash(i) | Menu::Kind(i) | Menu::Box(i)) = menu;
+    let Some(b) = e.page.blocks.get(i) else { return Vec::new() };
+    let boxed = matches!(b.kind, Kind::Callout { .. });
+    if matches!(menu, Menu::Slash(_)) && e.slash != Some(i) || matches!(menu, Menu::Box(_)) && !boxed || !super::editor::editable(&b.kind) {
+        return Vec::new();
+    }
+    let now = current(&b.kind);
     let mut v: Vec<_> = choices()
         .into_iter()
-        .filter(|c| insert || !matches!(c.1, Kind::Divider | Kind::YouTube))
+        .filter(|c| match menu {
+            Menu::Slash(_) => true,
+            Menu::Kind(_) => !matches!(c.1, Kind::Divider | Kind::YouTube),
+            Menu::Box(_) => matches!(c.1, Kind::Callout { .. }),
+        })
         .map(|c| {
             let (icon, color) = look(&c.1);
-            let m = match focus {
-                Some(f) if !insert => Msg::SetKind(f, c.1.clone()),
-                _ => Msg::Insert(c.1.clone()),
-            };
-            (c.0, icon, color, now.as_ref() == Some(&c), emsg(m))
+            let on = !matches!(menu, Menu::Slash(_)) && now.as_ref() == Some(&c);
+            Strip::new(c.0, Badge::new(icon, color), menus::pick(emsg(Msg::SetKind(i, c.1)))).on(on)
         })
         .collect();
-    if insert {
-        v.push(("Code file…", "file-code", resolve("violet"), false, Message::Docs(super::Msg::PickFile(false))));
-        v.push(("Media file…", "image", resolve("pink"), false, Message::Docs(super::Msg::PickFile(true))));
+    if matches!(menu, Menu::Slash(_)) {
+        for (name, icon, color, media) in [("Code file", "file-code", "violet", false), ("Media file", "image", "pink", true)] {
+            v.push(Strip::new(name, Badge::new(icon, resolve(color)), menus::pick(Message::Docs(super::Msg::PickFile(media)))));
+        }
     }
     v
 }
 
-pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
-    let focus = focused(e);
-    let now = focus.map(|f| &e.page.blocks[f].kind);
-    let name = now.and_then(current).map_or("Style", |c| c.0);
-    let (icon, color) = now.map_or(("type", tok().accent), look);
-    let tool = |label: Element<'static, Message>, s: Style| {
-        button(label).padding([6, 11]).style(theme::button_ghost).on_press_maybe(focus.map(|f| emsg(Msg::Style(f, s))))
-    };
-    let italic = Font { style: font::Style::Italic, ..Font::with_name("Segoe UI") };
-    row![
-        menus::dropdown(app, MenuId::DocStyle, name.into(), icon, color, ts(160.0)),
-        tool(text("B").font(SEMIBOLD).size(ts(14.0)).into(), Style::Bold),
-        tool(text("I").font(italic).size(ts(14.0)).into(), Style::Italic),
-        tool(text("</>").font(MONO).size(ts(12.0)).into(), Style::Code),
-        menus::dropdown(app, MenuId::DocInsert, "Insert".into(), "plus", tok().accent, ts(130.0)),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center)
-    .wrap()
-    .into()
+/// One round button of the bar.
+fn tool<'a>(face: Result<&'static str, text::Text<'a>>, name: &'a str, on: bool, m: Message) -> Element<'a, Message> {
+    let d = ts(32.0);
+    let icon = face.as_ref().ok().and_then(|i| glyph(i));
+    let words = face.err().map_or_else(|| Space::new().into(), Element::from);
+    let b = live(container(words).center(d), move |p, l| {
+        let t = tok();
+        let at = p.bounds.center();
+        p.circle(at, d * (1.0 + 0.08 * l.hover), if on { mix(t.accent, Color::WHITE, 0.12 * l.hover) } else { alpha(t.text, 0.16 * l.hover) });
+        p.icon(&icon, at, d * 0.5, if on { theme::on(t.accent) } else { t.text }, 0.0);
+    })
+    .ink(|_| tok().text)
+    .on_press(m);
+    tooltip(b, tip(name), tooltip::Position::Bottom).into()
 }
 
-/// The menu a lone `/` opens: pick what the block becomes.
-pub fn slash_menu<'a>(i: usize) -> Element<'a, Message> {
-    let mut col = column![].spacing(6).width(ts(200.0));
-    for (n, c) in choices().into_iter().enumerate() {
-        let (icon, color) = look(&c.1);
-        col = col.push(strip(Strip::new(c.0, Badge::new(icon, color), Some(emsg(Msg::SetKind(i, c.1)))), false, n));
+/// The bar above selected text: bold, italic and code, and what kind of line it is.
+fn bar<'a>(e: &Editor, i: usize) -> Option<Element<'a, Message>> {
+    let b = e.page.blocks.get(i).filter(|b| e.focus == Some(i) && super::editor::editable(&b.kind))?;
+    byte_range(&b.text, e.contents[i].cursor())?;
+    let italic = Font { style: font::Style::Italic, ..Font::with_name("Segoe UI") };
+    let mut r = row![].spacing(2).align_y(Alignment::Center);
+    // Code has no bold or italic, but it can be turned into something else.
+    if !matches!(b.kind, Kind::Code { .. }) {
+        let word = |s, f: Font| Err(text(s).font(f).size(ts(15.0)));
+        for (face, name, style) in [(word("B", SEMIBOLD), "Bold (Ctrl+B)", Style::Bold), (word("I", italic), "Italic (Ctrl+I)", Style::Italic), (Ok("code"), "Code (Ctrl+E)", Style::Code)] {
+            r = r.push(tool(face, name, false, emsg(Msg::Style(i, style))));
+        }
+        let gap = live(Space::new().width(9).height(ts(20.0)), |p, _| p.fill(Rectangle::new(Point::new(p.bounds.center_x() - 1.0, p.bounds.y), Size::new(2.0, p.bounds.height)), 1.0, alpha(tok().text, 0.16)));
+        r = r.push(gap);
     }
-    col.into()
+    let now = current(&b.kind);
+    for want in ["Text", "Heading", "Bullet list", "Tip"] {
+        let Some(c) = choices().into_iter().find(|c| c.0 == want) else { continue };
+        r = r.push(tool(Ok(look(&c.1).0), want, now.as_ref() == Some(&c), emsg(Msg::SetKind(i, c.1))));
+    }
+    r = r.push(tool(Ok("ellipsis"), "More kinds", false, Message::Menu(menus::Msg::Toggle(MenuId::Doc(Menu::Kind(i))))));
+    let back = live(container(r).padding(ts(5.0)).id(BAR), |p, l| {
+        let t = tok();
+        p.raised(p.bounds, ts(21.0), alpha(mix(t.strip, t.text, 0.08), l.enter), 0.6 * l.enter);
+    })
+    .enter(0, 110);
+    Some(back.into())
 }
+
+/// The widget id of the bar, for tests.
+pub const BAR: &str = "doc-bar";
+
+/// Block `i` with what pops up at it: the bar over its selected text, or a menu of kinds under it.
+pub fn with_tools<'a>(app: &'a App, e: &'a Editor, i: usize, block: Element<'a, Message>) -> Element<'a, Message> {
+    let more = MenuId::Doc(Menu::Kind(i));
+    let id = if app.menu_open(&more) { more } else { MenuId::Doc(Menu::Slash(i)) };
+    let bar = if app.menu.is_none() && !app.docs.list_open { bar(e, i) } else { None };
+    app.with_menu(id, At::Below, above(block, bar))
+}
+
+/// The round badge on a box's top left corner, which changes its kind.
+pub fn box_badge<'a>(app: &'a App, i: usize, kind: &Kind) -> Element<'a, Message> {
+    let (icon, color) = look(kind);
+    let (g, d, id) = (glyph(icon), ts(BADGE), MenuId::Doc(Menu::Box(i)));
+    let b = live(Space::new().width(d).height(d), move |p, l| {
+        let at = p.bounds.center();
+        let across = d * (1.0 + 0.1 * l.hover.max(l.on));
+        // A rim in the page's color sets it off from the box.
+        p.circle(at, across + 10.0, tok().panel);
+        p.circle(at, across, color);
+        p.icon(&g, at, across * 0.52, theme::on(color), 0.0);
+    })
+    .on(app.menu_open(&id))
+    .on_press(Message::Menu(menus::Msg::Toggle(id.clone())));
+    app.with_menu(id, At::Below, b)
+}
+
+pub const BADGE: f32 = 36.0;

@@ -6,8 +6,9 @@ use crate::prefs::{SoundEvent, ThemeName};
 use crate::theme::{self, PALETTE, SEMIBOLD, SOFT, THEMES, tok, ts};
 use crate::winnotify::{self, Note, Target};
 use crate::sound;
+use crate::widgets::bars::{Bars, bars};
 use crate::widgets::controls::{Place, action, grid, round_in, switcher, tile};
-use iced::widget::{Space, button, column, container, row, slider, text};
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Fill, Task};
 use jiff::civil::{Time, time};
 use std::path::PathBuf;
@@ -314,10 +315,16 @@ fn notifications<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
 
 fn sounds(app: &App) -> Element<'_, Message> {
     let p = &app.prefs.sounds;
-    let volume = slider(0..=100u8, p.volume, |v| msg(Msg::Volume(v))).step(5u8).on_release(msg(Msg::VolumeDone)).width(180);
+    let volume = Bars {
+        heights: (1..=20).map(|i| 0.18 + 0.82 * i as f32 / 20.0).collect(),
+        value: f32::from(p.volume) / 100.0,
+        standing: true,
+        set: Some(Box::new(|v| msg(Msg::Volume((v * 20.0).round() as u8 * 5)))),
+        done: msg(Msg::VolumeDone),
+    };
     let mut col = column![
         tile("volume-2", "Sounds", "short sounds when something happens", p.on, tok().accent, msg(Msg::SoundsOn(!p.on))),
-        row![label("Volume", ""), volume, text(format!("{}%", p.volume)).size(ts(12.0)).color(SOFT).width(36)].spacing(10).align_y(Alignment::Center),
+        row![label("Volume", ""), container(bars(volume, 44.0)).width(ts(240.0)), text(format!("{}%", p.volume)).size(ts(12.0)).color(SOFT).width(36)].spacing(10).align_y(Alignment::Center),
     ]
     .spacing(14);
     for e in SoundEvent::ALL {

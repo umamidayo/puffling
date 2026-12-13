@@ -281,19 +281,7 @@ impl App {
             let input = text_input(hint, &o.query).id(menus::SEARCH).on_input(|q| Message::Menu(menus::Msg::Query(q))).size(ts(13.0)).padding([8, 12]).style(theme::text_input_style);
             container(well(input, o.bad)).width(ts(220.0))
         });
-        let per = strips.len().min(6) as f32;
-        let all = row(strips.into_iter().enumerate().map(|(n, s)| circle(s, o.at == Some(n), n))).spacing(ts(4.0));
-        let all = container(all.wrap().vertical_spacing(ts(4.0))).max_width(per * ts(66.0) + (per - 1.0) * ts(4.0) + 1.0);
-        let body = column![all].push(find).spacing(ts(8.0)).align_x(Alignment::Center);
-        let back = container(body).padding([ts(10.0), ts(12.0)]);
-        let back: Element<'a, Message> = live(scroll(scrollable(back)), |p, l| {
-            let t = tok();
-            p.raised(p.bounds, ts(22.0), alpha(mix(t.strip, t.text, 0.06), l.enter), 0.6 * l.enter);
-        })
-        .enter(0, 90)
-        .into();
-        // Room for the shadow.
-        container(back).padding(2).into()
+        ring(strips, o.at, find.map(Into::into))
     }
 
     /// One detail of `card` as a piece to click: badge, small name and value; a faint outline when not set.
@@ -358,6 +346,23 @@ impl App {
         let named = iced::widget::tooltip(l, container(text(d.name()).size(ts(12.0))).padding([4, 8]).style(theme::toast(false)), iced::widget::tooltip::Position::Bottom);
         self.with_menu(id, At::Below, named)
     }
+}
+
+/// The circles of a pop-up, and what goes under them.
+pub(super) fn ring<'a>(strips: Vec<Strip<Message>>, at: Option<usize>, below: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    let per = if strips.len() > 12 { 5.0 } else { strips.len().min(6) as f32 };
+    let all = row(strips.into_iter().enumerate().map(|(n, s)| circle(s, at == Some(n), n))).spacing(ts(4.0));
+    let all = container(all.wrap().vertical_spacing(ts(4.0))).max_width(per * ts(66.0) + (per - 1.0) * ts(4.0) + 1.0);
+    let body = column![all].push(below).spacing(ts(8.0)).align_x(Alignment::Center);
+    let back = container(body).padding([ts(10.0), ts(12.0)]);
+    let back: Element<'a, Message> = live(scroll(scrollable(back)), |p, l| {
+        let t = tok();
+        p.raised(p.bounds, ts(22.0), alpha(mix(t.strip, t.text, 0.06), l.enter), 0.6 * l.enter);
+    })
+    .enter(0, 90)
+    .into();
+    // Room for the shadow.
+    container(back).padding(2).into()
 }
 
 /// The sign that a piece can be changed, in its top right corner.

@@ -1,4 +1,7 @@
+pub mod above;
+pub mod aside;
 pub mod away;
+pub mod bars;
 pub mod color_picker;
 pub mod controls;
 pub mod floaters;

@@ -38,8 +38,8 @@ pub enum MenuId {
     Detail(Detail),
     QuietFrom,
     QuietTo,
-    DocStyle,
-    DocInsert,
+    /// The kinds a line of a page can become.
+    Doc(docs::toolbar::Menu),
     /// The language of this code block.
     Lang(usize),
 }
@@ -129,7 +129,7 @@ impl App {
             MenuId::Detail(d) => one(self.detail_strips(*d)),
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
             MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),
-            MenuId::DocStyle | MenuId::DocInsert => one(self.docs.open.as_ref().map_or_else(Vec::new, |e| docs::toolbar::strips(e, *id == MenuId::DocInsert).into_iter().map(|(l, i, c, on, m)| Strip::new(l, Badge::new(i, c), pick(m)).on(on)).collect())),
+            MenuId::Doc(m) => one(self.docs.open.as_ref().map_or_else(Vec::new, |e| docs::toolbar::strips(e, *m))),
             MenuId::Lang(block) => one(self.docs.open.as_ref().and_then(|e| e.language(*block)).map_or_else(Vec::new, |now| {
                 Lang::ALL.iter().map(|l| item(l.to_string(), "code", Message::Docs(docs::Msg::Editor(docs::editor::Msg::SetLang(*block, *l)))).on(Some(*l) == now)).collect()
             })),
@@ -323,6 +323,9 @@ impl App {
         if let Some(d) = o.id.circles() {
             return self.circles(d, o);
         }
+        if let MenuId::Doc(_) = o.id {
+            return super::details::ring(self.menu_groups(&o.id).into_iter().flat_map(|g| g.strips).collect(), o.at, None);
+        }
         let groups = self.menu_shown();
         let all = self.menu_groups(&o.id).iter().map(|g| g.strips.len()).sum::<usize>();
         let mut i = 0;
@@ -360,7 +363,7 @@ const GAP: f32 = 6.0;
 
 /// Long lists get a search box; a card's linked page always does.
 fn has_search(id: &MenuId, strips: usize) -> bool {
-    *id == MenuId::Detail(Detail::Page) || (strips > MANY && !id.stays())
+    *id == MenuId::Detail(Detail::Page) || (strips > MANY && !id.stays() && !matches!(id, MenuId::Doc(_)))
 }
 
 fn time_strip(t: jiff::civil::Time, on: bool, m: preferences::Msg) -> Strip<Message> {

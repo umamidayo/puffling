@@ -1,11 +1,11 @@
 //! The page editor: one iced text editor per text block, with inline styles drawn by `SpanHl`.
 use super::spans::{self, SpanHl, format, line_spans};
+use super::toolbar::look;
 use crate::app::{App, Message};
 use crate::code::{self, CodeHl, Lang, lang_for};
-use crate::icons;
 use crate::media;
-use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, resolve, tok, ts};
-use iced::widget::{Space, column, container, responsive, row, text, text_editor, text_input};
+use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, code_box, mix, tok, ts};
+use iced::widget::{Space, column, container, mouse_area, responsive, row, stack, text, text_editor, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Font, Padding, Theme};
 use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Span, Style};
 use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
@@ -77,7 +77,7 @@ pub const LINK_ID: &str = "doc-link";
 pub enum Msg {
     Edit(usize, text_editor::Action),
     CalloutTitle(usize, String),
-    /// Ctrl+B / Ctrl+I / Ctrl+E (and the toolbar) on the block's selection.
+    /// Ctrl+B / Ctrl+I / Ctrl+E (and the bar) on the block's selection.
     Style(usize, Style),
     LinkAsk(usize),
     LinkInput(String),
@@ -87,8 +87,8 @@ pub enum Msg {
     /// Up (`true`) or Down from the block's first or last line moves into the next editable block.
     Arrow(usize, bool),
     SetKind(usize, Kind),
-    /// A new empty block after the focused one (or at the end).
-    Insert(Kind),
+    /// A click below the page's last block: typing goes on there.
+    End,
     SetLang(usize, Lang),
     /// Show all of a long snippet, or fold it again.
     Expand(usize, bool),
@@ -167,6 +167,15 @@ impl Editor {
         self.slash = None;
         self.link = None;
         self.page.blocks.remove(i)
+    }
+
+    /// A choice of the `/` menu was made: the `/` has done its work.
+    pub fn clear_slash(&mut self) {
+        if let Some(i) = self.slash.take()
+            && self.page.blocks.get(i).is_some_and(|b| b.text == "/")
+        {
+            self.set_text(i, String::new(), Vec::new(), 0);
+        }
     }
 
     /// Takes block `i` out; the block above gets its separator, or a new one when that has no blank
@@ -417,21 +426,16 @@ impl Editor {
                 }
             }
             Msg::SetKind(i, kind) => {
-                let b = self.page.blocks.get(i)?;
-                if self.slash == Some(i) && b.text == "/" {
-                    self.set_text(i, String::new(), Vec::new(), 0);
-                }
-                self.slash = None;
+                self.page.blocks.get(i)?;
+                self.clear_slash();
+                let line = kind == Kind::Divider;
                 self.set_kind(i, kind);
-                return Some(i);
+                return if line { self.line_below(i) } else { Some(i) };
             }
-            Msg::Insert(kind) => {
-                let can_type = editable(&kind) || kind == Kind::YouTube;
-                let at = self.insert_after_focus(Block::new(kind, ""));
-                if can_type {
-                    self.focus = Some(at);
-                }
-                return Some(at);
+            Msg::End => {
+                let last = self.page.blocks.len().checked_sub(1)?;
+                let goes_on = matches!(self.page.blocks[last].kind, Kind::Text | Kind::Heading | Kind::Subheading | Kind::Bullet);
+                return if goes_on { self.enter_block(last, true) } else { self.line_below(last) };
             }
             Msg::Style(i, style) => {
                 let (Some(b), Some(c)) = (self.page.blocks.get_mut(i), self.contents.get(i)) else { return None };
@@ -504,14 +508,17 @@ fn plain(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     text_editor::Style { background: Color::TRANSPARENT.into(), border: Border::default(), placeholder: t.muted, value: t.text, selection: alpha(t.accent, 0.4) }
 }
 
-pub fn boxed(bg: Color, line: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(bg.into()), border: Border { color: line, width: 1.0, radius: 8.0.into() }, ..Default::default() }
+/// The surface of everything in a page that isn't plain text.
+pub fn boxed(t: &Theme) -> container::Style {
+    crate::theme::fill(tok().tool, 18.0)(t)
 }
 
 fn edit(e: &Editor, i: usize, size: f32, font: Font) -> Element<'_, Message> {
     let b = &e.page.blocks[i];
+    let here = b.kind == Kind::Text && (e.focus == Some(i) || e.page.blocks.len() == 1);
     text_editor(&e.contents[i])
         .id(block_id(i))
+        .placeholder(if here { "Write something, or type / for more" } else { "" })
         .on_action(move |a| emsg(Msg::Edit(i, a)))
         .highlight_with::<SpanHl>(line_spans(&b.text, &b.spans), format)
         .font(font)
@@ -582,15 +589,6 @@ fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize) -> Element
     row![container(code::numbers(lines)).width(nums), code.height(iced::Shrink)].into()
 }
 
-fn callout_look(k: CalloutKind) -> (&'static str, Color) {
-    match k {
-        CalloutKind::Warning => ("triangle-alert", resolve("yellow")),
-        CalloutKind::Tip => ("lightbulb", resolve("green")),
-        CalloutKind::Note => ("info", resolve("blue")),
-        CalloutKind::Danger => ("octagon-alert", resolve("red")),
-    }
-}
-
 fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message> {
     let body = Font::with_name("Segoe UI");
     match &b.kind {
@@ -598,8 +596,8 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
         Kind::Heading => container(edit(e, i, 21.0, SEMIBOLD)).padding(Padding::ZERO.top(8)).into(),
         Kind::Subheading => container(edit(e, i, 17.0, SEMIBOLD)).padding(Padding::ZERO.top(4)).into(),
         Kind::Bullet => row![text("•").size(ts(14.0)).color(SOFT), edit(e, i, 14.0, body)].spacing(6).padding(Padding::ZERO.left(8)).into(),
-        Kind::Callout { kind, title } => {
-            let (icon, color) = callout_look(*kind);
+        Kind::Callout { title, .. } => {
+            let color = mix(look(&b.kind).1, tok().text, 0.25);
             let title = text_input("Title", title)
                 .on_input(move |v| emsg(Msg::CalloutTitle(i, v)))
                 .font(SEMIBOLD)
@@ -613,10 +611,10 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
                     value: color,
                     selection: alpha(tok().accent, 0.4),
                 });
-            container(row![icons::ui(icon, 16.0, color), column![title, edit(e, i, 14.0, body)].spacing(2).width(Fill)].spacing(10))
-                .padding([10, 12])
-                .style(boxed(alpha(color, 0.10), alpha(color, 0.35)))
-                .into()
+            let words = container(column![title, edit(e, i, 14.0, body)].spacing(2)).width(Fill).padding(Padding::new(12.0).top(14).left(30)).style(boxed);
+            // The badge sticks out over the corner.
+            let out = container(words).padding(Padding::ZERO.top(12).left(12));
+            container(stack![out, super::toolbar::box_badge(app, i, &b.kind)]).padding(Padding::ZERO.top(8).bottom(4)).into()
         }
         Kind::Code { lang, file } => {
             let shown = lang_for(lang, &b.text);
@@ -630,29 +628,26 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
             let more = (lines > code::FOLD).then(|| code::fold_button(folded, lines, emsg(Msg::Expand(i, folded))));
             container(column![code::header(pick, file.clone(), lines, emsg(Msg::Copy(i))), body, more].spacing(6))
                 .padding([8, 12])
-                .style(boxed(tok().panel, tok().line))
+                .style(code_box)
                 .into()
         }
-        Kind::Divider => container(Space::new().height(1).width(Fill)).padding([10, 0]).style(|_| container::Style { background: Some(tok().line.into()), ..Default::default() }).height(21).into(),
+        Kind::Divider => container(container(Space::new().height(3).width(Fill)).style(crate::theme::fill(tok().line, 2.0))).padding([9, 4]).into(),
         Kind::Markdown if b.text.trim().is_empty() => Space::new().height(0).into(),
         Kind::Embed | Kind::YouTube => super::media_view::view(app, i, b),
         Kind::Markdown => {
             container(column![text("Markdown (kept as written)").size(ts(11.0)).color(tok().muted), text(b.text.as_str()).font(MONO).size(ts(12.0)).color(SOFT)].spacing(6))
                 .padding([10, 12])
                 .width(Fill)
-                .style(boxed(tok().panel, tok().line))
+                .style(boxed)
                 .into()
         }
     }
 }
 
 pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
-    let mut col = column![super::toolbar::view(app, e)].spacing(6).width(Fill).align_x(Alignment::Start);
+    let mut col = column![].spacing(6).width(Fill).align_x(Alignment::Start);
     for (i, b) in e.page.blocks.iter().enumerate() {
-        col = col.push(block_view(app, e, i, b));
-        if e.slash == Some(i) {
-            col = col.push(super::toolbar::slash_menu(i));
-        }
+        col = col.push(super::toolbar::with_tools(app, e, i, block_view(app, e, i, b)));
         if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {
             let input = text_input("Paste a link and press Enter (empty removes it)", url)
                 .id(LINK_ID)
@@ -664,7 +659,8 @@ pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
             col = col.push(container(crate::widgets::controls::well(input, false)).max_width(480));
         }
     }
-    col.into()
+    // The empty rest of the page is for typing on.
+    col.push(mouse_area(Space::new().width(Fill).height(160)).on_press(emsg(Msg::End)).interaction(iced::mouse::Interaction::Text)).into()
 }
 
 #[cfg(test)]
@@ -857,8 +853,10 @@ mod tests {
     fn insert_and_slash_add_block() {
         let mut e = Editor::load("P", "x\n");
         e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
-        assert_eq!(e.update(Msg::Insert(Kind::Divider)), Some(1));
-        assert_eq!(kinds(&e), vec![Kind::Text, Kind::Divider]);
+        e.update(Msg::Enter(0));
+        typed(&mut e, 1, "/");
+        assert_eq!(e.update(Msg::SetKind(1, Kind::Divider)), Some(2), "typing goes on below a line");
+        assert_eq!(kinds(&e), vec![Kind::Text, Kind::Divider, Kind::Text]);
         let mut e = Editor::load("P", "");
         typed(&mut e, 0, "/");
         assert_eq!(e.slash, Some(0));
@@ -866,6 +864,17 @@ mod tests {
         assert_eq!((e.page.blocks[0].kind.clone(), e.page.blocks[0].text.as_str(), e.slash), (Kind::Heading, "", None));
         typed(&mut e, 0, "/x");
         assert_eq!(e.slash, None, "only a lone / opens the menu");
+    }
+
+    #[test]
+    fn a_click_below_the_page_goes_on_typing() {
+        let mut e = Editor::load("P", "a\n\nb\n");
+        assert_eq!(e.update(Msg::End), Some(1));
+        assert!(e.dirty_at.is_none(), "nothing was added");
+        let mut e = Editor::load("P", "a\n\n```\nx\n```\n");
+        assert_eq!(e.update(Msg::End), Some(2));
+        typed(&mut e, 2, "y");
+        assert_eq!(markdown::serialize(&e.page), "a\n\n```\nx\n```\n\ny\n");
     }
 
     #[test]

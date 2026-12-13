@@ -26,7 +26,10 @@ pub struct Paint<'r> {
     clip: Rectangle,
 }
 
-impl Paint<'_> {
+impl<'r> Paint<'r> {
+    pub fn new(r: &'r mut Renderer, bounds: Rectangle, clip: Rectangle) -> Paint<'r> {
+        Paint { r, bounds, clip }
+    }
     pub fn fill(&mut self, at: Rectangle, radius: f32, color: impl Into<Background>) {
         self.quad(at, iced::border::rounded(radius), Shadow::default(), color.into());
     }

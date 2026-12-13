@@ -1,22 +1,50 @@
-//! The Docs tab layout: the page list on the left, the open page on the right.
+//! The Docs tab layout: the open page over the whole area, and the list of pages and files under it.
 use super::{Msg, RENAME_ID, editor, msg};
 use crate::app::{App, Message};
 use crate::icons;
-use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
-use crate::widgets::controls::{action, nothing, well};
+use crate::theme::{self, SEMIBOLD, SOFT, alpha, mix, resolve, tok, ts};
+use crate::widgets::aside::aside;
+use crate::widgets::controls::{action, nothing, round, well};
+use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
+use iced::border::radius;
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Fill, Padding};
+use iced::{Alignment, Element, Fill, Padding, Point, Rectangle};
 use kanban_core::markdown::{MediaKind, media_kind};
+use std::time::Instant;
 
-pub fn view(app: &App) -> Element<'_, Message> {
+/// Every row of the list, so the light knows where to glide.
+const ROW_H: f32 = 42.0;
+const BADGE: f32 = 28.0;
+
+/// A round badge and a name; `light` is how many rows away its light still is, if it has it.
+fn row_face<'a>(icon: &str, name: &'a str, light: Option<f32>, press: Option<Message>) -> Element<'a, Message> {
+    let (h, d, g) = (ts(ROW_H), ts(BADGE), glyph(icon));
+    // One line: a long name is cut off, not wrapped.
+    let name = container(text(name).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true);
+    let body = row![Space::new().width(d), name].spacing(10).align_y(Alignment::Center).padding([0, 7]).height(h);
+    let on = light.is_some();
+    live(body, move |p, l| {
+        let t = tok();
+        if let Some(rows) = light {
+            p.fill(Rectangle::new(Point::new(p.bounds.x, p.bounds.y + rows * h), p.bounds.size()), 14.0, alpha(t.accent, 0.25));
+        }
+        p.fill(p.bounds, 14.0, alpha(t.text, 0.05 * l.hover));
+        let (at, lit) = (Point::new(p.bounds.x + 7.0 + d / 2.0, p.bounds.center_y()), if on { 1.0 } else { l.hover });
+        p.circle(at, d, mix(mix(t.bg, t.accent, 0.3), t.accent, lit));
+        p.icon(&g, at, d * 0.52, mix(mix(t.accent, t.text, 0.5), theme::on(t.accent), lit), 0.0);
+    })
+    .ink(move |l| mix(SOFT, tok().text, if on { 1.0 } else { 0.4 + 0.6 * l.hover }))
+    .on_press_maybe(press)
+    .into()
+}
+
+fn list(app: &App) -> Element<'_, Message> {
     let d = &app.docs;
-    let new = button(row![icons::ui("plus", 14.0, SOFT), text("New page").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
-        .padding([5, 8])
-        .style(theme::button_ghost)
-        .on_press(msg(Msg::New));
-    let mut list = column![new].spacing(2);
-    for p in &d.pages {
+    let now = Instant::now();
+    let line = |r| container(r).height(ts(ROW_H)).align_y(Alignment::Center);
+    let mut list = column![];
+    for (n, p) in d.pages.iter().enumerate() {
         let item: Element<'_, Message> = if let Some((_, v)) = d.rename.as_ref().filter(|(from, _)| from == p) {
             well(text_input("Page name", v)
                 .id(RENAME_ID)
@@ -27,32 +55,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .style(theme::text_input_style), false)
         } else if d.delete_ask.as_deref() == Some(p.as_str()) {
             row![
-                text("Delete page?").size(ts(12.0)).color(resolve("red")),
-                Space::new().width(Fill),
+                container(text("Delete?").size(ts(12.0)).color(resolve("red")).wrapping(text::Wrapping::None)).width(Fill).clip(true).padding(Padding::ZERO.left(8)),
                 action("trash-2", "Delete").danger().done("Deleted").on_press(msg(Msg::Delete)),
-                action("x", "Cancel").on_press(msg(Msg::CancelDelete)),
+                round("x", Some(msg(Msg::CancelDelete))),
             ]
-            .spacing(6)
+            .spacing(4)
             .align_y(Alignment::Center)
-            .padding([4, 8])
             .into()
         } else {
             let open = d.open.as_ref().is_some_and(|e| e.title == *p);
-            let name = button(text(p.as_str()).size(ts(13.0))).width(Fill).padding([5, 8]).style(theme::choice(tok().accent, open)).on_press(msg(Msg::Open(p.clone())));
-            let icon_btn = |name: &'static str, m: Msg| button(icons::ui(name, 13.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(m));
+            let light = open.then(|| d.lit.map_or(0.0, |l| l.at(now) - n as f32));
             row![
-                mouse_area(name).on_double_click(msg(Msg::StartRename(p.clone()))),
-                icon_btn("pencil", Msg::StartRename(p.clone())),
-                icon_btn("trash-2", Msg::AskDelete(p.clone())),
+                mouse_area(row_face("file-text", p, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))),
+                round("pencil", Some(msg(Msg::StartRename(p.clone())))),
+                round("trash-2", Some(msg(Msg::AskDelete(p.clone())))),
             ]
-            .spacing(2)
             .align_y(Alignment::Center)
             .into()
         };
-        list = list.push(item);
+        list = list.push(line(item));
     }
+    list = list.push(row_face("plus", "New page", None, Some(msg(Msg::New))));
     if !d.files.is_empty() {
-        list = list.push(container(text("Files").size(ts(12.0)).color(tok().muted)).padding(Padding::from([4, 8]).top(14)));
+        list = list.push(container(text("Files").size(ts(12.0)).color(tok().muted)).padding(Padding::from([4, 8]).top(12)));
     }
     for f in &d.files {
         let kind = media_kind(f);
@@ -62,16 +87,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Some(MediaKind::Audio) => "music",
             None => "file",
         };
-        // One line: a long name is cut off, not wrapped.
-        let name = container(text(f.as_str()).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true);
-        let open = button(row![icons::ui(icon, 14.0, SOFT), name].spacing(6).align_y(Alignment::Center))
-            .width(Fill)
-            .padding([5, 8])
-            .style(theme::button_ghost)
-            .on_press_maybe(kind.map(|_| msg(Msg::OpenFile(f.clone()))));
-        let remove = button(icons::ui("trash-2", 13.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(Msg::RemoveFile(f.clone())));
-        list = list.push(row![open, remove].spacing(2).align_y(Alignment::Center));
+        let open = row_face(icon, f, None, kind.map(|_| msg(Msg::OpenFile(f.clone()))));
+        list = list.push(row![open, round("trash-2", Some(msg(Msg::RemoveFile(f.clone()))))].align_y(Alignment::Center));
     }
+    scroll(scrollable(container(list).padding(Padding::new(8.0).left(0).right(14))).auto_scroll(true).height(Fill))
+}
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let d = &app.docs;
     let page: Element<'_, Message> = match &d.open {
         Some(e) => {
             let draft = d.rename.as_ref().filter(|(from, _)| *from == e.title).map_or(e.title.as_str(), |(_, v)| v.as_str());
@@ -109,14 +132,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 });
                 slot = container(bar).padding(Padding::ZERO.bottom(10)).into();
             }
-            let body = column![title, column![slot, editor::view(app, e)]].spacing(10).max_width(860);
-            scroll(scrollable(container(body).padding(Padding::ZERO.right(18).bottom(24))).auto_scroll(true).height(Fill).width(Fill))
+            let body = column![title, column![slot, editor::view(app, e)]].spacing(10).max_width(1000);
+            let right = if app.main_width() < 700.0 { 20.0 } else { 44.0 };
+            scroll(scrollable(container(body).padding(Padding::new(20.0).left(44).right(right))).auto_scroll(true).height(Fill).width(Fill))
         }
         None => nothing("No page open", Some(action("plus", "New page").on_press(msg(Msg::New)).into())),
     };
-    if app.docs_stacked() {
-        let list = container(scroll(scrollable(container(list).padding(Padding::ZERO.right(18))).auto_scroll(true).width(Fill))).max_height(150);
-        return column![list, page].spacing(14).height(Fill).into();
-    }
-    row![container(scroll(scrollable(container(list).padding(Padding::ZERO.right(14))).auto_scroll(true))).width(230), page].spacing(18).height(Fill).into()
+    // The page ends at the window's edges; a panel beside it leaves a gap.
+    let corners = radius(0.0).top_left(22.0).top_right(if app.side_width(true) > 0.0 { 22.0 } else { 0.0 });
+    aside(list(app), page, d.list_open, corners, |open| msg(Msg::List(open)))
 }

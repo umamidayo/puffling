@@ -394,7 +394,7 @@ impl App {
             None => {
                 (self.ctx, self.current, self.selected, self.menu) = (None, None, None, None);
                 self.editing = Editing::None;
-                self.docs = Default::default();
+                self.docs = self.docs.fresh();
                 if !matches!(self.modal, Modal::Preferences(_) | Modal::Connect(_)) {
                     self.modal = Modal::None;
                 }
@@ -426,7 +426,7 @@ impl App {
                 self.filter = Default::default();
                 self.tab = BoardTab::Board;
                 self.purge_ask = None;
-                self.docs = Default::default();
+                self.docs = self.docs.fresh();
                 self.refresh_docs();
             }
             Err(e) => self.error(e),
@@ -1308,13 +1308,14 @@ impl App {
                 } else if matches!(self.editing, Editing::BoardName { .. } | Editing::NewBoard { .. }) {
                     self.editing = Editing::None;
                 } else if self.close_peek() {
-                } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some() || e.slash.is_some()) {
+                } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some()) {
                     self.docs.rename = None;
                     self.docs.delete_ask = None;
                     if let Some(open) = &mut self.docs.open {
                         open.link = None;
-                        open.slash = None;
                     }
+                } else if self.tab == BoardTab::Docs && self.docs.list_open && self.docs.open.is_some() {
+                    self.docs.list_open = false;
                 } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
                     self.filter.text = None;
                     self.search_focused = false;
@@ -1339,6 +1340,7 @@ impl App {
             self.disk_reload();
         }
         self.stop_stale_audio();
+        self.docs.follow(Instant::now());
         self.settle_panels(false);
         Task::batch([task, self.load_media(), self.flush_alerts()])
     }
@@ -1353,6 +1355,9 @@ impl App {
             Message::Tab(t) => {
                 // The page stays open across tabs, so unsaved typing waits there.
                 self.flush_doc();
+                if t == BoardTab::Docs && self.tab != t {
+                    self.docs.list_open = self.docs.open.is_none() && !self.docs.pages.is_empty();
+                }
                 self.tab = t;
                 self.purge_ask = None;
                 self.menu = None;
@@ -1595,7 +1600,7 @@ impl App {
         subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
         subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
         let now = Instant::now();
-        if self.anims.is_animating(now) || self.panels.is_animating(now) || self.start.is_animating(now) {
+        if self.anims.is_animating(now) || self.panels.is_animating(now) || self.start.is_animating(now) || (self.docs.list_open && self.docs.lit.is_some_and(|l| l.is_animating(now))) {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         Subscription::batch(subs)

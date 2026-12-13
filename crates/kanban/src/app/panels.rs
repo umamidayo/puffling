@@ -1,7 +1,7 @@
 //! The floating panels beside the board: where the boards list and Activity are, how wide, folded into a
 //! strip or open, and the mouse work that changes that.
 use super::anim::Glide;
-use super::{App, Editing, Message, activity_panel, sidebar, titlebar};
+use super::{App, BoardTab, Editing, Message, activity_panel, sidebar, titlebar};
 use crate::prefs::PanelPrefs;
 use crate::theme::{self, MEDIUM, SOFT, alpha, tok, ts};
 use crate::widgets::controls::{round_in, tip};
@@ -134,7 +134,24 @@ impl App {
     }
 
     pub fn folded(&self, which: Which) -> bool {
-        self.must_fold(which) || self.panel(which).folded
+        self.must_fold(which) || self.wants_fold(which)
+    }
+
+    /// Docs have their own say about the boards list.
+    fn docs_boards(&self, which: Which) -> bool {
+        which == Which::Boards && self.ctx.is_some() && self.tab == BoardTab::Docs
+    }
+
+    fn wants_fold(&self, which: Which) -> bool {
+        if self.docs_boards(which) { !self.prefs.boards_open_in_docs } else { self.panel(which).folded }
+    }
+
+    fn set_folded(&mut self, which: Which, folded: bool) {
+        if self.docs_boards(which) {
+            self.prefs.boards_open_in_docs = !folded;
+        } else {
+            self.panel_mut(which).folded = folded;
+        }
     }
 
     fn shown(&self, which: Which) -> bool {
@@ -242,10 +259,9 @@ impl App {
                 match self.panels.hand.take() {
                     Some(Hand::Edge { which, from: Some(_), width, .. }) => {
                         let (min, max, _) = which.widths();
-                        let p = self.panel_mut(which);
                         // Folding keeps the width it had.
-                        if !p.folded {
-                            p.width = width.clamp(min, max);
+                        if !self.wants_fold(which) {
+                            self.panel_mut(which).width = width.clamp(min, max);
                         }
                         self.save_prefs();
                     }
@@ -258,18 +274,17 @@ impl App {
             }
             Msg::Cancel => {
                 if let Some(Hand::Edge { which, start, .. }) = self.panels.hand.take() {
-                    self.panel_mut(which).folded = start == STRIP;
+                    self.set_folded(which, start == STRIP);
                 }
             }
             Msg::ResetWidth(which) => {
                 self.panels.hand = None;
-                let p = self.panel_mut(which);
-                (p.width, p.folded) = (which.widths().2, false);
+                self.panel_mut(which).width = which.widths().2;
+                self.set_folded(which, false);
                 self.save_prefs();
             }
             Msg::Pin(which) => {
-                let p = self.panel_mut(which);
-                p.folded = !p.folded;
+                self.set_folded(which, !self.wants_fold(which));
                 self.panels.peek_open = false;
                 self.save_prefs();
             }
@@ -317,7 +332,7 @@ impl App {
                 let x = from.unwrap_or(p.x);
                 let (min, max, _) = which.widths();
                 let raw = start + if self.panel(which).right { x - p.x } else { p.x - x };
-                self.panel_mut(which).folded = raw < min - FOLD;
+                self.set_folded(which, raw < min - FOLD);
                 self.panels.hand = Some(Hand::Edge { which, from: Some(x), start, width: stretch(raw, min, max) });
             }
             Some(Hand::Header { which, from, lifted, .. }) => {
@@ -439,7 +454,7 @@ pub fn head<'a>(app: &'a App, which: Which, icon: &str, name: &'a str, strip: bo
     if strip {
         return spot.into();
     }
-    let (icon, hint) = if app.panel(which).folded { ("pin", "Keep it open") } else { ("pin-off", "Fold it into a strip") };
+    let (icon, hint) = if app.wants_fold(which) { ("pin", "Keep it open") } else { ("pin-off", "Fold it into a strip") };
     let pin = (!app.must_fold(which)).then(|| tooltip(round_in(icon, SOFT, 26.0, Some(msg(Msg::Pin(which)))), tip(hint), tooltip::Position::Bottom));
     let line = row![spot, container(text(name).size(ts(14.0)).font(MEDIUM)).width(Fill), pin, more].spacing(2).align_y(Alignment::Center);
     mouse_area(container(line).padding(Padding::ZERO.right(8))).on_press(msg(Msg::GrabHeader(which))).on_release(msg(Msg::Release)).interaction(mouse::Interaction::Grab).into()
@@ -549,6 +564,26 @@ mod tests {
         send(&mut app, Msg::Open(Which::Boards));
         send(&mut app, Msg::Pin(Which::Boards));
         assert!(!app.folded(Which::Boards));
+    }
+
+    #[test]
+    fn docs_fold_the_boards_list_and_remember_it_being_opened_there() {
+        let (d, mut app) = test_app();
+        let tab = |app: &mut App, t| drop(app.update(Message::Tab(t)));
+        tab(&mut app, BoardTab::Docs);
+        assert!(app.folded(Which::Boards));
+        tab(&mut app, BoardTab::Board);
+        assert!(!app.folded(Which::Boards), "leaving Docs brings it back");
+        tab(&mut app, BoardTab::Docs);
+        send(&mut app, Msg::Pin(Which::Boards));
+        assert!(!app.folded(Which::Boards));
+        tab(&mut app, BoardTab::Board);
+        send(&mut app, Msg::Pin(Which::Boards));
+        assert!(app.folded(Which::Boards));
+        tab(&mut app, BoardTab::Docs);
+        assert!(!app.folded(Which::Boards), "each place has its own");
+        let saved = Prefs::load(d.path());
+        assert!(saved.boards_open_in_docs && saved.boards_panel.folded);
     }
 
     #[test]

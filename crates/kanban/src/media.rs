@@ -15,7 +15,7 @@ use std::time::Duration;
 /// Largest file that can be added to a page.
 pub const MAX_BYTES: u64 = 200 * 1024 * 1024;
 /// Pictures are kept in memory at most this large: twice the page width, and not endlessly tall.
-const MAX_PIXELS: (u32, u32) = (1720, 4096);
+const MAX_PIXELS: (u32, u32) = (2000, 4096);
 
 #[derive(Debug, Clone)]
 pub enum Loaded {
@@ -101,6 +101,51 @@ pub fn load(path: &Path) -> Loaded {
         _ => load_picture(path),
     }
     .unwrap_or_else(Loaded::Broken)
+}
+
+/// How many bars a sound's shape has.
+pub const BARS: usize = 72;
+
+/// What a sound looks like: how loud each part of it is (0 to 1), and how long it really is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    pub bars: Vec<f32>,
+    pub length: Duration,
+}
+
+/// Plays the whole file through in silence to see its shape.
+pub fn shape(path: &Path) -> Result<Shape, String> {
+    let clip = decoder(path)?;
+    let per_second = f64::from(clip.sample_rate().get()) * f64::from(clip.channels().get());
+    // The length isn't known yet, so parts are joined two by two whenever there get to be too many.
+    let (mut parts, mut each) = (Vec::new(), 256usize);
+    let (mut sum, mut n, mut all) = (0.0f32, 0usize, 0u64);
+    for s in clip {
+        sum += s.abs();
+        n += 1;
+        all += 1;
+        if n == each {
+            parts.push(sum / n as f32);
+            (sum, n) = (0.0, 0);
+            if parts.len() == 8192 {
+                parts = parts.chunks(2).map(|p| (p[0] + p[1]) / 2.0).collect();
+                each *= 2;
+            }
+        }
+    }
+    if n > 0 {
+        parts.push(sum / n as f32);
+    }
+    if parts.is_empty() {
+        return Err("it's empty".into());
+    }
+    let at = |i: usize| i * parts.len() / BARS;
+    let mut bars: Vec<f32> = (0..BARS).map(|i| &parts[at(i)..at(i + 1).max(at(i) + 1)]).map(|p| p.iter().sum::<f32>() / p.len() as f32).collect();
+    let top = bars.iter().copied().fold(0.0, f32::max);
+    for b in &mut bars {
+        *b = if top > 0.0 { 0.12 + 0.88 * *b / top } else { 0.12 };
+    }
+    Ok(Shape { bars, length: Duration::from_secs_f64(all as f64 / per_second) })
 }
 
 /// A YouTube thumbnail, fetched on first use: the only thing this app gets from the network.
@@ -199,6 +244,25 @@ pub(crate) fn wav(seconds: u32) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_sound_shows_its_shape_and_length() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.wav");
+        // Silent first, loud after that.
+        let mut bytes = wav(2);
+        for (i, b) in bytes[44 + 16000..].chunks_mut(2).enumerate() {
+            b.copy_from_slice(&(if i % 2 == 0 { 12000i16 } else { -12000 }).to_le_bytes());
+        }
+        std::fs::write(&p, bytes).unwrap();
+        let s = shape(&p).unwrap();
+        assert_eq!((s.bars.len(), s.length), (BARS, Duration::from_secs(2)));
+        assert!(s.bars[..30].iter().all(|b| *b == 0.12) && s.bars[42..].iter().all(|b| *b > 0.99), "{:?}", s.bars);
+        std::fs::write(&p, wav(0)).unwrap();
+        assert!(shape(&p).is_err());
+        std::fs::write(&p, b"nope").unwrap();
+        assert!(shape(&p).is_err());
+    }
+
     fn size(l: Loaded) -> Option<(u32, u32)> {
         match l {
             Loaded::Picture(Handle::Rgba { width, height, .. }) => Some((width, height)),
@@ -251,7 +315,7 @@ mod tests {
         DynamicImage::new_rgb8(3, 2).save(&p).unwrap();
         assert_eq!(size(load(&p)), Some((3, 2)));
         DynamicImage::new_rgb8(4000, 10).save(&p).unwrap();
-        assert_eq!(size(load(&p)).unwrap().0, 1720);
+        assert_eq!(size(load(&p)).unwrap().0, 2000);
         // A phone photo: the pixels lie on their side and an EXIF tag says so.
         let mut jpg = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(30, 20).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
