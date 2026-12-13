@@ -17,6 +17,8 @@ pub struct Look {
     pub enter: f32,
     /// Seconds since a click that worked, while its effect lasts.
     pub click: Option<f32>,
+    /// Seconds since it was pointed at or switched on, while `linger` lasts.
+    pub lit: Option<f32>,
 }
 
 /// Draws for a `Live`, in window pixels.
@@ -60,6 +62,12 @@ impl<'r> Paint<'r> {
             Some(IconHandle::Image(h)) => self.r.draw_image(iced::advanced::image::Image::new(h.clone()).rotation(Radians(angle)), bounds, self.clip),
             None => {}
         }
+    }
+
+    /// A drawing that keeps its own colors.
+    pub fn svg(&mut self, svg: iced::advanced::svg::Svg, at: Rectangle) {
+        use iced::advanced::svg::Renderer as _;
+        self.r.draw_svg(svg, at, self.clip);
     }
 
     /// A picture of something lifted, turned by `angle` (radians), with its shadow.
@@ -115,6 +123,7 @@ pub struct Live<'a, M> {
     collapsed: Option<f32>,
     from_end: bool,
     keep: f32,
+    linger: f32,
     sparks: Option<Box<dyn Fn(Rectangle) -> Vec<fx::Burst> + 'a>>,
     hide_on_click: bool,
     hoverable: bool,
@@ -139,6 +148,7 @@ pub fn live<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, paint: impl F
         collapsed: None,
         from_end: false,
         keep: 0.0,
+        linger: 0.0,
         sparks: None,
         hide_on_click: false,
         hoverable: false, on_focus: false,
@@ -193,6 +203,11 @@ impl<'a, M: Clone + 'a> Live<'a, M> {
     pub fn after_click(mut self, secs: f32, hide: bool) -> Self {
         self.keep = secs;
         self.hide_on_click = hide;
+        self
+    }
+    /// Counts `Look::lit` for `secs` each time it is pointed at or switched on.
+    pub fn linger(mut self, secs: f32) -> Self {
+        self.linger = secs;
         self
     }
     /// Reacts to pointing although it can't be pressed itself.
@@ -263,19 +278,22 @@ struct State {
     /// When it was clicked and how many actions had failed by then.
     asked: Option<u32>,
     clicked: Option<Instant>,
+    /// Pointed at or on, and since when.
+    lit: (bool, Option<Instant>),
     pulse: Option<u64>,
     pulsed: bool,
     key: u64,
 }
 
 impl State {
-    fn look(&self, keep: f32) -> Look {
+    fn look(&self, keep: f32, linger: f32) -> Look {
         let at = |a: &Animation<bool>| a.interpolate(0.0, 1.0, self.now);
         Look {
             hover: at(&self.hover),
             on: at(&self.on),
             enter: self.enter.as_ref().map_or(1.0, at),
             click: self.clicked.map(|c| self.now.saturating_duration_since(c).as_secs_f32()).filter(|s| *s < keep).map(|s| if anim::on() { s } else { s.max(0.5) }),
+            lit: self.lit.1.map(|c| self.now.saturating_duration_since(c).as_secs_f32()).filter(|s| *s < linger && anim::on()),
         }
     }
     fn moving(&self) -> bool {
@@ -297,6 +315,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
             pressed: false,
             asked: None,
             clicked: None,
+            lit: (false, None),
             pulse: self.pulse,
             pulsed: false,
             key: self.key,
@@ -325,7 +344,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
         if self.collapsed.is_some() { Size::new(Length::Shrink, s.height) } else { s }
     }
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
-        let on = tree.state.downcast_ref::<State>().look(0.0).on;
+        let on = tree.state.downcast_ref::<State>().look(0.0, 0.0).on;
         let node = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
         let full = node.size();
         let width = self.collapsed.map_or(full.width, |w| w.min(full.width) + (full.width - w.min(full.width)) * on);
@@ -372,7 +391,11 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
             s.hover = anim::motion(!hover, self.ms.0).go(hover, now);
             shell.request_redraw();
         }
-        if s.moving() || s.clicked.is_some() {
+        let lit = s.hover.value() || s.on.value();
+        if lit != s.lit.0 {
+            s.lit = (lit, if lit { Some(s.now.max(Instant::now())) } else { s.lit.1 });
+        }
+        if s.moving() || s.clicked.is_some() || s.look(0.0, self.linger).lit.is_some() {
             shell.request_redraw();
             if self.collapsed.is_some() && s.on.is_animating(s.now) {
                 shell.invalidate_layout();
@@ -409,7 +432,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
     }
     fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         let s = tree.state.downcast_ref::<State>();
-        let look = s.look(self.keep);
+        let look = s.look(self.keep, self.linger);
         let bounds = layout.bounds();
         if bounds.intersection(viewport).is_none() {
             return;

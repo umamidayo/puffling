@@ -47,11 +47,11 @@ impl Server {
     /// Unreadable prefs block Claude entirely rather than fall back to the default access.
     fn prefs(&self) -> Result<Prefs, String> {
         let prefs = Prefs::try_load(&self.prefs_dir).map_err(|e| {
-            format!("Kanban couldn't read its settings ({e}), so Claude's access is blocked. Open the Kanban app to fix it.")
+            format!("Puffling couldn't read its settings ({e}), so Claude's access is blocked. Open the Puffling app to fix it.")
         })?;
         // Otherwise Claude would keep editing boards in the folder the app no longer shows.
         if prefs.data_folder != self.started_with {
-            return Err("Kanban's data folder was changed. Restart Claude so it uses the new folder.".into());
+            return Err("Puffling's data folder was changed. Restart Claude so it uses the new folder.".into());
         }
         Ok(prefs)
     }
@@ -123,7 +123,7 @@ impl ServerHandler for Server {
         };
         if !access::allowed(level, &request.name) {
             let msg = format!(
-                "Kanban's access level for Claude doesn't allow {}. Change it in the app's Connect Claude window.",
+                "Puffling's access level for Claude doesn't allow {}. Change it in the app's Connect Claude window.",
                 request.name
             );
             return Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(msg)]).into());

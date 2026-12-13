@@ -5,15 +5,15 @@
 //! double-click maximize. Asking winit to start a drag from an iced press didn't work.
 use super::Message;
 use crate::icons;
-use crate::theme::{self, tok, SEMIBOLD, SOFT, ts};
-use crate::widgets::controls::hint;
+use crate::theme::{self, SEMIBOLD, SOFT, ts};
+use crate::widgets::{controls::hint, puffling::puffling};
 use iced::widget::{button, container, row, text, tooltip::Position};
 use iced::{Alignment, Element, Fill, Task, window};
 
 pub const HEIGHT: f32 = 34.0;
 /// Width of the resize border, in logical pixels.
 const EDGE: f32 = 5.0;
-/// Width of one window button; the three of them stay clickable at the bar's right end.
+/// Width of one window button; they stay clickable at the bar's right end.
 const BUTTON_W: f32 = 46.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -31,13 +31,18 @@ pub enum Msg {
 /// The window command for a message; `Maximized` is state and handled by the app.
 pub fn task(msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Opened(id) => window::run(id, |w| native::install(w)).discard(),
+        Msg::Opened(id) => hook(id),
         Msg::ToggleMaximize => window::latest().and_then(window::toggle_maximize),
         Msg::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
         Msg::Close => iced::exit(),
         Msg::Resized(_) => window::latest().and_then(window::is_maximized).map(|m| Message::Window(Msg::Maximized(m))),
         Msg::Maximized(_) => Task::none(),
     }
+}
+
+/// Lets Windows move and resize the window, and gives it the app's icon.
+pub fn hook<M: Send + 'static>(id: window::Id) -> Task<M> {
+    window::run(id, |w| native::install(w)).discard()
 }
 
 /// Restores the window and brings it to the front. Only works when Windows allows it, such as right
@@ -63,9 +68,9 @@ pub enum Hit {
 }
 
 /// `x`, `y`, `w`, `h` in physical pixels of the client area; `scale` = DPI / 96.
-/// Maximized windows have no resize border.
-pub fn hit_test(x: f32, y: f32, w: f32, h: f32, scale: f32, maximized: bool) -> Hit {
-    if !maximized {
+/// A maximized window, and one that can't change size, has no resize border (`edges`).
+pub fn hit_test(x: f32, y: f32, w: f32, h: f32, scale: f32, edges: bool, buttons: u8) -> Hit {
+    if edges {
         let e = EDGE * scale;
         let corner = 2.0 * e;
         let (left, right, top, bottom) = (x < e, x >= w - e, y < e, y >= h - e);
@@ -82,7 +87,8 @@ pub fn hit_test(x: f32, y: f32, w: f32, h: f32, scale: f32, maximized: bool) -> 
             _ => {}
         }
     }
-    if y < HEIGHT * scale && x < w - 3.0 * BUTTON_W * scale { Hit::Caption } else { Hit::Client }
+    // The Puffling in the corner has to notice the pointer, which the caption would keep to itself.
+    if y < HEIGHT * scale && x >= HEIGHT * scale && x < w - f32::from(buttons) * BUTTON_W * scale { Hit::Caption } else { Hit::Client }
 }
 
 #[cfg(windows)]
@@ -91,7 +97,8 @@ mod native {
     use iced::window::raw_window_handle::RawWindowHandle;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -103,7 +110,8 @@ mod native {
                 let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 if ScreenToClient(hwnd, &mut p) != 0 && GetClientRect(hwnd, &mut r) != 0 {
                     let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-                    let hit = hit_test(p.x as f32, p.y as f32, r.right as f32, r.bottom as f32, scale, IsZoomed(hwnd) != 0);
+                    let sizable = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0;
+                    let hit = hit_test(p.x as f32, p.y as f32, r.right as f32, r.bottom as f32, scale, sizable && IsZoomed(hwnd) == 0, if sizable { 3 } else { 2 });
                     return match hit {
                         Hit::Client => HTCLIENT,
                         Hit::Caption => HTCAPTION,
@@ -130,10 +138,29 @@ mod native {
         }
     }
 
+    /// The icon in the taskbar and in Alt+Tab, from the program file (see `build.rs`).
+    unsafe fn set_icon(hwnd: HWND) {
+        // SAFETY: plain Win32 calls; a name below 65536 is a resource's number, and shared icons need no freeing.
+        unsafe {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let number_one = std::ptr::without_provenance::<u16>(1);
+            for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+                let side = GetSystemMetricsForDpi(metric, dpi);
+                let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), number_one, IMAGE_ICON, side, side, LR_SHARED);
+                if icon != 0 {
+                    SendMessageW(hwnd, WM_SETICON, which as WPARAM, icon);
+                }
+            }
+        }
+    }
+
     /// Runs on the window's own thread (iced's `window::run`), as subclassing requires.
     pub fn install(w: &dyn iced::window::Window) -> bool {
         // SAFETY: the handle is our live window; the subclass proc lives for the program.
-        hwnd(w).is_some_and(|h| unsafe { SetWindowSubclass(h, Some(subclass), 1, 0) != 0 })
+        hwnd(w).is_some_and(|h| unsafe {
+            set_icon(h);
+            SetWindowSubclass(h, Some(subclass), 1, 0) != 0
+        })
     }
 
     pub fn to_front(w: &dyn iced::window::Window) -> bool {
@@ -156,27 +183,28 @@ fn win(m: Msg) -> Message {
     Message::Window(m)
 }
 
-fn control<'a>(icon: &'a str, name: &'a str, msg: Msg, close: bool) -> Element<'a, Message> {
+pub fn control<'a, M: Clone + 'a>(icon: &'a str, name: &'a str, msg: M, close: bool) -> Element<'a, M> {
     let b = button(container(icons::ui(icon, 14.0, SOFT)).center_x(46).center_y(HEIGHT))
         .padding(0)
         .style(theme::window_button(close))
-        .on_press(win(msg));
+        .on_press(msg);
     hint(b, name, Position::Bottom)
 }
 
 pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
-    let title = row![icons::ui("kanban", 15.0, tok().accent), text("Kanban").size(ts(12.0)).font(SEMIBOLD).color(SOFT)]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    bar(vec![
+        control("minus", "Minimize", win(Msg::Minimize), false),
+        control(if maximized { "copy" } else { "square" }, if maximized { "Restore" } else { "Maximize" }, win(Msg::ToggleMaximize), false),
+        control("x", "Close", win(Msg::Close), true),
+    ])
+}
+
+/// The name, room to drag the window by, and `buttons`.
+pub fn bar<'a, M: Clone + 'a>(buttons: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let title = row![puffling(HEIGHT - 2.0, false, false), text("Puffling").size(ts(12.0)).font(SEMIBOLD).color(SOFT)].spacing(5).align_y(Alignment::Center);
     // Presses here never reach iced: Windows treats this area as the caption.
-    let grip = container(title).padding([0, 12]).width(Fill).height(HEIGHT).align_y(Alignment::Center);
-    let bar = row![
-        grip,
-        control("minus", "Minimize", Msg::Minimize, false),
-        control(if maximized { "copy" } else { "square" }, if maximized { "Restore" } else { "Maximize" }, Msg::ToggleMaximize, false),
-        control("x", "Close", Msg::Close, true),
-    ];
-    container(bar).width(Fill).height(HEIGHT).style(theme::main_area).into()
+    let grip = container(title).padding([0, 2]).width(Fill).height(HEIGHT).align_y(Alignment::Center);
+    container(row![grip].extend(buttons)).width(Fill).height(HEIGHT).style(theme::main_area).into()
 }
 
 #[cfg(test)]
@@ -207,9 +235,10 @@ mod tests {
 
     #[test]
     fn hit_test_regions() {
-        let t = |x, y| hit_test(x, y, 1280.0, 800.0, 1.0, false);
+        let t = |x, y| hit_test(x, y, 1280.0, 800.0, 1.0, true, 3);
         assert_eq!(t(100.0, 10.0), Hit::Caption);
         assert_eq!(t(1260.0, 10.0), Hit::Client, "window buttons stay clickable");
+        assert_eq!(t(17.0, 17.0), Hit::Client, "the Puffling notices the pointer");
         assert_eq!(t(100.0, 100.0), Hit::Client);
         assert_eq!(t(1278.0, 400.0), Hit::Right);
         assert_eq!(t(1.0, 400.0), Hit::Left);
@@ -223,15 +252,16 @@ mod tests {
 
     #[test]
     fn hit_test_maximized_has_no_edges() {
-        let t = |x, y| hit_test(x, y, 1280.0, 800.0, 1.0, true);
+        let t = |x, y| hit_test(x, y, 1280.0, 800.0, 1.0, false, 3);
         assert_eq!(t(1278.0, 400.0), Hit::Client);
         assert_eq!(t(100.0, 2.0), Hit::Caption);
-        assert_eq!(t(1.0, 1.0), Hit::Caption);
+        let two = |x| hit_test(x, 10.0, 420.0, 500.0, 1.0, false, 2);
+        assert_eq!((two(320.0), two(330.0)), (Hit::Caption, Hit::Client), "the installer has two buttons");
     }
 
     #[test]
     fn hit_test_scales_with_dpi() {
-        let t = |x, y| hit_test(x, y, 1920.0, 1200.0, 1.5, false);
+        let t = |x, y| hit_test(x, y, 1920.0, 1200.0, 1.5, true, 3);
         assert_eq!(t(100.0, 45.0), Hit::Caption);
         assert_eq!(t(100.0, 55.0), Hit::Client);
         assert_eq!(t(1920.0 - 3.0 * 46.0 * 1.5 - 5.0, 20.0), Hit::Caption);

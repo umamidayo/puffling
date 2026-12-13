@@ -39,7 +39,7 @@ pub fn folder_warning(p: &Path) -> Option<&'static str> {
 pub fn folder_warning_in(p: &Path, onedrive_roots: &[PathBuf]) -> Option<&'static str> {
     let s = p.to_string_lossy().to_lowercase().replace('/', "\\");
     if s.starts_with("\\\\") {
-        return Some("This is a network folder. Kanban can lose changes if the connection drops while it saves.");
+        return Some("This is a network folder. Puffling can lose changes if the connection drops while it saves.");
     }
     let in_root = |r: &PathBuf| {
         let r = r.to_string_lossy().to_lowercase().replace('/', "\\");
@@ -47,10 +47,10 @@ pub fn folder_warning_in(p: &Path, onedrive_roots: &[PathBuf]) -> Option<&'stati
         !r.is_empty() && (s == r || s.starts_with(&format!("{r}\\")))
     };
     if onedrive_roots.iter().any(in_root) {
-        return Some("This folder is in OneDrive. Syncing can clash with Kanban's saves and leave conflict copies.");
+        return Some("This folder is in OneDrive. Syncing can clash with Puffling's saves and leave conflict copies.");
     }
     if p.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("dropbox")) {
-        return Some("This folder is in Dropbox. Syncing can clash with Kanban's saves and leave conflict copies.");
+        return Some("This folder is in Dropbox. Syncing can clash with Puffling's saves and leave conflict copies.");
     }
     None
 }

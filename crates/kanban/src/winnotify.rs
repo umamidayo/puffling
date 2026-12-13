@@ -10,7 +10,7 @@ use windows::Win32::UI::Notifications::{INotificationActivationCallback, INotifi
 use windows::core::{BOOL, GUID, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement};
 
 /// What Windows knows the app by.
-const APP_ID: &str = "Kanban.Desktop";
+pub const APP_ID: &str = "Kanban.Desktop";
 /// Where Windows sends clicks: the id of `ReceiverFactory`.
 const RECEIVER_ID: GUID = GUID::from_u128(0x3e6a9d41_8c27_4f5b_b1d0_92c4e7a5f613);
 const MAX_CHARS: usize = 200;
@@ -107,7 +107,7 @@ fn register() {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let key = wide(&format!("Software\\Classes\\AppUserModelId\\{APP_ID}"));
-    for (name, value) in [("DisplayName", "Kanban".to_string()), ("CustomActivator", format!("{{{RECEIVER_ID:?}}}"))] {
+    for (name, value) in [("DisplayName", "Puffling".to_string()), ("CustomActivator", format!("{{{RECEIVER_ID:?}}}"))] {
         let (name, value) = (wide(name), wide(&value));
         // SAFETY: all three strings are nul-terminated and outlive the call. If it fails, Windows shows the id instead.
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) };
@@ -121,7 +121,7 @@ pub fn show(n: &Note, silent: bool) -> Result<(), String> {
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)).map_err(|e| e.message())?;
     // The very first time, Windows may not know the app yet and answers with an error.
     if notifier.Setting().is_ok_and(|s| s != NotificationSetting::Enabled) {
-        return Err("Windows has notifications turned off for Kanban".into());
+        return Err("Windows has notifications turned off for Puffling".into());
     }
     let show = || -> windows::core::Result<()> {
         let doc = XmlDocument::new()?;

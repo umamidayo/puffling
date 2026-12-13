@@ -214,6 +214,11 @@ The last two templates end in Done, unlike the mockup, because the last column c
 | Week plan | Mon, Tue, Wed, Thu, Fri, Done | Personal |
 | Ideas | Maybe, Next, Building, Done | Simple |
 
+### 3.23 Name, icon and installer **(owner: Puffling, leaning out with a round paw)**
+- The app is called **Puffling**. The data folder (`Kanban`), the MCP server name and the crate names stay, so nothing is lost or disconnected.
+- The icon is a green card. Pointed at, a fluffy violet Puffling leans out from behind it and a round paw takes the edge, both at once (260 ms); then its two feathers wiggle (0.75 s). It never blinks. It lives in the title bar and the installer; Windows' own icons are still pictures of the card.
+- The installer is the app's own program with a mark at its end (`make-installer.sh`). It installs for the current user without admin rights: `%LOCALAPPDATA%\Programs\Puffling`, a Start menu shortcut, an optional desktop icon, and an entry in Windows' list of apps. Running copies are renamed aside, so updating works while the app or Claude has it open. Removing it never touches the boards.
+
 ## 4. Approaches
 
 1. **Our own widgets on the current toolkit (chosen).** Restyle what iced 0.14 allows, and draw the rest (ticks, liquid, sparks, marble, menus) with its canvas and overlays. Keeps the native app, its data and its tests. Costs the most drawing code.

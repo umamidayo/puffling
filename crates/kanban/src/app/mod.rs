@@ -300,7 +300,7 @@ impl App {
         if same_folder && self.prefs.data_folder == choice {
             return Ok(());
         }
-        crate::paths::writable(&dir).map_err(|e| format!("Kanban can't use {}: {e}", dir.display()))?;
+        crate::paths::writable(&dir).map_err(|e| format!("Puffling can't use {}: {e}", dir.display()))?;
         let mut prefs = self.prefs.clone();
         prefs.data_folder = choice;
         prefs.save(&self.prefs_dir).map_err(|e| format!("Couldn't save the choice: {e}"))?;

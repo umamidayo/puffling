@@ -175,7 +175,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         Tab::Desktop => column![
             row![
                 action("wand-sparkles", "Set it up for me").main().on_press(msg(Msg::SetUp)),
-                text("Adds Kanban to Claude Desktop's config. Your other servers are kept, and a .bak copy is saved first.").size(ts(12.0)).color(SOFT),
+                text("Adds Puffling to Claude Desktop's config. Your other servers are kept, and a .bak copy is saved first.").size(ts(12.0)).color(SOFT),
             ]
             .spacing(12)
             .align_y(Alignment::Center),

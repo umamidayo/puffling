@@ -223,7 +223,7 @@ impl App {
         let note = Note {
             tag: "test".into(),
             title: "Notifications work".into(),
-            body: "Click to go to Kanban".into(),
+            body: "Click to go to Puffling".into(),
             target: self.current.clone().map(|board| Target { board, card: None }),
             quietly: false,
         };
@@ -296,7 +296,7 @@ pub fn clock(t: Time) -> String {
 }
 
 fn notifications<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
-    const AWAY: &str = "when Kanban isn't in front";
+    const AWAY: &str = "when Puffling isn't in front";
     let n = &app.prefs.notify;
     let tiles = vec![
         tile("calendar", "Due cards", "the day before, the day and once overdue", n.due, theme::resolve("yellow"), msg(Msg::NotifyDue(!n.due))),
@@ -393,7 +393,7 @@ fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         buttons = buttons.push(action("rotate-ccw", "Use default").on_press(msg(Msg::ResetFolder)));
     }
     let mut col = column![
-        row![label("Data folder", "Boards aren't moved: Kanban shows the boards in the folder you pick. Restart Claude afterwards so it uses the new folder."), buttons]
+        row![label("Data folder", "Boards aren't moved: Puffling shows the boards in the folder you pick. Restart Claude afterwards so it uses the new folder."), buttons]
             .spacing(12)
             .align_y(Alignment::Center),
         path,

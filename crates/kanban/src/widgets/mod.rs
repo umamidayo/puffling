@@ -13,6 +13,7 @@ pub mod icon_picker;
 pub mod live;
 pub mod pile;
 pub mod popup;
+pub mod puffling;
 pub mod right_click;
 pub mod roll;
 pub mod scroll;

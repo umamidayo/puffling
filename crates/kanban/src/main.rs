@@ -9,6 +9,7 @@ mod mcp;
 mod media;
 mod paths;
 mod prefs;
+mod setup;
 mod sound;
 mod theme;
 mod widgets;
@@ -18,8 +19,19 @@ use iced::Font;
 
 fn main() -> iced::Result {
     match std::env::args().nth(1).as_deref() {
+        None if setup::is_installer() => setup::run(false),
+        Some("uninstall") => setup::run(true),
+        // How the installer is made: `kanban make-installer <file>`, with a release build.
+        Some("make-installer") => {
+            let made = std::env::args().nth(2).ok_or("which file?".to_string()).and_then(|f| setup::make_installer(f.as_ref()));
+            if let Err(e) = made {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+            Ok(())
+        }
         None => iced::application(app::App::boot, app::App::update, app::App::view)
-            .title("Kanban")
+            .title("Puffling")
             .theme(|_: &app::App| theme::app_theme())
             .default_font(Font::with_name("Segoe UI"))
             .subscription(app::App::subscription)
