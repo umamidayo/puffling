@@ -6,7 +6,7 @@ use crate::shelf::same;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shelved {
     Page,
@@ -42,6 +42,19 @@ pub struct Change {
     pub by: Author,
     /// The change this one takes back.
     pub undoes: Option<String>,
+    /// How far it has come. Only its sender uses this.
+    #[serde(default)]
+    pub stage: Stage,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Stage {
+    #[default]
+    Waiting,
+    /// It's on the board, but the answer with its clashes hasn't come: send it again to get that.
+    Heard,
+    /// The answer has come; the change itself, with this number, hasn't.
+    Answered(u64),
 }
 
 /// What the cards and columns `op` put somewhere come after, on the board as it is with `op`.
@@ -70,7 +83,8 @@ pub(super) fn mentions(op: &Op) -> Vec<(Shelved, String)> {
             let text = text.as_deref().unwrap_or_default();
             for (i, _) in text.match_indices("[[") {
                 let rest = &text[i + 2..];
-                let Some(end) = rest.find(['|', ']', '\n']).filter(|e| !rest[*e..].starts_with('\n')) else { continue };
+                // No name is longer than 255, so a text full of brackets isn't searched to its end each time.
+                let Some((end, _)) = rest.char_indices().take(256).find(|(_, c)| "|]\n".contains(*c)) else { continue };
                 let kind = if text[..i].ends_with('!') { File } else { Page };
                 v.push((kind, rest[..end].to_string()));
             }

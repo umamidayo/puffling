@@ -1,6 +1,6 @@
 //! What people get when they change one board at the same time.
 use super::Dice;
-use super::change::{Change, Named, Shelved};
+use super::change::{Change, Named, Shelved, Stage};
 use super::fit::{Refusal, Replaced, Thing};
 use super::mirror::{Lost, Mirror};
 use super::referee::{Answer, Numbered, Referee};
@@ -592,12 +592,118 @@ fn an_answer_before_the_news_doesnt_make_it_blink() {
     let c = r.make(ROBIN, title("a", "x"));
     let answer = r.server.take(c.clone(), "robin", now());
     let robin = &mut r.people[ROBIN];
-    assert_eq!(robin.answered(&c.id, &answer), None);
+    assert!(robin.answered(&c.id, &answer).is_some());
+    assert!(robin.answered(&c.id, &answer).is_none());
     assert_eq!(robin.shown.card_title("a").as_deref(), Some("x"));
     let Answer::Done { numbered, .. } = answer else { panic!() };
     robin.hear(&numbered).unwrap();
     assert!(robin.pending.is_empty());
     assert_eq!(robin.shown.card_title("a").as_deref(), Some("x"));
+}
+
+#[test]
+fn a_clash_is_told_even_when_the_first_answer_is_lost() {
+    let mut r = room();
+    let mine = r.make(ROBIN, write("Guide", "robin\n\ntwo\n\nthree\n"));
+    r.make(SAM, write("Guide", "sam\n\ntwo\n\nthree\n"));
+    r.send(SAM);
+    // The server counts it, the news arrives, and the answer doesn't.
+    let Answer::Done { numbered, .. } = r.server.take(mine.clone(), "robin", now()) else { panic!() };
+    let robin = &mut r.people[ROBIN];
+    robin.hear(&numbered).unwrap();
+    assert_eq!(robin.shown.checksum(), robin.confirmed.checksum());
+    // So it still waits, is sent again, and its answer has the lost paragraph.
+    let again = robin.pending[0].clone();
+    let answer = r.server.take(again, "robin", now());
+    assert!(matches!(&answer, Answer::Done { clashes, .. } if clashes[0].1.mine == "robin"));
+    let robin = &mut r.people[ROBIN];
+    assert!(robin.answered(&mine.id, &answer).is_some());
+    assert!(robin.answered(&mine.id, &answer).is_none());
+    assert!(robin.pending.is_empty());
+}
+
+#[test]
+fn an_old_checklist_keeps_both_peoples_ticks() {
+    let mut board = ctx();
+    board.board.columns[0].cards[0].checklist = ["milk", "eggs", "eggs", "bread"].map(|t| ChecklistItem::new(t.into(), false)).to_vec();
+    let start = Space::new(board, Memory::default());
+    let people = WHO.iter().map(|w| Mirror::open(w, start.clone(), 0, Vec::new())).collect();
+    let mut r = Room { server: Referee::new(start, 0), people };
+    let tick = |r: &mut Room, who: usize, i: usize| {
+        let mut l = r.people[who].shown.ctx.board.columns[0].cards[0].checklist.clone();
+        l[i].done = true;
+        r.make(who, patch("a", CardPatch { checklist: Some(l), ..Default::default() }));
+    };
+    tick(&mut r, SAM, 0);
+    tick(&mut r, ROBIN, 2);
+    tick(&mut r, ROBIN, 3);
+    r.send(SAM);
+    r.send(ROBIN).into_iter().for_each(smooth);
+    let now: Vec<_> = r.card("a").checklist.iter().map(|i| (i.text.as_str(), i.done)).collect();
+    assert_eq!(now, [("milk", true), ("eggs", false), ("eggs", true), ("bread", true)]);
+    r.alike();
+}
+
+#[test]
+fn undoing_a_delete_leaves_a_page_that_is_back_alone() {
+    let mut r = room();
+    let c = r.make(ROBIN, unwrite("Guide"));
+    r.make(SAM, write("Guide", "one\n\ntwo\n\nsam\n"));
+    r.send(ROBIN);
+    r.send(SAM);
+    assert_eq!(r.people[ROBIN].undo(&c.id, Author::User, now()), Err(since("Guide")));
+    assert_eq!(r.page("Guide"), "one\n\ntwo\n\nsam\n");
+}
+
+#[test]
+fn the_notice_names_who_set_the_field() {
+    const MIKA: usize = 2;
+    let mut r = room();
+    let due = |d: &str| CardPatch { due: Some(Some(d.parse().unwrap())), ..Default::default() };
+    r.make(ROBIN, patch("a", CardPatch { title: Some("Robin's".into()), ..due("2026-12-01") }));
+    r.make(MIKA, title("a", "Mika's"));
+    r.send(MIKA);
+    r.make(SAM, patch("a", due("2026-12-02")));
+    let doing = r.col(1);
+    r.make(SAM, to("a", &doing, 0));
+    r.send(SAM);
+    let (replaced, ..) = done(r.send(ROBIN).pop().unwrap());
+    let by = |who: &str, value| Replaced { card: "a".into(), value, who: Some(who.into()) };
+    assert_eq!(replaced, [by("mika", CardPatch { title: Some("Mika's".into()), ..Default::default() }), by("sam", due("2026-12-02"))]);
+}
+
+#[test]
+fn a_checklist_item_reworded_by_both_is_reported() {
+    let mut r = room();
+    let list = |v: Vec<ChecklistItem>| patch("a", CardPatch { checklist: Some(v), ..Default::default() });
+    r.make(SAM, list(["call", "tidy"].map(|t| ChecklistItem::new(t.into(), false)).to_vec()));
+    r.send(SAM);
+    let reword = |i: usize, t: &str, r: &Room| {
+        let mut l = r.card("a").checklist.clone();
+        l[i].text = t.into();
+        l
+    };
+    let (sams, robins) = (reword(0, "call Dana", &r), reword(0, "phone", &r));
+    let (replaced, ..) = done(r.clash(list(sams.clone()), list(robins)));
+    let value = CardPatch { checklist: Some(vec![sams[0].clone()]), ..Default::default() };
+    assert_eq!(replaced, [Replaced { card: "a".into(), value, who: Some("sam".into()) }]);
+    let (sams, robins) = (reword(0, "call Dana", &r), reword(1, "tidy up", &r));
+    smooth(r.clash(list(sams), list(robins)));
+    r.alike();
+}
+
+#[test]
+fn a_change_made_to_be_slow_is_not() {
+    let mut r = room();
+    let t = std::time::Instant::now();
+    r.make(ROBIN, write("Guide", &"[[".repeat(50_000)));
+    r.make(ROBIN, write("Guide", &"*a".repeat(50_000)));
+    let items = |n: usize| (0..n).map(|i| ChecklistItem::new(format!("{i}"), false)).collect::<Vec<_>>();
+    r.make(ROBIN, patch("a", CardPatch { checklist: Some(items(20_000)), tags: Some((0..20_000).map(|i| i.to_string()).collect()), ..Default::default() }));
+    r.make(ROBIN, patch("a", CardPatch { checklist: Some(items(20_000).into_iter().rev().collect()), ..Default::default() }));
+    r.send(ROBIN);
+    assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+    r.alike();
 }
 
 #[test]
@@ -745,6 +851,7 @@ fn three_people_end_up_alike() {
         let mut news: Vec<Vec<Numbered>> = vec![Vec::new(); 3];
         let mut made: Vec<Vec<Change>> = vec![Vec::new(); 3];
         let mut settled = std::collections::HashMap::new();
+        let mut told: Vec<String> = Vec::new();
         for n in 0..20_000 {
             let w = d.roll(3);
             let over = n >= 200;
@@ -765,7 +872,7 @@ fn three_people_end_up_alike() {
                     }
                 }
                 0..=5 if post[w].is_empty() => {
-                    let Some(c) = r.people[w].pending.first().cloned() else { continue };
+                    let Some(c) = r.people[w].pending.iter().find(|c| !matches!(c.stage, Stage::Answered(_))).cloned() else { continue };
                     // It may never arrive, or its answer may be lost: either way it's sent again later.
                     if d.roll(5) == 0 {
                         continue;
@@ -788,7 +895,7 @@ fn three_people_end_up_alike() {
                 }
                 8 if !post[w].is_empty() => {
                     let (id, answer) = post[w].remove(0);
-                    r.people[w].answered(&id, &answer);
+                    told.extend(r.people[w].answered(&id, &answer).map(|c| c.id));
                 }
                 9 if d.roll(8) == 0 => {
                     // Restarted from what was saved, or everything fetched again.
@@ -813,6 +920,11 @@ fn three_people_end_up_alike() {
             assert_eq!(p.shown.checksum(), p.confirmed.checksum(), "seed {seed}");
         }
         names_fit(&r.server.space);
+        // Everyone was told once how each of their changes fared.
+        let mut all: Vec<String> = made.iter().flatten().map(|c| c.id.clone()).collect();
+        told.sort();
+        all.sort();
+        assert_eq!(told, all, "seed {seed}");
         for c in made.iter().flatten() {
             let ok = *settled.get(&c.id).unwrap_or_else(|| panic!("seed {seed}: nobody answered {c:?}"));
             *(if ok { &mut counted } else { &mut refusals }) += 1;

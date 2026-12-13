@@ -1,12 +1,13 @@
 //! A shared board with its pages and files, and what is remembered about each thing on it.
 use super::change::{Named, Shelved, id_of, mentions};
 use super::fit::Thing;
+use super::list::give_ids;
 use crate::model::Layout;
 use crate::ops::docs::sanitize_title;
 use crate::ops::{BoardCtx, Op, OpError, Stamp, apply_on};
 use crate::shelf::{Memory, Shelf, same};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A change's number and whose it was.
 type Touch = (u64, String);
@@ -20,6 +21,9 @@ pub struct Known {
     /// The last change to it, and the last one by anyone else than that person.
     last: Option<Touch>,
     other: Option<Touch>,
+    /// The last change to each of a card's fields.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fields: BTreeMap<String, Touch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,7 +37,10 @@ pub struct Space<S = Memory> {
 
 impl<S: Shelf> Space<S> {
     /// An empty shelf, or one whose pages and files get their ids from [`Space::name`].
-    pub fn new(ctx: BoardCtx, shelf: S) -> Space<S> {
+    pub fn new(mut ctx: BoardCtx, shelf: S) -> Space<S> {
+        // Once for everyone: ids that each computer made up would make one list look like two.
+        let cards = ctx.board.columns.iter_mut().flat_map(|c| &mut c.cards).chain(ctx.archive.iter_mut().map(|a| &mut a.card));
+        cards.for_each(|c| give_ids(&mut c.checklist));
         Space { ctx, shelf, cards: BTreeMap::new(), pages: BTreeMap::new(), files: BTreeMap::new() }
     }
 
@@ -85,6 +92,11 @@ impl<S: Shelf> Space<S> {
         [&known.last, &known.other].into_iter().flatten().find(|(_, w)| w != who)
     }
 
+    /// The last change to a field of a card, named as in its file.
+    pub(super) fn set_by(&self, card: &str, field: &str) -> Option<&Touch> {
+        self.cards.get(card)?.fields.get(field)
+    }
+
     pub fn card_title(&self, id: &str) -> Option<String> {
         let cards = self.ctx.board.columns.iter().flat_map(|c| &c.cards).chain(self.ctx.archive.iter().map(|a| &a.card));
         cards.into_iter().find(|c| c.id == id).map(|c| c.title.clone()).or_else(|| self.cards.get(id).map(|k| k.name.clone()))
@@ -93,11 +105,17 @@ impl<S: Shelf> Space<S> {
     /// `names`, and the ids of everything else that `ops` name and that is there.
     pub(super) fn named(&self, ops: &[&Op], names: &[Named]) -> Vec<Named> {
         let mut out: Vec<Named> = names.to_vec();
-        for (kind, name) in ops.iter().flat_map(|o| mentions(o)) {
-            if id_of(&out, kind, &name).is_none()
-                && let Some(id) = self.id(kind, &name)
+        // Each name once, as a page can have very many links.
+        let there: HashMap<_, _> = [(Shelved::Page, &self.pages), (Shelved::File, &self.files)]
+            .into_iter()
+            .flat_map(|(kind, all)| all.iter().filter(|(_, k)| !k.gone).map(move |(id, k)| ((kind, k.name.to_lowercase()), (id, k))))
+            .collect();
+        let mentioned: BTreeSet<_> = ops.iter().flat_map(|o| mentions(o)).map(|(kind, name)| (kind, sanitize_title(&name).to_lowercase())).collect();
+        for key in mentioned {
+            if let Some((id, k)) = there.get(&key)
+                && id_of(&out, key.0, &k.name).is_none()
             {
-                out.push(Named { kind, name: self.all(kind)[id].name.clone(), id: id.into() });
+                out.push(Named { kind: key.0, name: k.name.clone(), id: id.to_string() });
             }
         }
         out
@@ -151,6 +169,15 @@ impl<S: Shelf> Space<S> {
 
     /// Remembers who made change `seq`, for the things it changed.
     pub fn touch(&mut self, op: &Op, names: &[Named], seq: u64, who: &str) {
+        if let Op::Batch { ops } = op {
+            return ops.iter().for_each(|o| self.touch(o, names, seq, who));
+        }
+        if let Op::UpdateCard { card_id, patch } = op
+            && let Ok(serde_json::Value::Object(set)) = serde_json::to_value(patch)
+        {
+            let fields = &mut self.cards.entry(card_id.clone()).or_default().fields;
+            fields.extend(set.into_iter().map(|(field, _)| (field, (seq, who.to_string()))));
+        }
         for thing in self.things(op, names) {
             let known = match thing {
                 Thing::Card(id) => self.cards.entry(id).or_default(),

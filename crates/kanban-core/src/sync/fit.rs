@@ -1,6 +1,6 @@
 //! Fitting a change to a board that others have changed since: merged where it can be, refused where it can't.
 use super::change::{Change, Named, Shelved, id_of};
-use super::list::{give_ids, merge_checklist, merge_set};
+use super::list::{MAX_MERGED, give_ids, merge_checklist, merge_set, reworded};
 use super::space::Space;
 use super::text::{Clash, Merged, merge_text};
 use crate::model::Card;
@@ -9,6 +9,7 @@ use crate::ops::files::free_name;
 use crate::ops::{BoardCtx, CardPatch, Op, OpError, Stamp, apply_on, still_current};
 use crate::shelf::{Memory, Shelf, same};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Thing {
@@ -17,7 +18,8 @@ pub enum Thing {
     File(String),
 }
 
-/// Values of a card that this change replaced, set by `who` and never seen by the sender.
+/// Values of a card that this change replaced, set by `who` and never seen by the sender. Of a checklist, only the
+/// items whose words were replaced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Replaced {
     pub card: String,
@@ -82,9 +84,11 @@ impl<S: Shelf> Space<S> {
             Some(u) => (u.op, Some(u.was), u.names, u.since.unwrap_or(change.seen)),
             None => (&change.op, change.was.as_ref(), &change.names[..], change.seen),
         };
-        let renames = names
-            .iter()
-            .filter_map(|n| Some((n.name.clone(), self.known(n.kind, &n.id)?.name.clone())))
+        // One name for each id, whatever was sent.
+        let by_id: BTreeMap<_, _> = names.iter().map(|n| ((n.kind, &n.id), &n.name)).collect();
+        let renames = by_id
+            .into_iter()
+            .filter_map(|((kind, id), old)| Some((old.clone(), self.known(kind, id)?.name.clone())))
             .filter(|(old, now)| old != now)
             .collect();
         let stamp = Stamp { by: change.by, who: Some(who), now: change.at };
@@ -250,6 +254,8 @@ impl<S: Shelf> Fit<'_, S> {
                 let id = self.id(Shelved::Page, title)?;
                 let (mine, thing) = (self.text(text), Thing::Page(id.clone()));
                 match self.space.known(Shelved::Page, &id) {
+                    // The delete that this undoes has been undone by someone's writing.
+                    Some(k) if !k.gone && self.undo && matches!(was, Some(Op::WriteDoc { text: None, .. })) => return Err(self.space.changed(&thing, self.who)),
                     Some(k) if !k.gone => {
                         let now = self.space.shelf.page(&k.name).map_err(|e| self.space.refusal(e, self.who))?;
                         let base = match was {
@@ -344,10 +350,20 @@ impl<S: Shelf> Fit<'_, S> {
         Ok((k.name.clone(), thing))
     }
 
+    /// Tells that this change replaces another person's value that its sender hadn't seen.
+    fn replaced(&mut self, card: &Card, field: &str, set: impl FnOnce(&mut CardPatch)) {
+        let Some((_, who)) = self.space.set_by(&card.id, field).filter(|(seq, who)| *seq > self.since && who != self.who) else { return };
+        let at = self.out.replaced.iter().position(|r| r.card == card.id && r.who.as_ref() == Some(who)).unwrap_or_else(|| {
+            self.out.replaced.push(Replaced { card: card.id.clone(), value: CardPatch::default(), who: Some(who.clone()) });
+            self.out.replaced.len() - 1
+        });
+        set(&mut self.out.replaced[at].value);
+    }
+
     fn card(&mut self, thing: &Thing, card: &Card, patch: &mut CardPatch, was: &CardPatch) -> Result<(), Refusal> {
-        let mut replaced = CardPatch::default();
+        // The last value counts. The other one is told about, with who set it.
         macro_rules! single {
-            ($($f:ident),*) => { $(
+            ($($f:ident $name:literal),*) => { $(
                 if let (Some(mine), Some(was)) = (&patch.$f, &was.$f)
                     && *was != card.$f
                     && *mine != card.$f
@@ -355,33 +371,55 @@ impl<S: Shelf> Fit<'_, S> {
                     if self.undo {
                         return Err(self.space.changed(thing, self.who));
                     }
-                    replaced.$f = Some(card.$f.clone());
+                    self.replaced(card, $name, |p| p.$f = Some(card.$f.clone()));
                 }
             )* };
         }
-        single!(title, card_type, priority, color, due);
-        if replaced != CardPatch::default()
-            && let Some(who) = self.unseen(thing)
-        {
-            self.out.replaced.push(Replaced { card: card.id.clone(), value: replaced, who: Some(who) });
+        single!(title "title", card_type "type", priority "priority", color "color", due "due");
+        // A list too long to merge is one value, like a title.
+        macro_rules! whole {
+            ($f:ident $name:literal) => {{
+                let long = [&patch.$f, &was.$f, &Some(card.$f.clone())].into_iter().flatten().any(|l| l.len() > MAX_MERGED);
+                if long {
+                    single!($f $name);
+                }
+                long
+            }};
         }
         if let Some(mine) = &mut patch.description {
             *mine = self.merge(thing, was.description.as_ref().unwrap_or(&card.description), mine, &card.description)?;
         }
-        if let Some(mine) = &mut patch.links {
+        patch.links = patch.links.as_ref().map(|l| self.links(l));
+        if !whole!(links "links")
+            && let Some(mine) = &mut patch.links
+        {
             let base = was.links.as_ref().map_or_else(|| card.links.clone(), |l| self.links(l));
-            *mine = merge_set(&base, &self.links(mine), &card.links);
+            *mine = merge_set(&base, mine, &card.links);
         }
-        if let Some(mine) = &mut patch.tags {
+        if !whole!(tags "tags")
+            && let Some(mine) = &mut patch.tags
+        {
             *mine = merge_set(was.tags.as_ref().unwrap_or(&card.tags), mine, &card.tags);
         }
-        if let Some(mine) = &mut patch.people {
+        if !whole!(people "people")
+            && let Some(mine) = &mut patch.people
+        {
             *mine = merge_set(was.people.as_ref().unwrap_or(&card.people), mine, &card.people);
         }
-        if let Some(mine) = &mut patch.checklist {
-            *mine = merge_checklist(was.checklist.as_ref().unwrap_or(&card.checklist), mine, &card.checklist);
-            give_ids(mine);
+        if !whole!(checklist "checklist")
+            && let Some(mine) = &mut patch.checklist
+        {
+            let base = was.checklist.as_ref().unwrap_or(&card.checklist);
+            let lost = reworded(base, mine, &card.checklist);
+            if self.undo && !lost.is_empty() {
+                return Err(self.space.changed(thing, self.who));
+            }
+            if !lost.is_empty() {
+                self.replaced(card, "checklist", |p| p.checklist = Some(lost));
+            }
+            *mine = merge_checklist(base, mine, &card.checklist);
         }
+        patch.checklist.iter_mut().for_each(|l| give_ids(l));
         Ok(())
     }
 }

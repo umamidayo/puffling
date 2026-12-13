@@ -8,12 +8,15 @@ const RESERVED: [&str; 22] = [
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// In characters.
+const MAX_TITLE: usize = 120;
+
 /// A page title made safe to use as a Windows file name (without `.md`).
 pub fn sanitize_title(title: &str) -> String {
     let cleaned: String = title
         .chars()
         .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '-' } else { c })
-        .take(120)
+        .take(MAX_TITLE)
         .collect();
     let mut name = cleaned.trim_end_matches(['.', ' ']).trim_start().to_string();
     if name.is_empty() {
@@ -110,7 +113,9 @@ pub(crate) fn free_title(shelf: &dyn Shelf, title: &str, own: Option<&str>) -> S
     let mut name = base.clone();
     let mut n = 2;
     while shelf.has_page(&name) && !own.is_some_and(|o| same(&name, &sanitize_title(o))) {
-        name = format!("{base} ({n})");
+        let end = format!(" ({n})");
+        // A title is cut to its longest length, which must not cut the number off.
+        name = base.chars().take(MAX_TITLE - end.len()).collect::<String>() + &end;
         n += 1;
     }
     name
@@ -190,6 +195,18 @@ mod tests {
         apply(&mut c, &inv, Author::User, now()).unwrap();
         assert_eq!(list_docs(&c.docs_dir).unwrap(), ["A", "B"]);
         assert_eq!(c.board.columns[0].cards[0].links, ["A", "https://x.y"]);
+    }
+
+    #[test]
+    fn a_long_title_that_is_taken_gets_a_suffix() {
+        let mut c = ctx_with_docs();
+        let long = "x".repeat(120);
+        let numbered = |n: u32| format!("{} ({n})", "x".repeat(116));
+        for (from, now) in [("A", long.clone()), ("B", numbered(2)), ("C", numbered(3))] {
+            apply(&mut c, &Op::WriteDoc { title: from.into(), text: Some(from.into()) }, Author::User, crate::ops::test_util::now()).unwrap();
+            apply(&mut c, &Op::RenameDoc { from: from.into(), to: long.clone() }, Author::User, crate::ops::test_util::now()).unwrap();
+            assert_eq!(read_doc(&c.docs_dir, &now).unwrap(), from);
+        }
     }
 
     #[test]

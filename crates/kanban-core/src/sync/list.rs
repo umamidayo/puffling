@@ -26,6 +26,9 @@ fn order<K: PartialEq + Clone>(was: &[K], mine: &[K], now: &[K], stays: impl Fn(
     out
 }
 
+/// Longer lists aren't merged: that takes time with the square of their length, also on the server.
+pub const MAX_MERGED: usize = 1000;
+
 /// Tags, people and links: what either person added or removed counts.
 pub fn merge_set(was: &[String], mine: &[String], now: &[String]) -> Vec<String> {
     order(was, mine, now, |k| !was.contains(k) || (mine.contains(k) && now.contains(k)))
@@ -34,9 +37,12 @@ pub fn merge_set(was: &[String], mine: &[String], now: &[String]) -> Vec<String>
 /// Which item of `was` each item of `list` is: by id, or by text when one of them has none.
 fn same_items(was: &[ChecklistItem], list: &[ChecklistItem]) -> Vec<Option<usize>> {
     let mut found: Vec<Option<usize>> = list.iter().map(|i| was.iter().position(|w| w.id.is_some() && w.id == i.id)).collect();
+    let mut used = vec![false; was.len()];
+    found.iter().flatten().for_each(|w| used[*w] = true);
     for (n, item) in list.iter().enumerate() {
         if found[n].is_none() {
-            found[n] = (0..was.len()).find(|w| !found.contains(&Some(*w)) && was[*w].text == item.text && (item.id.is_none() || was[*w].id.is_none()));
+            found[n] = (0..was.len()).find(|w| !used[*w] && was[*w].text == item.text && (item.id.is_none() || was[*w].id.is_none()));
+            found[n].iter().for_each(|w| used[*w] = true);
         }
     }
     found
@@ -83,6 +89,15 @@ pub fn merge_checklist(was: &[ChecklistItem], mine: &[ChecklistItem], now: &[Che
         (_, (m, n)) => m.or(n),
     };
     order(&was_keys, &mine_keys, &now_keys, stays).iter().filter_map(merged).collect()
+}
+
+/// The items of `now` whose words `mine` replaces with other ones, both unlike `was`.
+pub fn reworded(was: &[ChecklistItem], mine: &[ChecklistItem], now: &[ChecklistItem]) -> Vec<ChecklistItem> {
+    let of = |list: &[ChecklistItem], i: &ChecklistItem| list.iter().find(|x| x.id.is_some() && x.id == i.id).map(|x| x.text.clone());
+    let both = |n: &&ChecklistItem| {
+        of(was, n).zip(of(mine, n)).is_some_and(|(w, m)| w != n.text && m != n.text && m != w)
+    };
+    now.iter().filter(both).cloned().collect()
 }
 
 /// Gives items that have none an id, so that they can be told apart later.

@@ -176,6 +176,8 @@ pub fn web_addresses(text: &str) -> Vec<Range<usize>> {
 /// The page and label of the `[[Page]]` that `rest` starts with, and how long it is.
 fn page_link(rest: &str) -> Option<(&str, &str, usize)> {
     let inner = rest.strip_prefix("[[")?;
+    // No link is this long, so a text full of open brackets isn't read to its end for each.
+    let inner = &inner[..inner.floor_char_boundary(2000)];
     let mut n = inner.find("]]")?;
     // A title may end in a bracket.
     n += inner[n + 2..].chars().take_while(|c| *c == ']').count();
@@ -483,7 +485,8 @@ pub fn inline_parse(md: &str) -> Option<(String, Vec<Span>)> {
             }
         }
     }
-    if open.iter().any(Option::is_some) {
+    // No one styles that much in one paragraph, and writing it out takes time with the square of it.
+    if open.iter().any(Option::is_some) || spans.len() > 1000 {
         return None;
     }
     spans.sort_by_key(|s| (s.range.start, Reverse(s.range.end)));

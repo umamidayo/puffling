@@ -1,5 +1,5 @@
 //! The app's side: the board as the server has it, and one's own changes that wait for its answer.
-use super::change::{Change, Named, Shelved, neighbours};
+use super::change::{Change, Named, Shelved, Stage, neighbours};
 use super::fit::{Refusal, Undone};
 use super::referee::{Answer, Numbered};
 use super::space::Space;
@@ -20,7 +20,8 @@ pub struct Mirror {
     pub confirmed: Space,
     /// The number of the last change in `confirmed`.
     pub seq: u64,
-    /// One's own changes that the server hasn't answered, oldest first.
+    /// One's own changes, oldest first, until both the change and its answer have come back. Those that aren't
+    /// `Answered` are sent again after a lost connection.
     pub pending: Vec<Change>,
     /// What people see: `confirmed`, with every pending change that fits.
     pub shown: Space,
@@ -49,7 +50,7 @@ impl Mirror {
             names.retain(|n| n.kind != kind || !same(&n.name, &name));
             names.push(Named { kind, name, id: new_id() });
         }
-        let change = Change { id: new_id(), op, was: None, seen: self.seq, after: Vec::new(), names, at: now, by, undoes: None };
+        let change = Change { id: new_id(), op, was: None, seen: self.seq, after: Vec::new(), names, at: now, by, undoes: None, stage: Stage::Waiting };
         self.add(change, None)
     }
 
@@ -64,7 +65,7 @@ impl Mirror {
             Some(u) => {
                 let change = Change {
                     id: new_id(), op: u.op.clone(), was: None, seen: self.seq, after: Vec::new(),
-                    names: u.names.to_vec(), at: now, by, undoes: Some(id.into()),
+                    names: u.names.to_vec(), at: now, by, undoes: Some(id.into()), stage: Stage::Waiting,
                 };
                 self.add(change, Some(u))
             }
@@ -101,34 +102,42 @@ impl Mirror {
         self.confirmed.touch(&e.op, &n.names, n.seq, who.unwrap_or_default());
         self.seq = n.seq;
         self.log.insert(e.id.clone(), n.clone());
-        self.pending.retain(|c| c.id != e.id);
+        self.pending.retain(|c| c.id != e.id || c.stage == Stage::Waiting);
+        self.pending.iter_mut().filter(|c| c.id == e.id).for_each(|c| c.stage = Stage::Heard);
         self.show();
         Ok(())
     }
 
-    /// The server's answer to one's own change. Gives back a refused one, to tell about it.
+    /// The server's answer to one's own change. Gives the change back the first time, to tell about a refusal or
+    /// what it replaced.
     pub fn answered(&mut self, id: &str, answer: &Answer) -> Option<Change> {
-        // One that counts waits until it's heard, so that it doesn't vanish in between.
-        if matches!(answer, Answer::Done { numbered, .. } if numbered.seq > self.seq) {
-            return None;
+        let at = self.pending.iter().position(|c| c.id == id && !matches!(c.stage, Stage::Answered(_)))?;
+        match answer {
+            // It stays until it's heard, so that it doesn't vanish in between.
+            Answer::Done { numbered, .. } if numbered.seq > self.seq => {
+                self.pending[at].stage = Stage::Answered(numbered.seq);
+                Some(self.pending[at].clone())
+            }
+            _ => {
+                let change = self.pending.remove(at);
+                self.show();
+                Some(change)
+            }
         }
-        let at = self.pending.iter().position(|c| c.id == id)?;
-        let change = self.pending.remove(at);
-        self.show();
-        matches!(answer, Answer::Refused(_)).then_some(change)
     }
 
     /// The whole board, fetched again. What waits goes on top. The layout is one's own.
     pub fn replace(&mut self, mut confirmed: Space, seq: u64) {
         confirmed.ctx.board.layout = self.confirmed.ctx.board.layout;
         (self.confirmed, self.seq) = (confirmed, seq);
+        self.pending.retain(|c| !matches!(c.stage, Stage::Answered(n) if n <= seq));
         self.show();
     }
 
     /// shortcut: copies the whole board for every change heard; change only what differs once big boards feel slow.
     fn show(&mut self) {
         self.shown = self.confirmed.clone();
-        for c in &self.pending {
+        for c in self.pending.iter().filter(|c| c.stage != Stage::Heard) {
             let back = c.undoes.as_ref().and_then(|id| undone(&self.pending, &self.log, id));
             // One that doesn't fit now may fit again later; the server decides.
             if let Ok(f) = self.shown.fit(c, &self.who, back) {
@@ -139,8 +148,8 @@ impl Mirror {
 }
 
 fn undone<'a>(pending: &'a [Change], log: &'a HashMap<String, Numbered>, id: &str) -> Option<Undone<'a>> {
-    match pending.iter().find(|c| c.id == id) {
-        Some(c) => Some(Undone { op: c.was.as_ref()?, was: &c.op, names: &c.names, since: None }),
-        None => log.get(id)?.undone(),
+    match log.get(id) {
+        Some(n) => n.undone(),
+        None => pending.iter().find(|c| c.id == id).and_then(|c| Some(Undone { op: c.was.as_ref()?, was: &c.op, names: &c.names, since: None })),
     }
 }

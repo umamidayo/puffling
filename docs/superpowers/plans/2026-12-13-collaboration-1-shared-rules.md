@@ -255,3 +255,11 @@ pub fn checksum(board: &Board, archive: &[ArchivedCard], shelf: &dyn Shelf) -> S
 
 ## Not in this part
 The network, keys and invites, the database, history limits, backups and size limits (part 2); `confirmed/` and `pending.jsonl` on disk, edits from outside, recovery after a restored server (part 3); anything you can see (part 4).
+
+## Left for the later parts
+Found in the review of this part:
+- **Part 2:** limit the number of parts in a batch (each copies the board), keep answers and their log in the database, and limit a comment's time to the server's clock as entries already are.
+- **Part 3:** merge what others wrote into an open editor before saving it, as `Mirror::make` compares with the board shown at that moment. Keep the log for undo on disk. Drop an undo quietly when the change before it was refused. To undo a redone change, pass its newest link.
+- **Undoing a deleted priority or a preset** overwrites what someone chose since, as it does today on one computer. Applying a preset also removes a tag someone else just added.
+- **Names of columns, tags and priorities:** the last one counts, without a notice.
+- **Not checked:** building for Linux, which the server needs (part 2).
