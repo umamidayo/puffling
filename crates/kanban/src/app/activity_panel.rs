@@ -113,7 +113,7 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
     if app.log.len() > SHOWN {
         list = list.push(text("Older entries are in activity.jsonl").size(ts(11.0)).color(tok().muted));
     }
-    let body = column![head, undo, scrollable(list).height(Fill)].spacing(10).padding([16, 14]);
+    let body = column![head, undo, scrollable(list).auto_scroll(true).height(Fill)].spacing(10).padding([16, 14]);
     Some(container(container(body).width(WIDTH)).width(w).height(Fill).clip(true).style(theme::sidebar).into())
 }
 

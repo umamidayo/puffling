@@ -95,7 +95,7 @@ pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
                 text_input("Search icons (bug, rocket, star…)", &s.query).on_input(|q| msg(Msg::Query(q))).size(ts(13.0)).padding([5, 8]).style(theme::text_input_style),
             ]
             .spacing(10);
-            c = c.push(if s.results.is_empty() { Element::from(text("No icons match").size(ts(13.0)).color(tok().muted)) } else { scrollable(grid(cells)).height(260).into() });
+            c = c.push(if s.results.is_empty() { Element::from(text("No icons match").size(ts(13.0)).color(tok().muted)) } else { scrollable(grid(cells)).auto_scroll(true).height(260).into() });
             c.into()
         }
         Tab::Mine => {
@@ -124,7 +124,7 @@ pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
             if let Some(e) = &s.error {
                 c = c.push(text(e).size(ts(12.0)).color(resolve("red")));
             }
-            c = c.push(if s.mine.is_empty() { Element::from(text("No icons yet").size(ts(13.0)).color(tok().muted)) } else { scrollable(grid(cells)).height(220).into() });
+            c = c.push(if s.mine.is_empty() { Element::from(text("No icons yet").size(ts(13.0)).color(tok().muted)) } else { scrollable(grid(cells)).auto_scroll(true).height(220).into() });
             c.into()
         }
     };

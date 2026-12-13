@@ -81,7 +81,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let line = crate::widgets::split::split(info, actions, 10.0);
         col = col.push(container(line).padding([10, 12]).style(theme::dialog));
     }
-    scrollable(col).height(Fill).into()
+    scrollable(col).auto_scroll(true).height(Fill).into()
 }
 
 #[cfg(test)]

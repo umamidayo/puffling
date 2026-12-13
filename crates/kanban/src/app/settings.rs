@@ -205,7 +205,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         );
     }
 
-    column![head, tabs, scrollable(rows).height(iced::Length::Shrink), add, bottom].spacing(14).padding(22).width(520).into()
+    column![head, tabs, scrollable(rows).auto_scroll(true).height(iced::Length::Shrink), add, bottom].spacing(14).padding(22).width(520).into()
 }
 
 #[cfg(test)]

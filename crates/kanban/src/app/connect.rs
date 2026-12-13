@@ -219,7 +219,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     .spacing(8);
 
     let content = column![head, status_row, tabs, body, access].spacing(16).padding([18, 22]);
-    container(scrollable(content)).width(680).into()
+    container(scrollable(content).auto_scroll(true)).width(680).into()
 }
 
 #[cfg(test)]

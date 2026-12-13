@@ -468,7 +468,7 @@ pub fn view<'a>(s: &'a State, b: &'a Board, card: Option<&'a Card>) -> Element<'
     .spacing(18)
     .padding(Padding::new(22.0).right(30));
 
-    column![scrollable(body).height(Fill), container(actions).padding([12, 22])].into()
+    column![scrollable(body).auto_scroll(true).height(Fill), container(actions).padding([12, 22])].into()
 }
 
 #[cfg(test)]

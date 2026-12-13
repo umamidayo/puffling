@@ -1131,7 +1131,7 @@ impl App {
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
         let b = &self.ctx.as_ref()?.board;
         // Scrolls when the window is too low for all of it.
-        let low = |e| iced::widget::scrollable(e).id("dialog-scroll");
+        let low = |e| iced::widget::scrollable(e).id("dialog-scroll").auto_scroll(true);
         let dialog = match &self.modal {
             Modal::None => return None,
             Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).height(Fill).max_height(760.0),
@@ -1617,7 +1617,7 @@ impl App {
         if let Some((t, at)) = &self.context {
             layers = layers.push(context_menu::view(self, t, *at));
         }
-        layers.push(self.toast_layer()).into()
+        crate::widgets::hold_scroll::hold_scroll(layers.push(self.toast_layer()))
     }
 
     /// The floating copy of what is being dragged, under the cursor.

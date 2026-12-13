@@ -194,6 +194,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() }
     };
     let board = scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
+        .id("board")
+        .auto_scroll(true)
         .direction(direction)
         .width(Fill)
         .height(Fill);
