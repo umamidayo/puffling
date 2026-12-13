@@ -6,7 +6,8 @@
 use super::Message;
 use crate::icons;
 use crate::theme::{self, tok, SEMIBOLD, SOFT, ts};
-use iced::widget::{button, container, row, text};
+use crate::widgets::controls::hint;
+use iced::widget::{button, container, row, text, tooltip::Position};
 use iced::{Alignment, Element, Fill, Task, window};
 
 pub const HEIGHT: f32 = 34.0;
@@ -155,12 +156,12 @@ fn win(m: Msg) -> Message {
     Message::Window(m)
 }
 
-fn control<'a>(icon: &'a str, msg: Msg, close: bool) -> Element<'a, Message> {
-    button(container(icons::ui(icon, 14.0, SOFT)).center_x(46).center_y(HEIGHT))
+fn control<'a>(icon: &'a str, name: &'a str, msg: Msg, close: bool) -> Element<'a, Message> {
+    let b = button(container(icons::ui(icon, 14.0, SOFT)).center_x(46).center_y(HEIGHT))
         .padding(0)
         .style(theme::window_button(close))
-        .on_press(win(msg))
-        .into()
+        .on_press(win(msg));
+    hint(b, name, Position::Bottom)
 }
 
 pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
@@ -171,9 +172,9 @@ pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
     let grip = container(title).padding([0, 12]).width(Fill).height(HEIGHT).align_y(Alignment::Center);
     let bar = row![
         grip,
-        control("minus", Msg::Minimize, false),
-        control(if maximized { "copy" } else { "square" }, Msg::ToggleMaximize, false),
-        control("x", Msg::Close, true),
+        control("minus", "Minimize", Msg::Minimize, false),
+        control(if maximized { "copy" } else { "square" }, if maximized { "Restore" } else { "Maximize" }, Msg::ToggleMaximize, false),
+        control("x", "Close", Msg::Close, true),
     ];
     container(bar).width(Fill).height(HEIGHT).style(theme::main_area).into()
 }

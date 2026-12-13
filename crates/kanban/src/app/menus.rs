@@ -6,9 +6,11 @@ use crate::code::Lang;
 use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
 use crate::widgets::controls::{self, Badge, Strip, strip, strip_height, well};
 use crate::widgets::popup::{At, Menu, Press, popup};
+use crate::widgets::right_click::{Edit, Field};
 use crate::widgets::scroll::scroll;
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Color, Element, Length, Point, Task};
+use kanban_core::markdown::Kind;
 use kanban_core::model::{CardHeight, CardWidth, Entry, LaneBy, Layout, LayoutMode};
 use kanban_core::search::DueFilter;
 
@@ -24,6 +26,19 @@ pub enum Target {
     Card(String),
     Column(String),
     Board(String),
+    /// A column below its top, or its part of a lane.
+    Space { column: String, lane: Option<Option<String>> },
+    /// The board beside its columns.
+    Empty,
+    /// The box being typed in; `block` when it is a line of the open page.
+    Text { block: Option<usize>, selected: bool },
+    /// Part of a page that isn't typed in: a picture, a line, a folded snippet.
+    Block(usize),
+    /// A page, in the list or around its text.
+    Page(String),
+    /// Where the pages are, beside them.
+    Pages,
+    File(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +132,23 @@ impl App {
             MenuId::Context(Target::Card(id)) => one(self.card_strips(id)),
             MenuId::Context(Target::Column(id)) | MenuId::Column(id) => one(self.column_strips(id)),
             MenuId::Context(Target::Board(id)) => one(self.board_strips(id)),
+            MenuId::Context(Target::Space { column, lane }) => {
+                let mut v = self.column_strips(column);
+                if !v.is_empty() {
+                    v.insert(0, item("Add a card", "plus", Message::StartEdit(Editing::NewCard { column_id: column.clone(), value: String::new(), lane: lane.clone() })));
+                }
+                one(v)
+            }
+            MenuId::Context(Target::Empty) => one(vec![
+                item("Add a column", "plus", Message::StartEdit(Editing::NewColumn { value: String::new() })),
+                item("View", "columns-3", Message::Menu(Msg::Toggle(MenuId::View))),
+                item("Board settings", "settings-2", Message::OpenSettings),
+            ]),
+            MenuId::Context(Target::Text { block, selected }) => one(self.text_strips(*block, *selected)),
+            MenuId::Context(Target::Block(i)) => one(self.block_strips(*i)),
+            MenuId::Context(Target::Page(title)) => one(self.page_strips(title)),
+            MenuId::Context(Target::Pages) => one(vec![item("New page", "plus", Message::Docs(docs::Msg::New))]),
+            MenuId::Context(Target::File(name)) => one(self.file_strips(name)),
             MenuId::View => self.ctx.as_ref().map_or_else(Vec::new, |c| view_groups(&c.board.layout)),
             MenuId::Filter => self.filter_groups(),
             MenuId::Settings => {
@@ -180,6 +212,85 @@ impl App {
             item("Color and icon", "palette", Message::OpenPicker(super::PickTarget::Board(id.into()))),
             item("Delete board", "trash-2", Message::DeleteBoard(id.into())).danger(),
         ]
+    }
+
+    fn text_strips(&self, block: Option<usize>, selected: bool) -> Vec<Strip<Message>> {
+        let only = |mut s: Strip<Message>| {
+            if !selected {
+                s.press = None;
+            }
+            s
+        };
+        let mut v = vec![
+            only(item("Cut", "scissors", Message::Typed(Edit::Cut))),
+            only(item("Copy", "copy", Message::Typed(Edit::Copy))),
+            item("Paste", "clipboard-paste", Message::Typed(Edit::Paste)),
+            item("Select all", "square-dashed-text", Message::Typed(Edit::SelectAll)),
+        ];
+        if let Some(i) = block {
+            let code = self.docs.open.as_ref().is_some_and(|e| e.language(i).is_some());
+            if selected && !code {
+                v.push(item("Make it a link", "link", Message::Docs(docs::Msg::Editor(docs::editor::Msg::LinkAsk(i)))));
+            }
+            v.extend(self.block_strips(i));
+        }
+        v
+    }
+
+    /// What can be done with a whole line or piece of the open page.
+    fn block_strips(&self, i: usize) -> Vec<Strip<Message>> {
+        let Some(b) = self.docs.open.as_ref().and_then(|e| e.page.blocks.get(i)) else { return Vec::new() };
+        let edit = |m| Message::Docs(docs::Msg::Editor(m));
+        let mut v = Vec::new();
+        if matches!(b.kind, Kind::Code { .. }) {
+            v.push(item("Copy the code", "copy", edit(docs::editor::Msg::Copy(i))));
+        }
+        if docs::editor::editable(&b.kind) {
+            v.push(item("Turn into…", "shapes", Message::Menu(Msg::Toggle(MenuId::Doc(docs::toolbar::Menu::Kind(i))))));
+        }
+        v.push(item("Remove from page", "trash-2", edit(docs::editor::Msg::Remove(i))).danger());
+        v
+    }
+
+    fn page_strips(&self, title: &str) -> Vec<Strip<Message>> {
+        if !self.docs.pages.iter().any(|p| p == title) {
+            return Vec::new();
+        }
+        let mut v = vec![
+            item("New page", "plus", Message::Docs(docs::Msg::New)),
+            item("Rename", "pencil", Message::Docs(docs::Msg::StartRename(title.into()))),
+            item("Delete", "trash-2", Message::Docs(docs::Msg::AskDelete(title.into()))).danger(),
+        ];
+        if self.docs.open.as_ref().is_none_or(|e| e.title != title) {
+            v.insert(0, item("Open", "file-text", Message::Docs(docs::Msg::Open(title.into()))));
+        }
+        v
+    }
+
+    fn file_strips(&self, name: &str) -> Vec<Strip<Message>> {
+        if !self.docs.has_file(name) {
+            return Vec::new();
+        }
+        let mut v = vec![item("Delete", "trash-2", Message::Docs(docs::Msg::RemoveFile(name.into()))).danger()];
+        if kanban_core::markdown::media_kind(name).is_some() {
+            v.insert(0, item("Open", "external-link", Message::Docs(docs::Msg::OpenFile(name.into()))));
+        }
+        v
+    }
+
+    /// A text box was right-clicked.
+    pub(super) fn field_menu(&mut self, f: Field) -> Task<Message> {
+        if !self.drag.is_idle() {
+            return Task::none();
+        }
+        let page = self.docs.open.as_ref().filter(|_| self.tab == super::BoardTab::Docs && matches!(self.modal, super::Modal::None));
+        let block = page.and_then(|e| (0..e.contents.len()).find(|i| f.id == Some(docs::editor::block_id(*i).into())));
+        let text = match &self.modal {
+            super::Modal::CardEditor(s) => s.typing.as_ref().map(|t| &t.text),
+            _ => page.zip(block).map(|(e, i)| &e.contents[i]),
+        };
+        let selected = f.selected.unwrap_or_else(|| text.is_some_and(|t| t.selection().is_some()));
+        self.open_menu(MenuId::Context(Target::Text { block, selected }))
     }
 
     fn filter_groups(&self) -> Vec<Group> {

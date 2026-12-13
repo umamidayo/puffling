@@ -4,9 +4,9 @@ use super::anim::Glide;
 use super::{App, BoardTab, Editing, Message, activity_panel, sidebar, titlebar};
 use crate::prefs::PanelPrefs;
 use crate::theme::{self, MEDIUM, SOFT, alpha, tok, ts};
-use crate::widgets::controls::{round_in, tip};
+use crate::widgets::controls::round_in;
 use crate::widgets::live::{glyph, live};
-use iced::widget::{Space, container, float, mouse_area, opaque, pin, row, text, tooltip};
+use iced::widget::{Space, container, float, mouse_area, opaque, pin, row, text};
 use iced::{Alignment, Color, Element, Fill, Padding, Point, Rectangle, Shadow, Size, Task, Vector, mouse};
 use std::time::{Duration, Instant};
 
@@ -465,7 +465,7 @@ pub fn head<'a>(app: &'a App, which: Which, icon: &str, name: &'a str, strip: bo
         return spot.into();
     }
     let (icon, hint) = if app.wants_fold(which) { ("pin", "Keep it open") } else { ("pin-off", "Fold it into a strip") };
-    let pin = (!app.must_fold(which)).then(|| tooltip(round_in(icon, SOFT, 26.0, Some(msg(Msg::Pin(which)))), tip(hint), tooltip::Position::Bottom));
+    let pin = (!app.must_fold(which)).then(|| round_in(icon, hint, SOFT, 26.0, Some(msg(Msg::Pin(which)))));
     let line = row![spot, container(text(name).size(ts(14.0)).font(MEDIUM)).width(Fill), pin, more].spacing(2).align_y(Alignment::Center);
     mouse_area(container(line).padding(Padding::ZERO.right(8))).on_press(msg(Msg::GrabHeader(which))).on_release(msg(Msg::Release)).interaction(mouse::Interaction::Grab).into()
 }

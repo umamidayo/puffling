@@ -2,9 +2,9 @@
 use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, Message, PickTarget};
 use crate::icons;
-use crate::widgets::controls::{Place, action, round_in, switcher, well};
+use crate::widgets::controls::{Place, action, hint, round_in, switcher, well};
 use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use iced::widget::{Space, button, column, container, mouse_area, row, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, row, text, text_input, tooltip::Position};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::model::{Board, Entry, EntryKind};
 use kanban_core::presets::Preset;
@@ -84,14 +84,15 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
         .on_press(Message::Drag(DragEvent::Press(Item::Entry { id: e.id.clone(), from_idx: i })))
         .on_release(Message::Drag(DragEvent::Release))
         .interaction(mouse::Interaction::Grab);
+    let look = if kind == EntryKind::Type { "Color and icon" } else { "Color" };
     let swatch = button(Space::new().width(14).height(14))
         .padding(0)
         .style(theme::swatch(color, false))
         .on_press(Message::OpenPicker(PickTarget::Entry(kind, e.id.clone())));
-    let mut r = row![handle, swatch].spacing(10).align_y(Alignment::Center);
+    let mut r = row![handle, hint(swatch, look, Position::Bottom)].spacing(10).align_y(Alignment::Center);
     if kind == EntryKind::Type {
         let icon = icons::view(e.icon.as_deref(), app.store.data_dir(), 15.0, color).unwrap_or_else(|| icons::ui("image-plus", 15.0, tok().muted));
-        r = r.push(button(icon).padding(3).style(theme::button_ghost).on_press(Message::OpenPicker(PickTarget::Entry(kind, e.id.clone()))));
+        r = r.push(hint(button(icon).padding(3).style(theme::button_ghost).on_press(Message::OpenPicker(PickTarget::Entry(kind, e.id.clone()))), look, Position::Bottom));
     }
     let name: Element<'a, Message> = match &s.renaming {
         Some((id, value)) if *id == e.id => well(text_input("Name", value)
@@ -106,7 +107,7 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
     let n = usage(b, kind, &e.id);
     r = r.push(container(name).width(Fill));
     r = r.push(text(if n == 0 { "unused".into() } else { format!("used by {}", cards(n)) }).size(ts(12.0)).color(tok().muted));
-    r = r.push(round_in("trash-2", tok().muted, 26.0, Some(msg(Msg::Delete(e.id.clone())))));
+    r = r.push(round_in("trash-2", "Delete", tok().muted, 26.0, Some(msg(Msg::Delete(e.id.clone())))));
     let now = std::time::Instant::now();
     let held = crate::widgets::carry::carry(container(r).height(ROW_H).align_y(Alignment::Center), |g| Message::Grab(g, false)).key(&e.id).fall(app.anims.fall(&e.id, now)).nudge(iced::Vector::new(0.0, app.anims.nudged(&e.id, now)));
     let mut area = mouse_area(held).on_release(Message::Drag(DragEvent::Release));
@@ -140,7 +141,7 @@ fn drop_line<'a>() -> Element<'a, Message> {
 pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message> {
     let place = |k: EntryKind, icon| Place { icon, name: plural(k).into(), on: s.tab == k, press: msg(Msg::Tab(k)) };
     let tabs = switcher(vec![place(EntryKind::Type, "shapes"), place(EntryKind::Priority, "flag"), place(EntryKind::Tag, "tag")]);
-    let head = row![text("Board settings").size(ts(17.0)).font(SEMIBOLD).width(Fill), round_in("x", SOFT, 30.0, Some(msg(Msg::Close)))].align_y(Alignment::Center);
+    let head = row![text("Board settings").size(ts(17.0)).font(SEMIBOLD).width(Fill), round_in("x", ("Close", "Esc"), SOFT, 30.0, Some(msg(Msg::Close)))].align_y(Alignment::Center);
 
     let list = b.settings.list(s.tab);
     let line_at = match (app.drag.item(), app.effective_target()) {

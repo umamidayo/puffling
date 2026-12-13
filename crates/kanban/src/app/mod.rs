@@ -139,6 +139,8 @@ pub struct App {
     pub parting: Option<(Modal, Instant)>,
     /// Last cursor position in window coordinates (tracked only while a drag is active).
     pub cursor: Point,
+    /// The last thing a menu did to a text box, numbered.
+    typed: Option<(u64, crate::widgets::right_click::Edit)>,
     pub card_heights: HashMap<String, f32>,
     /// The card or board row under the pointer.
     pub hovered: Option<String>,
@@ -231,6 +233,10 @@ pub enum Message {
     Window(titlebar::Msg),
     /// A right-click.
     Context(menus::Target),
+    /// A text box was right-clicked.
+    Field(crate::widgets::right_click::Field),
+    /// Does this to the text box being typed in.
+    Typed(crate::widgets::right_click::Edit),
     Menu(menus::Msg),
     Bar(top_bar::Msg),
     /// Pointer position, tracked only while over something right-clickable.
@@ -340,6 +346,7 @@ impl App {
             drag: Drag::default(),
             anims: Anims::with_enabled(prefs.animations),
             cursor: Point::ORIGIN,
+            typed: None,
             card_heights: HashMap::new(),
             hovered: None,
             modal: Modal::None,
@@ -1637,6 +1644,8 @@ impl App {
                     return self.open_menu(menus::MenuId::Context(t));
                 }
             }
+            Message::Field(f) => return self.field_menu(f),
+            Message::Typed(e) => self.typed = Some((self.typed.map_or(1, |t| t.0 + 1), e)),
             Message::Menu(m) => return self.menu_msg(m),
             Message::Bar(m) => return self.bar_msg(m),
             Message::Pointer(p) => self.cursor = p,
@@ -1773,7 +1782,8 @@ impl App {
         layers = layers.push(self.modal_layer().unwrap_or_else(|| Space::new().into()));
         layers = layers.push(self.ghost().unwrap_or_else(|| Space::new().into()));
         layers = layers.push(self.context_menu().unwrap_or_else(|| Space::new().into()));
-        crate::widgets::fx::layer(crate::widgets::hold_scroll::hold_scroll(layers.push(self.toast_layer())))
+        let all = crate::widgets::right_click::right_click(layers.push(self.toast_layer()), Message::Pointer, Message::Field, self.typed);
+        crate::widgets::fx::layer(crate::widgets::hold_scroll::hold_scroll(all))
     }
 
     /// The floating copy of what is being dragged, under the cursor.
@@ -2647,6 +2657,112 @@ mod review_fixes {
         move || {
             std::fs::remove_dir(&file).unwrap();
             std::fs::rename(&kept, &file).unwrap();
+        }
+    }
+
+    /// What a real right click on `words` asks for, done.
+    fn right_click(app: &mut App, words: &str) {
+        let at = ui(app).find(words).unwrap_or_else(|e| panic!("{words}: {e}")).bounds().center();
+        right_click_at(app, at);
+    }
+
+    fn right_click_at(app: &mut App, at: iced::Point) {
+        app.menu = None;
+        let messages: Vec<_> = {
+            let mut ui = ui(app);
+            ui.point_at(at);
+            let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)), Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right))]);
+            ui.into_messages().collect()
+        };
+        for m in messages {
+            let _ = app.update(m);
+        }
+    }
+
+    fn labels(app: &App) -> Vec<String> {
+        let id = &app.menu.as_ref().expect("a menu").id;
+        app.menu_groups(id).into_iter().flat_map(|g| g.strips).map(|s| format!("{}{}", if s.press.is_none() && s.steps.is_none() { "-" } else { "" }, s.label)).collect()
+    }
+
+    #[test]
+    fn right_clicks_open_menus() {
+        use menus::{MenuId, Target};
+        let (_d, mut app) = test_app();
+        anim::set_on(false);
+        app.size = iced::Size::new(1280.0, 800.0);
+        let card = add_card(&mut app, 0, "Buy milk");
+        let cols: Vec<_> = board(&app).columns.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+        let (id, name) = app.boards[0].clone();
+        let space = |lane| Target::Space { column: cols[1].0.clone(), lane };
+        for (words, want) in [("Buy milk", Target::Card(card)), (cols[1].1.as_str(), Target::Column(cols[1].0.clone())), (&name, Target::Board(id)), ("No cards yet", space(None))] {
+            right_click(&mut app, words);
+            let open = app.menu.take().unwrap_or_else(|| panic!("{words}: no menu"));
+            assert_eq!(open.id, MenuId::Context(want));
+            assert!(open.point.x > 0.0 && open.point.y > 0.0, "{words}: it opens at the pointer");
+        }
+        // Beside the columns.
+        right_click_at(&mut app, iced::Point::new(1270.0, 700.0));
+        assert_eq!(app.menu.as_ref().map(|m| &m.id), Some(&MenuId::Context(Target::Empty)));
+        let _ = app.update(Message::Menu(menus::Msg::Pick(Box::new(Message::Menu(menus::Msg::Toggle(MenuId::View))))));
+        assert!(app.menu_open(&MenuId::View), "one menu opens the next");
+        app.menu = None;
+        // In a lane, the new card goes into that lane.
+        let lane = Some(board(&app).settings.priorities[0].id.clone());
+        let _ = app.update(Message::Context(space(Some(lane.clone()))));
+        assert_eq!(labels(&app)[0], "Add a card");
+        let add = app.menu_groups(&MenuId::Context(space(Some(lane.clone())))).remove(0).strips.remove(0).press.unwrap();
+        let _ = app.update(add);
+        assert!(matches!(&app.editing, Editing::NewCard { lane: l, .. } if *l == Some(lane)));
+    }
+
+    #[test]
+    fn right_clicks_in_docs_know_the_page_the_line_and_the_file() {
+        use menus::{MenuId, Target};
+        let (_d, mut app) = test_app();
+        anim::set_on(false);
+        app.size = iced::Size::new(1280.0, 800.0);
+        let files = kanban_core::ops::files::files_dir(&app.ctx.as_ref().unwrap().docs_dir);
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("trip.mp4"), b"x").unwrap();
+        for (t, text) in [("One", "some words\n\n![[trip.mp4]]\n"), ("Two", "x")] {
+            app.run_op(Op::WriteDoc { title: t.into(), text: Some(text.into()) }).unwrap();
+        }
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        app.refresh_docs();
+        let _ = app.update(Message::Docs(docs::Msg::List(true)));
+        right_click(&mut app, "Two");
+        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Delete"]);
+        right_click(&mut app, "trip.mp4");
+        assert_eq!(labels(&app), ["Open", "Delete"]);
+        let _ = app.update(Message::Docs(docs::Msg::Open("One".into())));
+        right_click(&mut app, "Opens in your video player");
+        assert_eq!(labels(&app), ["Remove from page"]);
+        // A line of text gets the keyboard, and its own choices.
+        let at = line(&app, 0);
+        right_click_at(&mut app, at);
+        let want = Target::Text { block: Some(0), selected: false };
+        assert_eq!(app.menu.as_ref().map(|m| &m.id), Some(&MenuId::Context(want)));
+        assert_eq!(app.docs.open.as_ref().unwrap().focus, Some(0));
+        assert_eq!(labels(&app), ["-Cut", "-Copy", "Paste", "Select all", "Turn into…", "Remove from page"]);
+        let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Edit(0, iced::widget::text_editor::Action::SelectAll))));
+        app.menu = None;
+        let field = crate::widgets::right_click::Field { id: Some(docs::editor::block_id(0).into()), selected: None };
+        let _ = app.update(Message::Field(field));
+        assert_eq!(labels(&app), ["Cut", "Copy", "Paste", "Select all", "Make it a link", "Turn into…", "Remove from page"]);
+        // Deleting from the page brings out the list, which asks first.
+        let _ = app.update(Message::Docs(docs::Msg::AskDelete("One".into())));
+        assert!(app.docs.list_open && app.docs.pages.len() == 2);
+    }
+
+    /// The middle of a page's line.
+    fn line(app: &App, i: usize) -> iced::Point {
+        ui(app).find(iced::widget::Id::from(docs::editor::block_id(i))).unwrap().bounds().center()
+    }
+
+    #[test]
+    fn every_menu_icon_exists() {
+        for name in ["scissors", "copy", "clipboard-paste", "square-dashed-text", "link", "shapes", "trash-2", "external-link", "file-text", "plus", "pencil", "columns-3", "settings-2"] {
+            assert!(crate::icons::builtin(name).is_some(), "{name}");
         }
     }
 

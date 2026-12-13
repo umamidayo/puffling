@@ -1,6 +1,7 @@
 //! The page editor: one iced text editor per text block, with inline styles drawn by `SpanHl`.
 use super::spans::{self, SpanHl, format, line_spans};
 use super::toolbar::look;
+use crate::app::menus::Target;
 use crate::app::{App, Message};
 use crate::code::{self, CodeHl, Lang, lang_for};
 use crate::media;
@@ -647,7 +648,8 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
 pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
     let mut col = column![].spacing(6).width(Fill).align_x(Alignment::Start);
     for (i, b) in e.page.blocks.iter().enumerate() {
-        col = col.push(super::toolbar::with_tools(app, e, i, block_view(app, e, i, b)));
+        let block = super::toolbar::with_tools(app, e, i, block_view(app, e, i, b));
+        col = col.push(mouse_area(block).on_right_press(Message::Context(Target::Block(i))));
         if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {
             let input = text_input("Paste a link and press Enter (empty removes it)", url)
                 .id(LINK_ID)

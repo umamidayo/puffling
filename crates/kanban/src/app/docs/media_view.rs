@@ -7,8 +7,10 @@ use crate::icons;
 use crate::media::{BARS, Loaded};
 use crate::theme::{self, SEMIBOLD, SOFT, tok, ts};
 use crate::widgets::bars::{Bars, bars};
+use crate::widgets::controls::{hint, round_in};
+use crate::widgets::cut::cut;
 use crate::widgets::live::{glyph, live};
-use iced::widget::{Space, button, column, container, image, mouse_area, row, text, text_input};
+use iced::widget::{Space, button, column, container, image, mouse_area, row, text, text_input, tooltip::Position};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::markdown::{Block, Kind, MediaKind, embed_file, media_kind, youtube_id};
 use kanban_core::ops::files::files_dir;
@@ -16,7 +18,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn remove<'a>(i: usize) -> Element<'a, Message> {
-    button(icons::ui("x", 13.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(Msg::Editor(editor::Msg::Remove(i)))).into()
+    round_in("x", "Remove from page", SOFT, 24.0, Some(msg(Msg::Editor(editor::Msg::Remove(i)))))
 }
 
 fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
@@ -101,9 +103,9 @@ fn player<'a>(app: &'a App, i: usize, name: &'a str, path: PathBuf) -> Element<'
         set: (total > 0.0).then(|| Box::new(move |v: f32| msg(Msg::Scrub(path.clone(), v * total))) as Box<dyn Fn(f32) -> Message>),
         done: msg(Msg::ScrubDone),
     };
-    let name = container(text(name).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true);
+    let name = cut(container(text(name).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true), name, ts(13.0), iced::Font::with_name("Segoe UI"));
     let line = row![
-        toggle,
+        hint(toggle, if playing { "Pause" } else { "Play" }, Position::Bottom),
         column![row![name, time].spacing(10).align_y(Alignment::Center), bars(wave, 46.0)].spacing(2).width(Fill),
         remove(i),
     ]

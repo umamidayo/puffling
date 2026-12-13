@@ -6,13 +6,13 @@ use super::menus::MenuId;
 use super::anim::pop;
 use crate::widgets::away::away;
 use crate::widgets::carry::carry;
-use crate::widgets::controls::{SHAKE, action, nothing, round_in, shake, tip, well};
+use crate::widgets::controls::{SHAKE, action, hint, nothing, round_in, shake, well};
 use crate::widgets::live::{glyph, live};
 use crate::widgets::popup::At;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, tok, SEMIBOLD, SOFT, mix, resolve, ts};
 use crate::widgets::roll::roll;
 use crate::widgets::scroll::scroll;
-use iced::widget::{Space, button, canvas, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip};
+use iced::widget::{Space, button, canvas, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip::Position};
 use iced::{Alignment, Color, Element, Fill, Padding, Vector, mouse};
 use jiff::civil::Date;
 use kanban_core::lanes;
@@ -186,7 +186,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .direction(direction)
         .width(Fill)
         .height(Fill));
-    column![top, paged(app, board, now)].spacing(18).padding(around).into()
+    let board = mouse_area(board).on_right_press(Message::Context(super::menus::Target::Empty));
+    column![top, paged(app, board.into(), now)].spacing(18).padding(around).into()
 }
 
 /// Board, Archive or Docs, sliding in from its side when it was just opened.
@@ -371,7 +372,7 @@ pub fn column_header<'a>(app: &'a App, col: &'a Column, dir: &'a Path) -> Elemen
         }
     };
     let id = MenuId::Column(col.id.clone());
-    let dots = round_in("ellipsis", SOFT, 30.0, Some(Message::Menu(super::menus::Msg::Toggle(id.clone()))));
+    let dots = round_in("ellipsis", "Column options", SOFT, 30.0, Some(Message::Menu(super::menus::Msg::Toggle(id.clone()))));
     row![count_badge(col.cards.len(), col.wip_limit, color), container(name).width(Fill), app.with_menu(id, At::BelowEnd, dots)].spacing(10).align_y(Alignment::Center).into()
 }
 
@@ -568,7 +569,12 @@ fn stack_band<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f3
         body = body.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(ts(12.0)).color(tok().muted));
     }
     let body = body.push(container(add_card(app, b, ci, col, None, None)).width(cw));
-    container(body).padding(COL_PAD).width(Fill).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)).into()
+    space(container(body).padding(COL_PAD).width(Fill).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)), col, None)
+}
+
+/// A column's surface, which has a menu where nothing on it has its own.
+fn space<'a>(surface: impl Into<Element<'a, Message>>, col: &Column, lane: Option<Option<String>>) -> Element<'a, Message> {
+    mouse_area(surface).on_right_press(Message::Context(super::menus::Target::Space { column: col.id.clone(), lane })).into()
 }
 
 /// "+ Add card" (or its input while typing) at the end of a column or lane cell.
@@ -595,7 +601,7 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
     // The button under it is the one that helps.
     let empty = (col.cards.is_empty() && !typing && app.drag.is_idle()).then(|| nothing("No cards yet", None));
     let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(empty).push(add_card(app, b, ci, col, None, None));
-    container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)).into()
+    space(container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)), col, None)
 }
 
 /// Swimlanes: column heads once at the top, then a row of cells per lane.
@@ -628,7 +634,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         for (ci, col) in b.columns.iter().enumerate() {
             let cards = std::mem::take(&mut buckets[ci][li]);
             let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, cards))), add_card(app, b, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
-            cells = cells.push(cell(content.into(), col));
+            cells = cells.push(space(cell(content.into(), col), col, Some(lane.key.clone())));
         }
         body = body.push(cells);
     }
@@ -656,8 +662,7 @@ fn add_column<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
     .on(open)
     .on_press_maybe((!open).then(|| Message::StartEdit(Editing::NewColumn { value: String::new() })));
     // The same parts open or closed, so the strip keeps its place while it opens.
-    let hint = tip("Add a column");
-    tooltip(strip, if open { container(Space::new()) } else { hint }, tooltip::Position::Bottom).into()
+    hint(strip, if open { "Type a name, then press Enter" } else { "Add a column" }, Position::Bottom)
 }
 
 /// One card face, `width` px wide. `lift` 0..1 is how picked-up it looks (drag ghost = 1, settling after a drop).
@@ -711,7 +716,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     }
     if let Some(doc) = &card.linked_doc {
         let open = button(icons::ui("file-text", 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(super::docs::Msg::Open(doc.clone())));
-        right = right.push(tooltip(open, tip(doc), tooltip::Position::Top));
+        right = right.push(hint(open, doc.as_str(), Position::Top));
     }
     if !card.comments.is_empty() {
         right = right.push(row![icons::ui("message-square", 11.0, SOFT), text(card.comments.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));

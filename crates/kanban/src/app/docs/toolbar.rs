@@ -5,10 +5,10 @@ use crate::app::menus::{self, MenuId};
 use crate::app::{App, Message};
 use crate::theme::{self, SEMIBOLD, alpha, mix, resolve, tok, ts};
 use crate::widgets::above::above;
-use crate::widgets::controls::{Badge, Strip, tip};
+use crate::widgets::controls::{Badge, Hint, Strip, hint};
 use crate::widgets::live::{glyph, live};
 use crate::widgets::popup::At;
-use iced::widget::{Space, container, row, text, tooltip};
+use iced::widget::{Space, container, row, text, tooltip::Position};
 use iced::{Alignment, Color, Element, Font, Point, Rectangle, Size, font};
 use kanban_core::markdown::{CalloutKind, Kind, Style};
 
@@ -107,7 +107,7 @@ pub fn strips(e: &Editor, menu: Menu) -> Vec<Strip<Message>> {
 }
 
 /// One round button of the bar.
-fn tool<'a>(face: Result<&'static str, text::Text<'a>>, name: &'a str, on: bool, m: Message) -> Element<'a, Message> {
+fn tool<'a>(face: Result<&'static str, text::Text<'a>>, name: impl Into<Hint<'a>>, on: bool, m: Message) -> Element<'a, Message> {
     let d = ts(32.0);
     let icon = face.as_ref().ok().and_then(|i| glyph(i));
     let words = face.err().map_or_else(|| Space::new().into(), Element::from);
@@ -119,7 +119,7 @@ fn tool<'a>(face: Result<&'static str, text::Text<'a>>, name: &'a str, on: bool,
     })
     .ink(|_| tok().text)
     .on_press(m);
-    tooltip(b, tip(name), tooltip::Position::Bottom).into()
+    hint(b, name, Position::Bottom)
 }
 
 /// The bar above selected text: bold, italic and code, and what kind of line it is.
@@ -131,7 +131,7 @@ fn bar<'a>(e: &Editor, i: usize) -> Option<Element<'a, Message>> {
     // Code has no bold or italic, but it can be turned into something else.
     if !matches!(b.kind, Kind::Code { .. }) {
         let word = |s, f: Font| Err(text(s).font(f).size(ts(15.0)));
-        for (face, name, style) in [(word("B", SEMIBOLD), "Bold (Ctrl+B)", Style::Bold), (word("I", italic), "Italic (Ctrl+I)", Style::Italic), (Ok("code"), "Code (Ctrl+E)", Style::Code)] {
+        for (face, name, style) in [(word("B", SEMIBOLD), ("Bold", "Ctrl+B"), Style::Bold), (word("I", italic), ("Italic", "Ctrl+I"), Style::Italic), (Ok("code"), ("Code", "Ctrl+E"), Style::Code)] {
             r = r.push(tool(face, name, false, emsg(Msg::Style(i, style))));
         }
         let gap = live(Space::new().width(9).height(ts(20.0)), |p, _| p.fill(Rectangle::new(Point::new(p.bounds.center_x() - 1.0, p.bounds.y), Size::new(2.0, p.bounds.height)), 1.0, alpha(tok().text, 0.16)));
@@ -176,7 +176,7 @@ pub fn box_badge<'a>(app: &'a App, i: usize, kind: &Kind) -> Element<'a, Message
     })
     .on(app.menu_open(&id))
     .on_press(Message::Menu(menus::Msg::Toggle(id.clone())));
-    app.with_menu(id, At::Below, b)
+    app.with_menu(id, At::Below, hint(b, "Change the kind of box", Position::Bottom))
 }
 
 pub const BADGE: f32 = 36.0;

@@ -1,13 +1,16 @@
 //! The app's controls, all drawn over `Live`: action buttons, strips, dropdown fields, tiles, tick rows,
 //! the switcher and the round tool buttons. Sizes are at normal text size and grow with it.
+use super::cut::cut;
 use super::fx::Burst;
 use super::live::{Paint, glyph, live, poured};
 use crate::app::anim::pop;
 use crate::icons::{self, IconHandle};
 use crate::theme::{MEDIUM, SEMIBOLD, SOFT, accent_light, accent_soft, alpha, mix, on, resolve, ticked, tok, ts};
-use iced::widget::{Container, Space, column, container, row, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{Container, Space, column, container, row, text, tooltip};
 use kanban_core::model::Author;
-use iced::{Alignment, Border, Color, Element, Fill, Length, Padding, Point, Rectangle, Shadow, Size, Vector};
+use iced::{Alignment, Border, Color, Element, Fill, Font, Length, Padding, Point, Rectangle, Shadow, Size, Vector};
+use std::borrow::Cow;
 use std::path::Path;
 
 /// How long a clicked button shows its tick.
@@ -151,12 +154,12 @@ pub fn strip<'a, M: Clone + 'a>(s: Strip<M>, lit: bool, nth: usize) -> Element<'
     let has_steps = s.steps.is_some();
     let mut body = row![
         Space::new().width(badge + pad * 2.0),
-        text(s.label).size(ts(13.0)).wrapping(text::Wrapping::None).width(Fill),
+        cut(container(text(s.label.clone()).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true), s.label, ts(13.0), Font::with_name("Segoe UI")),
     ]
     .align_y(Alignment::Center)
     .height(h);
     if let Some((less, n, more)) = s.steps {
-        body = body.push(round("minus", less)).push(container(text(n).size(ts(13.0)).font(MEDIUM)).center_x(ts(26.0))).push(round("plus", more)).push(Space::new().width(pad));
+        body = body.push(round("minus", "Less", less)).push(container(text(n).size(ts(13.0)).font(MEDIUM)).center_x(ts(26.0))).push(round("plus", "More", more)).push(Space::new().width(pad));
     } else {
         body = body.push(Space::new().width(if s.on { ts(34.0) } else { ts(14.0) }));
     }
@@ -198,7 +201,7 @@ pub fn message<'a, M: Clone + 'a>(icon: &str, color: Color, words: &'a str, butt
         Space::new().width(badge).height(ts(50.0)),
         container(text(words).size(ts(13.0)).line_height(1.25)).padding([ts(7.0), 0.0]).width(Fill),
         button,
-        round("x", Some(close)),
+        round("x", "Dismiss", Some(close)),
     ]
     .spacing(pad)
     .padding([0.0, pad])
@@ -215,12 +218,17 @@ pub fn message<'a, M: Clone + 'a>(icon: &str, color: Color, words: &'a str, butt
     .into()
 }
 
-/// A small icon-only button with a round hover.
-pub fn round<'a, M: Clone + 'a>(icon: &str, press: Option<M>) -> Element<'a, M> {
-    round_in(icon, SOFT, 26.0, press)
+/// A small icon-only button with a round hover; `name` is its hint.
+pub fn round<'a, M: Clone + 'a>(icon: &str, name: impl Into<Hint<'a>>, press: Option<M>) -> Element<'a, M> {
+    round_in(icon, name, SOFT, 26.0, press)
 }
 
-pub fn round_in<'a, M: Clone + 'a>(icon: &str, color: Color, across: f32, press: Option<M>) -> Element<'a, M> {
+pub fn round_in<'a, M: Clone + 'a>(icon: &str, name: impl Into<Hint<'a>>, color: Color, across: f32, press: Option<M>) -> Element<'a, M> {
+    hint(dot(icon, color, across, press), name, Position::Bottom)
+}
+
+/// The button of `round_in` without a hint, for a place that gives it its own.
+pub fn dot<'a, M: Clone + 'a>(icon: &str, color: Color, across: f32, press: Option<M>) -> Element<'a, M> {
     let (g, d, enabled) = (glyph(icon), ts(across), press.is_some());
     live(Space::new().width(d).height(d), move |p, l| {
         let at = p.bounds.center();
@@ -341,7 +349,7 @@ pub fn switcher<'a, M: Clone + 'a>(places: Vec<Place<M>>) -> Element<'a, M> {
     let d = ts(38.0);
     let mut r = row![].spacing(4);
     for p in places {
-        let g = glyph(p.icon);
+        let (g, name) = (glyph(p.icon), p.name.clone());
         let body = row![Space::new().width(d).height(d), text(p.name).size(ts(13.0)).font(MEDIUM).wrapping(text::Wrapping::None), Space::new().width(ts(14.0))].align_y(Alignment::Center);
         let l = live(body, move |p, l| {
             let t = tok();
@@ -354,7 +362,7 @@ pub fn switcher<'a, M: Clone + 'a>(places: Vec<Place<M>>) -> Element<'a, M> {
         .on(p.on)
         .collapsed(d)
         .on_press(p.press);
-        r = r.push(l);
+        r = r.push(hint(l, name, Position::Bottom));
     }
     r.into()
 }
@@ -408,9 +416,34 @@ pub fn shake(since: Option<f32>) -> Vector {
     Vector::new(since.map_or(0.0, |s| (s / SHAKE * std::f32::consts::TAU * 2.5).sin() * 4.0 * (1.0 - s / SHAKE).max(0.0)), 0.0)
 }
 
-/// The small box with a word about what is pointed at.
-pub fn tip<'a, M: 'a>(words: &'a str) -> Container<'a, M> {
-    container(text(words).size(ts(12.0))).padding([4, 8]).style(crate::theme::toast(false))
+/// What a hint says: a few words, and the keys that do the same.
+pub struct Hint<'a>(Cow<'a, str>, &'static str);
+
+impl<'a> From<&'a str> for Hint<'a> {
+    fn from(words: &'a str) -> Self {
+        Hint(words.into(), "")
+    }
+}
+impl From<String> for Hint<'_> {
+    fn from(words: String) -> Self {
+        Hint(words.into(), "")
+    }
+}
+impl<'a> From<(&'a str, &'static str)> for Hint<'a> {
+    fn from((words, keys): (&'a str, &'static str)) -> Self {
+        Hint(words.into(), keys)
+    }
+}
+
+/// Resting on `content` this long brings up its hint.
+pub const HINT_AFTER: std::time::Duration = std::time::Duration::from_millis(450);
+
+/// `content` with a small box of words beside it, once the pointer has rested there.
+pub fn hint<'a, M: 'a>(content: impl Into<Element<'a, M>>, says: impl Into<Hint<'a>>, at: Position) -> Element<'a, M> {
+    let Hint(words, keys) = says.into();
+    let keys = (!keys.is_empty()).then(|| text(keys).size(ts(12.0)).color(SOFT));
+    let says = container(row![text(words).size(ts(12.0))].push(keys).spacing(8)).padding([4, 8]).max_width(360).style(crate::theme::toast(false));
+    tooltip(content, says, at).delay(HINT_AFTER).into()
 }
 
 /// Who did something: "Y" for you, "C" in violet for Claude.

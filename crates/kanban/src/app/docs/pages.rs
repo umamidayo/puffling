@@ -1,10 +1,12 @@
 //! The Docs tab layout: the open page over the whole area, and the list of pages and files under it.
 use super::{Msg, RENAME_ID, editor, msg};
+use crate::app::menus::Target;
 use crate::app::{App, Message};
 use crate::icons;
 use crate::theme::{self, SEMIBOLD, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::aside::aside;
 use crate::widgets::controls::{action, nothing, round, well};
+use crate::widgets::cut::cut;
 use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::border::radius;
@@ -21,7 +23,7 @@ const BADGE: f32 = 28.0;
 fn row_face<'a>(icon: &str, name: &'a str, light: Option<f32>, press: Option<Message>) -> Element<'a, Message> {
     let (h, d, g) = (ts(ROW_H), ts(BADGE), glyph(icon));
     // One line: a long name is cut off, not wrapped.
-    let name = container(text(name).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true);
+    let name = cut(container(text(name).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true), name, ts(13.0), iced::Font::with_name("Segoe UI"));
     let body = row![Space::new().width(d), name].spacing(10).align_y(Alignment::Center).padding([0, 7]).height(h);
     let on = light.is_some();
     live(body, move |p, l| {
@@ -57,7 +59,7 @@ fn list(app: &App) -> Element<'_, Message> {
             row![
                 container(text("Delete?").size(ts(12.0)).color(resolve("red")).wrapping(text::Wrapping::None)).width(Fill).clip(true).padding(Padding::ZERO.left(8)),
                 action("trash-2", "Delete").danger().done("Deleted").on_press(msg(Msg::Delete)),
-                round("x", Some(msg(Msg::CancelDelete))),
+                round("x", "Keep it", Some(msg(Msg::CancelDelete))),
             ]
             .spacing(4)
             .align_y(Alignment::Center)
@@ -66,9 +68,9 @@ fn list(app: &App) -> Element<'_, Message> {
             let open = d.open.as_ref().is_some_and(|e| e.title == *p);
             let light = open.then(|| d.lit.map_or(0.0, |l| l.at(now) - n as f32));
             row![
-                mouse_area(row_face("file-text", p, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))),
-                round("pencil", Some(msg(Msg::StartRename(p.clone())))),
-                round("trash-2", Some(msg(Msg::AskDelete(p.clone())))),
+                mouse_area(row_face("file-text", p, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))).on_right_press(Message::Context(Target::Page(p.clone()))),
+                round("pencil", "Rename", Some(msg(Msg::StartRename(p.clone())))),
+                round("trash-2", "Delete", Some(msg(Msg::AskDelete(p.clone())))),
             ]
             .align_y(Alignment::Center)
             .into()
@@ -87,10 +89,11 @@ fn list(app: &App) -> Element<'_, Message> {
             Some(MediaKind::Audio) => "music",
             None => "file",
         };
-        let open = row_face(icon, f, None, kind.map(|_| msg(Msg::OpenFile(f.clone()))));
-        list = list.push(row![open, round("trash-2", Some(msg(Msg::RemoveFile(f.clone()))))].align_y(Alignment::Center));
+        let open = mouse_area(row_face(icon, f, None, kind.map(|_| msg(Msg::OpenFile(f.clone()))))).on_right_press(Message::Context(Target::File(f.clone())));
+        list = list.push(row![open, round("trash-2", "Delete", Some(msg(Msg::RemoveFile(f.clone()))))].align_y(Alignment::Center));
     }
-    scroll(scrollable(container(list).padding(Padding::new(8.0).left(0).right(14))).auto_scroll(true).height(Fill))
+    let list = scroll(scrollable(container(list).padding(Padding::new(8.0).left(0).right(14))).auto_scroll(true).height(Fill));
+    mouse_area(list).on_right_press(Message::Context(Target::Pages)).into()
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -140,5 +143,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     // The page ends at the window's edges; a panel beside it leaves a gap.
     let corners = radius(0.0).top_left(22.0).top_right(if app.side_width(true) > 0.0 { 22.0 } else { 0.0 });
+    let here = d.open.as_ref().map_or(Target::Pages, |e| Target::Page(e.title.clone()));
+    let page = mouse_area(container(page).width(Fill).height(Fill)).on_right_press(Message::Context(here));
     aside(list(app), page, d.list_open, corners, |open| msg(Msg::List(open)))
 }

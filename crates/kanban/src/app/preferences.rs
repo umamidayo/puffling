@@ -7,6 +7,7 @@ use crate::theme::{self, PALETTE, SEMIBOLD, SOFT, THEMES, tok, ts};
 use crate::winnotify::{self, Note, Target};
 use crate::sound;
 use crate::widgets::bars::{Bars, bars};
+use crate::widgets::color_picker::{capital, swatch};
 use crate::widgets::controls::{Place, action, grid, round_in, switcher, tile};
 use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Fill, Task};
@@ -244,7 +245,7 @@ fn label<'a>(title: &'a str, note: &'a str) -> Element<'a, Message> {
 }
 
 pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
-    let head = row![text("Preferences").size(ts(17.0)).font(SEMIBOLD).width(Fill), round_in("x", SOFT, 30.0, Some(msg(Msg::Close)))].align_y(Alignment::Center);
+    let head = row![text("Preferences").size(ts(17.0)).font(SEMIBOLD).width(Fill), round_in("x", ("Close", "Esc"), SOFT, 30.0, Some(msg(Msg::Close)))].align_y(Alignment::Center);
     let place = |t: Tab, icon, name: &str| Place { icon, name: name.into(), on: s.tab == t, press: msg(Msg::Tab(t)) };
     let tabs = switcher(vec![place(Tab::General, "palette", "General"), place(Tab::Notifications, "bell", "Notifications"), place(Tab::Sounds, "volume-2", "Sounds")]);
     let body = match s.tab {
@@ -330,11 +331,11 @@ fn sounds(app: &App) -> Element<'_, Message> {
     for e in SoundEvent::ALL {
         let c = p.choice(e);
         let plays = if c.file.is_some() { c.name.as_str() } else { "built-in" };
-        let builtin = c.file.is_some().then(|| round_in("rotate-ccw", SOFT, 32.0, Some(msg(Msg::BuiltinSound(e)))));
+        let builtin = c.file.is_some().then(|| round_in("rotate-ccw", "Use the built-in sound", SOFT, 32.0, Some(msg(Msg::BuiltinSound(e)))));
         col = col.push(
             row![
                 container(tile(icon_of(e), event_name(e), plays, c.on, color_of(e), msg(Msg::SoundOn(e, !c.on)))).width(Fill),
-                round_in("play", tok().text, 34.0, Some(msg(Msg::Preview(e)))),
+                round_in("play", "Hear it", tok().text, 34.0, Some(msg(Msg::Preview(e)))),
                 action("folder-open", "Choose file").on_press(msg(Msg::PickSound(e))),
             ]
             .push(builtin)
@@ -356,11 +357,12 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         themes = themes.push(button(face).padding(7).style(theme::choice(tok().accent, on)).on_press(msg(Msg::Theme(name))));
     }
 
-    let mut accents = row![button(Space::new().width(26).height(26)).padding(0).style(theme::swatch(THEMES.iter().find(|(n, _)| *n == p.theme).map_or(tok().accent, |(_, t)| t.accent), p.accent.is_none())).on_press(msg(Msg::Accent(None)))]
+    let own = THEMES.iter().find(|(n, _)| *n == p.theme).map_or(tok().accent, |(_, t)| t.accent);
+    let mut accents = row![swatch(own, p.accent.is_none(), "The theme's own", msg(Msg::Accent(None)))]
         .spacing(8)
         .align_y(Alignment::Center);
     for (name, c) in PALETTE {
-        accents = accents.push(button(Space::new().width(26).height(26)).padding(0).style(theme::swatch(c, p.accent.as_deref() == Some(name))).on_press(msg(Msg::Accent(Some(name.to_string())))));
+        accents = accents.push(swatch(c, p.accent.as_deref() == Some(name), capital(name), msg(Msg::Accent(Some(name.to_string())))));
     }
     let custom = p.accent.as_deref().filter(|a| a.starts_with('#'));
     let custom_label = if custom.is_some() { "Custom ✓" } else { "Custom…" };

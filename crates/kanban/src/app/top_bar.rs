@@ -3,10 +3,11 @@ use super::menus::{self, MenuId};
 use super::{App, BoardTab, Message, PickTarget, keys};
 use crate::icons;
 use crate::theme::{self, SEMIBOLD, resolve, tok, ts};
-use crate::widgets::controls::{Place, switcher, tool, well};
+use crate::widgets::controls::{Place, hint, switcher, tool, well};
+use crate::widgets::cut::cut;
 use crate::widgets::live::live;
 use crate::widgets::popup::At;
-use iced::widget::{Space, button, container, mouse_area, row, stack, text, text_input};
+use iced::widget::{Space, button, container, mouse_area, row, stack, text, text_input, tooltip::Position};
 use iced::{Alignment, Element, Fill, Padding, Task};
 use kanban_core::model::Board;
 use std::time::Duration;
@@ -88,7 +89,7 @@ pub fn tools(app: &App) -> Element<'_, Message> {
                 .style(theme::text_input_style);
             well(input, false)
         } else {
-            tool("search", "Search", 0, resolve("green"), false, Message::Key(keys::Action::Search))
+            tool("search", "Search  Ctrl+F", 0, resolve("green"), false, Message::Key(keys::Action::Search))
         };
         r = r.push(container(search).id("tool-search"));
         r = r.push(container(tool("activity", "Activity", 0, resolve("pink"), app.activity_open, Message::Activity(super::activity_panel::Msg::Toggle))).id("tool-activity"));
@@ -117,7 +118,7 @@ pub fn view<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
     let d = ts(38.0);
     let mut left = row![].spacing(8).align_y(Alignment::Center).height(d);
     let icon = icons::view(b.icon.as_deref(), dir, 20.0, tok().text).unwrap_or_else(|| icons::ui("image-plus", 18.0, tok().muted));
-    left = left.push(button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenPicker(PickTarget::Board(b.id.clone()))));
+    left = left.push(hint(button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenPicker(PickTarget::Board(b.id.clone()))), "Board color and icon", Position::Bottom));
     let place = |t: BoardTab, icon, name: &str, n: usize| Place { icon, name: if n > 0 { format!("{name} {n}") } else { name.into() }, on: app.tab == t, press: Message::Tab(t) };
     let places = switcher(vec![
         place(BoardTab::Board, "kanban", "Board", 0),
@@ -126,7 +127,7 @@ pub fn view<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
     ]);
     // A long name gives way before the switcher does.
     let room = (app.main_width() - ts(300.0)).max(60.0);
-    left = left.push(container(text(&b.name).size(ts(19.0)).font(SEMIBOLD).wrapping(text::Wrapping::None)).max_width(room).clip(true)).push(container(places).id("tabs"));
+    left = left.push(cut(container(text(&b.name).size(ts(19.0)).font(SEMIBOLD).wrapping(text::Wrapping::None)).max_width(room).clip(true), &b.name, ts(19.0), SEMIBOLD)).push(container(places).id("tabs"));
     if app.tab == BoardTab::Board && app.filter.is_active() {
         let (shown, total) = super::board_view::shown_counts(app);
         left = left.push(text(format!("Showing {shown} of {total}")).size(ts(12.0)).color(theme::SOFT).wrapping(text::Wrapping::None));

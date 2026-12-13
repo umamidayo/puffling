@@ -1,10 +1,9 @@
 //! The Connect Claude window: connection status, setup for each Claude app, and Claude's access.
 use super::{App, Message};
-use crate::icons;
 use crate::mcp::{connect as setup, status};
 use crate::prefs::Level;
 use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use crate::widgets::controls::{Place, action, grid, switcher, tile};
+use crate::widgets::controls::{Place, action, grid, round_in, switcher, tile};
 use crate::widgets::scroll::scroll;
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Task};
@@ -158,7 +157,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let exe = exe();
     let head = row![
         text("Connect Claude").size(ts(16.0)).font(SEMIBOLD).width(Fill),
-        button(icons::ui("x", 16.0, SOFT)).style(theme::button_ghost).padding(6).on_press(msg(Msg::Close)),
+        round_in("x", ("Close", "Esc"), SOFT, 30.0, Some(msg(Msg::Close))),
     ]
     .align_y(Alignment::Center);
 

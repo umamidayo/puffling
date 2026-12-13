@@ -193,6 +193,16 @@ impl<M> Widget<M, Theme, Renderer> for Aside<'_, M> {
             p.icon(&self.chevron, h.center(), ts(13.0), if s.lit { crate::theme::on(t.accent) } else { mix(SOFT, t.text, 0.5) }, std::f32::consts::PI * aside);
             part(1, r);
         });
+        if s.lit && s.grab.is_none() {
+            // The handle is only painted, so its hint is too.
+            renderer.with_layer(seen, |r| {
+                let h = handle(page, true);
+                let at = Rectangle::new(Point::new(h.x + h.width + 6.0, h.center_y() - ts(13.0)), Size::new(ts(112.0), ts(26.0)));
+                let mut p = Paint::new(r, at, seen);
+                p.raised(at, 8.0, tok().strip, 0.4);
+                p.label(if self.open { "Hide the pages" } else { "Show the pages" }, at.center(), ts(12.0), iced::Font::with_name("Segoe UI"), tok().text, iced::widget::text::Alignment::Center);
+            });
+        }
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
         overlay::from_children(&mut self.parts, tree, layout, renderer, viewport, translation)

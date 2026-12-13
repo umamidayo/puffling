@@ -286,6 +286,67 @@ mod tests {
         shot(&app, "peek", iced::Point::new(100.0, 300.0), vec![], 0);
     }
 
+    /// Pictures of right-click menus and hints, in `FIT_DIR`.
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn pointed() {
+        use crate::app::{BoardTab, docs};
+        use iced::{Event, window};
+        use menus::{MenuId, Target};
+        let dir = std::path::PathBuf::from(std::env::var_os("FIT_DIR").expect("set FIT_DIR"));
+        let (_d, mut app) = test_app();
+        app.prefs.animations = false;
+        app.anims.enabled = false;
+        app.apply_look();
+        let long = "A page with a name that is much too long for the list";
+        add_card(&mut app, 0, "Book the flights");
+        app.run_op(kanban_core::ops::Op::WriteDoc { title: long.into(), text: Some("Some words here.\n\n> [!tip] Seats\n> On the left.\n\n```powershell\nGet-Date\n```\n".into()) }).unwrap();
+        app.size = Size::new(1000.0, 640.0);
+        app.toasts.items.clear();
+        // Rests the pointer there until hints show.
+        let shot = |app: &App, name: &str, at: iced::Point| {
+            let mut ui = ui(app);
+            ui.point_at(at);
+            for _ in 0..5 {
+                let _ = ui.simulate([Event::Window(window::Event::RedrawRequested(std::time::Instant::now()))]);
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            assert!(ui.snapshot(&crate::theme::app_theme()).unwrap().matches_image(dir.join(format!("{name}.png"))).unwrap());
+        };
+        let col = board(&app).columns[0].id.clone();
+        let menu = |app: &mut App, name: &str, t: Target, at: iced::Point| {
+            app.cursor = at;
+            let _ = app.update(Message::Context(t));
+            shot(app, name, iced::Point::ORIGIN);
+            app.menu = None;
+        };
+        menu(&mut app, "menu-space", Target::Space { column: col, lane: None }, iced::Point::new(420.0, 300.0));
+        menu(&mut app, "menu-empty", Target::Empty, iced::Point::new(700.0, 400.0));
+        shot(&app, "hint-search-off", iced::Point::ORIGIN);
+        app.bar.pinned = true;
+        for (name, id) in [("hint-search", "tool-search"), ("hint-tabs", "tabs")] {
+            let b = ui(&app).find(Id::new(id)).unwrap().bounds();
+            shot(&app, name, iced::Point::new(b.x + b.width - 15.0, b.center_y()));
+        }
+        app.bar.pinned = false;
+        shot(&app, "hint-close-window", iced::Point::new(980.0, 15.0));
+        app.open_card(board(&app).columns[0].cards[0].id.clone());
+        let b = ui(&app).find(Id::new("dialog")).unwrap().bounds();
+        shot(&app, "hint-close", iced::Point::new(b.x + b.width - 32.0, b.y + 34.0));
+        app.modal = Modal::None;
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        let _ = app.update(Message::Docs(docs::Msg::Open(long.into())));
+        menu(&mut app, "menu-text", Target::Text { block: Some(0), selected: true }, iced::Point::new(500.0, 200.0));
+        let _ = app.update(Message::Menu(menus::Msg::Toggle(MenuId::Doc(docs::toolbar::Menu::Kind(0)))));
+        shot(&app, "menu-turn", iced::Point::ORIGIN);
+        app.menu = None;
+        let b = ui(&app).find(Id::new(crate::widgets::aside::HANDLE)).unwrap().bounds();
+        shot(&app, "hint-handle", b.center());
+        let _ = app.update(Message::Docs(docs::Msg::List(true)));
+        let b = ui(&app).find(Id::new(crate::widgets::aside::HANDLE)).unwrap().bounds();
+        shot(&app, "hint-cut", iced::Point::new(b.x - 130.0, b.y + 15.0));
+    }
+
     /// Pictures of the main screens at several sizes: `FIT_DIR=… cargo test -p kanban gallery -- --ignored`;
     /// `FIT_ONLY=card` takes only those with "card" in their name, `FIT_THEME=nord` another theme.
     #[test]

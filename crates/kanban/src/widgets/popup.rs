@@ -139,6 +139,9 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Over<'_, '_, M> {
             shell.capture_event();
         }
     }
+    fn overlay<'c>(&'c mut self, layout: Layout<'c>, renderer: &Renderer) -> Option<overlay::Element<'c, M, Theme, Renderer>> {
+        self.menu.content.as_widget_mut().overlay(self.tree, layout.child(0), renderer, &layout.bounds(), Vector::ZERO)
+    }
     fn mouse_interaction(&self, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer) -> mouse::Interaction {
         if !cursor.is_over(layout.bounds()) {
             return mouse::Interaction::None;

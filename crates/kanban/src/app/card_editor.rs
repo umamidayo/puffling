@@ -5,11 +5,11 @@ use super::{App, Message, Modal};
 use crate::code;
 use crate::theme::{self, MEDIUM, MONO, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::away::away;
-use crate::widgets::controls::{author_badge, heading, round, round_in, small, tick_row, well};
+use crate::widgets::controls::{author_badge, dot, heading, hint, round_in, small, tick_row, well};
 use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::widget::text_editor::{self, Action, Binding, Content, Cursor, Edit, Motion};
-use iced::widget::{Space, button, column, container, rich_text, row, scrollable, span, text, tooltip};
+use iced::widget::{Space, button, column, container, rich_text, row, scrollable, span, text, tooltip::Position};
 use iced::{Alignment, Element, Fill, Padding, Point, Task};
 use kanban_core::markdown::{self, Kind};
 use kanban_core::model::{Author, Board, Card, ChecklistItem, Comment, Entry, PALETTE};
@@ -705,11 +705,11 @@ fn type_key(k: text_editor::KeyPress, many: bool) -> Option<Binding<Message>> {
 }
 
 /// The box for the piece being typed, with what to do when it was changed elsewhere meanwhile.
-fn typing_box<'a>(t: &'a Typing, hint: &'a str, size: f32) -> Element<'a, Message> {
+fn typing_box<'a>(t: &'a Typing, empty: &'a str, size: f32) -> Element<'a, Message> {
     let many = t.piece.many_lines();
     let input = iced::widget::text_editor(&t.text)
         .id(TYPE_ID)
-        .placeholder(hint)
+        .placeholder(empty)
         .on_action(|a| card_msg(Msg::Type(a)))
         .key_binding(move |k| type_key(k, many))
         .size(ts(size))
@@ -723,7 +723,7 @@ fn typing_box<'a>(t: &'a Typing, hint: &'a str, size: f32) -> Element<'a, Messag
     });
     let tools = (t.piece == Piece::Comment).then(|| {
         row![
-            tooltip(button(text("</>").font(MONO).size(ts(12.0))).style(theme::button_ghost).padding([6, 8]).on_press(card_msg(Msg::Fence)), tip("Code"), tooltip::Position::Top),
+            hint(button(text("</>").font(MONO).size(ts(12.0))).style(theme::button_ghost).padding([6, 8]).on_press(card_msg(Msg::Fence)), "Code", Position::Top),
             text("Shift+Enter for a new line").size(ts(11.0)).color(SOFT).width(Fill),
             small("Post", (!t.now().trim().is_empty()).then(|| card_msg(Msg::Post))),
         ]
@@ -735,10 +735,6 @@ fn typing_box<'a>(t: &'a Typing, hint: &'a str, size: f32) -> Element<'a, Messag
 
 fn quiet_button<'a>(word: &'a str, m: Message) -> Element<'a, Message> {
     button(text(word).size(ts(12.0))).padding([6, 10]).style(theme::button_ghost).on_press(m).into()
-}
-
-fn tip<'a>(word: &'a str) -> iced::widget::Container<'a, Message> {
-    container(text(word).size(ts(12.0))).padding([4, 8]).style(theme::toast(false))
 }
 
 /// Shows where the keyboard is.
@@ -788,7 +784,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         Some(t) => typing_box(t, "Card title", 20.0),
         None => piece(text(&card.title).size(ts(21.0)).font(MEDIUM).line_height(1.3), Piece::Title, lit(Piece::Title)),
     };
-    let top = row![container(title).width(Fill), round_in("x", tok().text, 32.0, Some(if s.gone { card_msg(Msg::Discard) } else { Message::CloseModal }))].spacing(6);
+    let top = row![container(title).width(Fill), round_in("x", ("Close", "Esc"), tok().text, 32.0, Some(if s.gone { card_msg(Msg::Discard) } else { Message::CloseModal }))].spacing(6);
 
     // What is set comes first.
     let facts = row(details_in_order(card).map(|d| {
@@ -831,7 +827,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
                     rim(p, ts(8.0), lit);
                 })
                 .on_press(card_msg(Msg::Start(Piece::Item(i))));
-                row![stop(words, lit).width(Fill), round_in("x", tok().muted, 24.0, Some(card_msg(Msg::RemoveItem(i, item.text.clone()))))].align_y(Alignment::Center).into()
+                row![stop(words, lit).width(Fill), round_in("x", "Remove", tok().muted, 24.0, Some(card_msg(Msg::RemoveItem(i, item.text.clone()))))].align_y(Alignment::Center).into()
             }
         };
         checks = checks.push(tick_row(&item.text, item.done, line, card_msg(Msg::Tick(i, item.text.clone()))));
@@ -866,9 +862,9 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         container(column(s.history.iter().skip(1).map(line)).spacing(4)).padding(inset)
     });
     let bottom = row![
-        container(tooltip(last, tip(if s.show_history { "Hide the history" } else { "Show the card's history" }), tooltip::Position::Top)).width(Fill),
-        tooltip(round("archive", (!s.gone).then(|| card_msg(Msg::Archive))), tip("Archive"), tooltip::Position::Top),
-        tooltip(round_in("trash-2", resolve("red"), 26.0, (!s.gone).then(|| card_msg(Msg::Delete))), tip("Delete"), tooltip::Position::Top),
+        container(hint(last, if s.show_history { "Hide the history" } else { "Show the card's history" }, Position::Top)).width(Fill),
+        hint(dot("archive", SOFT, 26.0, (!s.gone).then(|| card_msg(Msg::Archive))), "Archive", Position::Top),
+        hint(dot("trash-2", resolve("red"), 26.0, (!s.gone).then(|| card_msg(Msg::Delete))), "Delete", Position::Top),
     ]
     .spacing(6)
     .align_y(Alignment::Center);

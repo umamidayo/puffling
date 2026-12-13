@@ -6,10 +6,11 @@ use crate::icons::{self, IconHandle};
 use crate::theme::{self, MEDIUM, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::away::away;
 use crate::widgets::carry::carry;
-use crate::widgets::controls::{round_in, tip, well};
+use crate::widgets::controls::{hint, round_in, well};
+use crate::widgets::cut::cut;
 use crate::widgets::live::{Live, glyph, live};
 use crate::widgets::scroll::scroll;
-use iced::widget::{Space, column, container, mouse_area, row, scrollable, text, text_input, tooltip};
+use iced::widget::{Space, column, container, mouse_area, row, scrollable, text, text_input, tooltip::Position};
 use iced::{Alignment, Color, Element, Fill, Padding, Point, Rectangle, Size, mouse};
 use kanban_core::model::Board;
 use kanban_core::presets::Template;
@@ -72,9 +73,9 @@ pub fn board_row<'a>(app: &'a App, id: &'a str, name: &'a str, selected: bool, s
     let icon = g.and_then(|g| icons::handle(g.icon.as_deref()?, app.store.data_dir())).or_else(|| glyph("layout-dashboard"));
     let words = (!strip).then(|| {
         let note = container(text(g.map_or("", |g| g.note.as_str())).size(ts(11.0)).color(SOFT).wrapping(text::Wrapping::None)).clip(true);
-        let name = container(text(name).size(ts(13.0)).font(MEDIUM).wrapping(text::Wrapping::None)).clip(true);
+        let name = cut(container(text(name).size(ts(13.0)).font(MEDIUM).wrapping(text::Wrapping::None)).clip(true), name, ts(13.0), MEDIUM);
         let bar = g.filter(|g| selected && g.spread.iter().any(|s| s.1 > 0)).map(|g| container(spread(&g.spread)).padding(Padding::ZERO.top(5)));
-        let dots = selected.then(|| round_in("ellipsis", SOFT, 26.0, Some(Message::Context(super::menus::Target::Board(id.into())))));
+        let dots = selected.then(|| round_in("ellipsis", "Board options", SOFT, 26.0, Some(Message::Context(super::menus::Target::Board(id.into())))));
         row![column![name, note, bar].width(Fill), dots].spacing(4).align_y(Alignment::Center).padding(Padding::ZERO.right(6)).into()
     });
     let body = badge_row(icon, color, true, words, if selected { OPEN_H } else { ROW_H }).hoverable();
@@ -121,7 +122,7 @@ fn new_box<'a>(edit: u64, value: &'a str, chosen: Template) -> Element<'a, Messa
         })
         .on(t == chosen)
         .on_press(Message::Start(start::Msg::Choose(t)));
-        tooltip(b, tip(t.name()), tooltip::Position::Bottom).into()
+        hint(b, t.name(), Position::Bottom)
     });
     away(column![name_box(value), row(all).spacing(4).wrap()].spacing(8).padding([4, 2]), Message::LeaveEdit(edit))
 }

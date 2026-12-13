@@ -8,7 +8,7 @@ pub mod spans;
 pub mod toolbar;
 
 use super::anim::Glide;
-use super::menus::MenuId;
+use super::menus::{MenuId, Target};
 use super::{App, BoardTab, Message, Modal, blocking};
 use crate::code::{self, Lang};
 use crate::media::{self, Loaded, Paste, Shape};
@@ -135,7 +135,7 @@ fn msg(m: Msg) -> Message {
 
 /// A page's menus know their block by its place, which an outside change moves.
 fn close_page_menu(menu: &mut Option<super::menus::Open>) {
-    menu.take_if(|o| matches!(o.id, MenuId::Doc(_) | MenuId::Lang(_)));
+    menu.take_if(|o| matches!(o.id, MenuId::Doc(_) | MenuId::Lang(_) | MenuId::Context(Target::Text { block: Some(_), .. } | Target::Block(_))));
 }
 
 /// `base`, or `base (2)`, `base (3)`… whichever no page uses yet (Windows names ignore case).
@@ -372,6 +372,7 @@ impl App {
                 }
             }
             Msg::StartRename(title) => {
+                self.docs.list_open = true;
                 self.docs.rename = Some((title.clone(), title));
                 return iced::widget::operation::focus(RENAME_ID);
             }
@@ -569,7 +570,10 @@ impl App {
                     self.error(e);
                 }
             }
-            Msg::AskDelete(title) => self.docs.delete_ask = Some(title),
+            Msg::AskDelete(title) => {
+                self.docs.list_open = true;
+                self.docs.delete_ask = Some(title);
+            }
             Msg::CancelDelete => self.docs.delete_ask = None,
             Msg::Delete => {
                 let Some(title) = self.docs.delete_ask.take() else { return Task::none() };

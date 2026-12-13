@@ -4,7 +4,8 @@ use super::card_editor::new_entry;
 use super::menus::{self, MenuId};
 use super::{App, Editing, Message, Modal, PickTarget, board_view};
 use crate::theme::{self, MEDIUM, SOFT, alpha, mix, resolve, tok, ts};
-use crate::widgets::controls::{Badge, Strip, well};
+use crate::widgets::controls::{Badge, Strip, hint, well};
+use crate::widgets::cut::cut;
 use crate::widgets::live::{glyph, live};
 use crate::widgets::popup::At;
 use crate::widgets::roll::roll;
@@ -296,7 +297,7 @@ impl App {
             Some((_, v)) => column![text(d.name()).size(ts(11.0)).color(SOFT), roll(v.clone(), 13.0, MEDIUM, tok().text)].into(),
             None => text(d.name()).size(ts(13.0)).color(SOFT).into(),
         };
-        let body = row![Space::new().width(badge).height(badge), container(words).max_width(ts(250.0)).clip(true)].spacing(ts(9.0)).align_y(Alignment::Center);
+        let body = row![Space::new().width(badge).height(badge), cut(container(words).max_width(ts(250.0)).clip(true), value.clone(), ts(13.0), MEDIUM)].spacing(ts(9.0)).align_y(Alignment::Center);
         let (color, icon) = now.map_or((None, glyph("plus")), |(b, _)| (Some(b.color), b.icon));
         let pen = glyph("pencil");
         let l = live(container(body).padding([pad, ts(11.0)]).style(|_| Default::default()), move |p, l| {
@@ -344,7 +345,7 @@ impl App {
         })
         .on(self.menu_open(&id))
         .on_press(Message::Menu(menus::Msg::Toggle(id.clone())));
-        let named = iced::widget::tooltip(l, container(text(d.name()).size(ts(12.0))).padding([4, 8]).style(theme::toast(false)), iced::widget::tooltip::Position::Bottom);
+        let named = hint(l, d.name(), iced::widget::tooltip::Position::Bottom);
         self.with_menu(id, At::Below, named)
     }
 }

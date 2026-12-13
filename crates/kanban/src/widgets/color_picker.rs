@@ -3,9 +3,9 @@
 use crate::app::Message;
 use crate::color::{hsv_to_rgb, parse_hex, rgb_to_hsv, to_hex};
 use crate::theme::{self, tok, resolve, ts};
-use super::controls::{action, heading, round_in, well};
+use super::controls::{action, heading, hint, round_in, well};
 use iced::widget::canvas::{self, Fill, Frame, Geometry, Gradient, Path, Stroke, gradient};
-use iced::widget::{Space, button, column, container, row, text, text_input};
+use iced::widget::{Space, button, column, container, row, text, text_input, tooltip::Position};
 use iced::{Alignment, Color, Element, Fill as FillLen, Point, Rectangle, Renderer, Size, Theme, mouse};
 use kanban_core::model::PALETTE;
 
@@ -103,8 +103,14 @@ fn msg(m: Msg) -> Message {
     Message::Color(m)
 }
 
-fn swatch(c: Color, on: bool, m: Msg) -> Element<'static, Message> {
-    button(Space::new().width(26).height(26)).padding(0).style(theme::swatch(c, on)).on_press(msg(m)).into()
+/// A round color to pick, with its name as the hint.
+pub fn swatch(c: Color, on: bool, name: impl Into<String>, m: Message) -> Element<'static, Message> {
+    hint(button(Space::new().width(26).height(26)).padding(0).style(theme::swatch(c, on)).on_press(m), name.into(), Position::Bottom)
+}
+
+/// "violet" as "Violet".
+pub fn capital(name: &str) -> String {
+    name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect()
 }
 
 /// `clearable`: offer "No color" (cards), or the theme's own color (the accent).
@@ -112,12 +118,12 @@ pub fn view<'a>(s: &'a State, recent: &'a [String], clearable: Option<&'a str>) 
     let saved = s.saved.as_deref();
     let mut ready = row![].spacing(9);
     for p in PALETTE {
-        ready = ready.push(swatch(resolve(p), saved == Some(p), Msg::Palette(p)));
+        ready = ready.push(swatch(resolve(p), saved == Some(p), capital(p), msg(Msg::Palette(p))));
     }
     let mut body = column![heading("Color"), ready.wrap().vertical_spacing(9)].spacing(10);
-    let mut own = row![round_in(if s.own { "minus" } else { "plus" }, tok().text, 28.0, Some(msg(Msg::Own)))].spacing(9).align_y(Alignment::Center);
+    let mut own = row![round_in(if s.own { "minus" } else { "plus" }, if s.own { "Put away" } else { "Mix your own" }, tok().text, 28.0, Some(msg(Msg::Own)))].spacing(9).align_y(Alignment::Center);
     for hex in recent {
-        own = own.push(swatch(resolve(hex), saved == Some(hex), Msg::Recent(hex.clone())));
+        own = own.push(swatch(resolve(hex), saved == Some(hex), hex.as_str(), msg(Msg::Recent(hex.clone()))));
     }
     body = body.push(heading("Your own")).push(own.wrap().vertical_spacing(9));
     if s.own {

@@ -1,11 +1,11 @@
 //! The icon half of the picker: the built-in Lucide set with search, and the user's own icons.
 use crate::app::Message;
-use super::controls::{Place, action, heading, round_in, switcher, well};
+use super::controls::{Place, action, heading, hint, round_in, switcher, well};
 use super::scroll::scroll;
 use super::live::live;
 use crate::icons::{self, IconHandle};
 use crate::theme::{self, SOFT, accent_light, accent_soft, alpha, mix, resolve, tok, ts};
-use iced::widget::{Space, column, container, row, scrollable, text, text_input};
+use iced::widget::{Space, column, container, row, scrollable, text, text_input, tooltip::Position};
 use iced::{Alignment, Element, Fill};
 use std::path::{Path, PathBuf};
 
@@ -76,13 +76,14 @@ fn grid<'a>(cells: Vec<Element<'a, Message>>) -> Element<'a, Message> {
 
 fn cell<'a>(r: String, icon: Option<IconHandle>, s: &State) -> Element<'a, Message> {
     let chosen = s.current.as_deref() == Some(&r);
-    live(Space::new().width(38).height(38), move |p, l| {
+    let name = r.rsplit([':', '/']).next().unwrap_or_default().replace('-', " ");
+    let b = live(Space::new().width(38).height(38), move |p, l| {
         let t = tok();
         p.fill(p.bounds, 12.0, if chosen { accent_soft() } else { alpha(t.text, 0.1 * l.hover) });
         p.icon(&icon, p.bounds.center(), 20.0 + 2.0 * l.hover, if chosen { accent_light() } else { mix(SOFT, t.text, l.hover) }, 0.0);
     })
-    .on_press(msg(Msg::Pick(r)))
-    .into()
+    .on_press(msg(Msg::Pick(r)));
+    hint(b, name, Position::Bottom)
 }
 
 pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
@@ -102,7 +103,7 @@ pub fn view<'a>(s: &'a State, data_dir: &'a Path) -> Element<'a, Message> {
             let cells = s
                 .mine
                 .iter()
-                .map(|r| column![cell(r.clone(), icons::handle(r, data_dir), s), round_in("trash-2", tok().muted, 20.0, Some(msg(Msg::DeleteMine(r.clone()))))].align_x(Alignment::Center).into())
+                .map(|r| column![cell(r.clone(), icons::handle(r, data_dir), s), round_in("trash-2", "Delete this icon", tok().muted, 20.0, Some(msg(Msg::DeleteMine(r.clone()))))].align_x(Alignment::Center).into())
                 .collect();
             let upload = row![action("upload", "Upload").main().on_press(msg(Msg::Upload)), text("PNG, JPG, ICO or SVG, up to 2 MB").size(ts(12.0)).color(SOFT)].spacing(10).align_y(Alignment::Center);
             let error = s.error.as_ref().map(|e| text(e).size(ts(12.0)).color(resolve("red")));

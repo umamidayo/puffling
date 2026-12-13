@@ -71,7 +71,7 @@ impl App {
 }
 
 pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
-    let close = round("x", Some(msg(Msg::Toggle)));
+    let close = round("x", "Close", Some(msg(Msg::Toggle)));
     let head = column![Space::new().height(6), head(app, Which::Activity, "activity", "Activity", strip, Some(close))];
     if strip {
         let latest = rows(app).into_iter().take(24).map(|e| author_badge(e.by).into());

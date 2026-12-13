@@ -88,6 +88,8 @@ A round 22 px circle pops and draws its tick; the row fills left to right with t
 - Menus stay inside the window, opening upwards when there's no room below. Esc or a click outside closes them.
 - **More than 8 choices** (times, code languages, pages): a search box on top, and the list scrolls and opens at the current choice. **(call; suggested earlier, not answered)**
 - The same strips are used for right-click menus, and the View and Filter menus. Picking a value on a card uses colored circles instead (§3.16).
+- **Right click (owner, 2026-12-13)** also works in empty space (a column: add a card and its options; the board: add a column, View, Board settings), in Docs (pages, files, and each line or piece of a page) and in every text box (Cut, Copy, Paste, Select all).
+- **Hints (owner, 2026-12-13):** resting on an icon-only button for 450 ms shows its name, and its keys if it has any; names that are cut off show in full the same way.
 
 ### 3.6 Top bar **(owner: H5 with L6)**
 - One round three-dot button (38 px) at the top right. Pointing at it slides five round icons out to its left in about 120 ms: **View, Filter, Search, Activity, Settings**. They fold about 350 ms after the pointer leaves. Only the button opens them, not the empty space beside it. An open menu or a search keeps them out.
