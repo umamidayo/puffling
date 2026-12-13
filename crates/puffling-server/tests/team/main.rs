@@ -1,4 +1,5 @@
 //! A team on real connections to the built program, through cuts, kills, restores and moves.
+mod lines;
 mod program;
 mod running;
 #[path = "../../src/test_app.rs"]
@@ -8,10 +9,13 @@ mod test_net;
 
 use futures_util::StreamExt;
 use jiff::Timestamp;
+use kanban_core::cloud::What;
+use kanban_core::sync::referee::Answer;
 use kanban_core::model::{Author, Board, Card, Column, Comment};
 use kanban_core::ops::{BoardCtx, CardPatch, Op};
 use kanban_core::sync::wire::{Ask, FromServer, ToServer};
 use program::{Program, command};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering::Relaxed};
@@ -54,6 +58,18 @@ async fn reach(pal: &mut Pal, seq: u64) {
     assert!(pal.until(|a| a.boards["b"].mirror.seq >= seq).await);
 }
 
+/// What's on the disk is what the server has.
+fn files_fit(app: &App) {
+    let space = &app.boards["b"].mirror.confirmed;
+    let disk = app.store(Author::User).load_board("b").unwrap();
+    assert_eq!((&disk.board, &disk.archive), (&space.ctx.board, &space.ctx.archive));
+    let docs = kanban_core::ops::docs::list_docs(&disk.docs_dir).unwrap();
+    assert_eq!(docs.len(), space.shelf.pages.len());
+    for d in docs {
+        assert_eq!(std::fs::read_to_string(disk.docs_dir.join(format!("{d}.md"))).unwrap(), space.shelf.pages[&d]);
+    }
+}
+
 fn alike(a: &App, b: &App) {
     let (a, b) = (&a.boards["b"].mirror, &b.boards["b"].mirror);
     assert_eq!((a.seq, a.confirmed.checksum()), (b.seq, b.confirmed.checksum()));
@@ -61,6 +77,10 @@ fn alike(a: &App, b: &App) {
 
 /// Anything of a board, also things others may just have deleted.
 fn something(app: &mut App, random: &mut impl FnMut(usize) -> usize) -> Option<ToServer> {
+    // An AI in another program, on the same folder.
+    if random(20) == 0 {
+        return Some(app.make_by(&app.store(Author::Claude), "b", card("from an AI")).unwrap());
+    }
     let shown = &app.boards["b"].mirror.shown.ctx.board;
     let cards: Vec<String> = shown.columns.iter().flat_map(|c| &c.cards).map(|c| c.id.clone()).collect();
     let word = format!("w{}", random(1000));
@@ -107,6 +127,9 @@ async fn three_people_through_a_bad_network() {
                 let Some(pal) = &mut line else {
                     // Work goes on without a connection.
                     let mut offline: App = app.take().unwrap();
+                    if random(5) == 0 {
+                        offline.restart();
+                    }
                     if made < EACH && something(&mut offline, &mut random).is_some() {
                         (made, _) = (made + 1, total.fetch_add(1, Relaxed));
                     }
@@ -147,11 +170,16 @@ async fn three_people_through_a_bad_network() {
     for t in tasks {
         let app = t.await.unwrap().app;
         assert_eq!(app.differed, 0);
-        // Everyone is told about each of their changes exactly once.
-        let mut told: Vec<&String> = app.answered.iter().map(|(id, _)| id).collect();
-        told.sort();
-        told.dedup();
-        assert_eq!((told.len(), app.answered.len()), (EACH, EACH));
+        // Everyone is told about each of their changes exactly once. Saves of a page that waited can be one change.
+        let told: BTreeSet<&String> = app.answered.iter().map(|(id, _)| id).collect();
+        assert_eq!((told.len(), app.sent.len()), (app.answered.len(), EACH));
+        for (id, page) in &app.sent {
+            assert!(told.contains(id) || *page, "{id}");
+        }
+        let refused = app.answered.iter().filter(|(_, a)| matches!(a, Answer::Refused(_))).count();
+        let said = app.store(Author::User).notices().unwrap();
+        let said = said.iter().filter(|n| matches!(n.what, What::Refused { .. })).count();
+        assert!(said <= refused && (said > 0 || refused < 5), "{said} of {refused}");
         done.push(app);
     }
     let mut seen = Vec::new();
@@ -160,6 +188,7 @@ async fn three_people_through_a_bad_network() {
     }
     alike(&seen[0], &seen[1]);
     alike(&seen[0], &seen[2]);
+    seen.iter().for_each(files_fit);
     assert!(seen[0].boards["b"].mirror.seq > 500);
     assert!(p.stop());
 }
@@ -239,7 +268,9 @@ async fn someone_removed_while_sending() {
     let sending = tokio::spawn(async move {
         loop {
             let m = sam.app.make("b", card("sam's")).unwrap();
-            if !sam.send(&m).await || !sam.until(|a| a.waiting() == 0 || a.ended.is_some()).await || sam.app.ended.is_some() {
+            // If it can't be sent, the reason may still be there to read.
+            let sent = sam.send(&m).await;
+            if !sam.until(|a| sent && a.waiting() == 0 || a.ended.is_some()).await || sam.app.ended.is_some() {
                 return sam.app;
             }
         }

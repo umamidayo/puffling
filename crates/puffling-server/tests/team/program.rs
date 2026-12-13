@@ -20,8 +20,12 @@ pub fn code_in(text: &str) -> Option<String> {
 
 impl Program {
     pub fn start(folder: &Path) -> Program {
+        Program::start_on(folder, 0)
+    }
+
+    pub fn start_on(folder: &Path, port: u16) -> Program {
         let mut c = Command::new(env!("CARGO_BIN_EXE_puffling-server"));
-        c.arg("--folder").arg(folder).args(["--port", "0"]).stdout(Stdio::piped());
+        c.arg("--folder").arg(folder).args(["--port", &port.to_string()]).stdout(Stdio::piped());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x200); // its own group, for `stop`
         let mut child = c.spawn().unwrap();

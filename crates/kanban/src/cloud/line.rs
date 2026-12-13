@@ -1,0 +1,382 @@
+//! The connection to the team's server. It carries messages between the server and the cloud folder, and comes back by
+//! itself. The window isn't involved: it sees the folder change, as with any other program.
+//! Only uses the core, so that the server's tests can take this file in.
+use futures_util::{FutureExt, SinkExt, StreamExt};
+use kanban_core::cloud::{End, Notice, Session, Stopped, address};
+use kanban_core::storage::{Lock, LockGuard};
+use kanban_core::store::StoreError;
+use kanban_core::sync::wire::{Ask, FromServer, ToServer};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+
+/// After a lost connection; it doubles each time up to `MOST`.
+const SOON: Duration = Duration::from_secs(1);
+const MOST: Duration = Duration::from_secs(60);
+/// When the server refuses this app, only an update or the owner changes that.
+const REFUSED: Duration = Duration::from_secs(600);
+/// The server pings every 30 seconds.
+const SILENT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 90 });
+const CONNECT: Duration = Duration::from_secs(20);
+/// A server that says it moved is believed once in this time, so that two can't send the app in a circle.
+const MOVES: Duration = Duration::from_secs(3600);
+/// A whole board comes in one message, without its pages.
+const MAX_MESSAGE: usize = 256 << 20;
+/// So many messages are taken together.
+const AT_ONCE: usize = 200;
+const OFFLINE: &str = "You're offline";
+
+#[derive(Debug, Clone)]
+pub enum Say {
+    State(State),
+    /// New ones.
+    Notices(Vec<Notice>),
+    /// This computer isn't in the team any more, and the folder is gone. What wasn't sent is in this file.
+    Gone(Option<PathBuf>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum State {
+    /// Another Puffling on this computer is connected.
+    Off,
+    Connecting,
+    On,
+    Waiting { until: Instant },
+    Stopped(Stopped),
+}
+
+/// Where the key is kept.
+pub trait Keys: Send + Sync + 'static {
+    fn get(&self) -> Option<String>;
+    /// `None` removes it.
+    fn put(&self, key: Option<&str>) -> Result<(), String>;
+}
+
+pub enum Order {
+    Ask(Ask, oneshot::Sender<Result<Value, String>>),
+    Now,
+}
+
+/// Talks to a running line.
+#[derive(Debug, Clone)]
+pub struct Handle(mpsc::UnboundedSender<Order>);
+
+pub type Orders = mpsc::UnboundedReceiver<Order>;
+
+pub fn handle() -> (Handle, Orders) {
+    let (to, from) = mpsc::unbounded_channel();
+    (Handle(to), from)
+}
+
+impl Handle {
+    pub async fn ask(&self, what: Ask) -> Result<Value, String> {
+        let (to, answer) = oneshot::channel();
+        let _ = self.0.send(Order::Ask(what, to));
+        answer.await.unwrap_or_else(|_| Err(OFFLINE.into()))
+    }
+
+    /// The network is back: doesn't wait any longer.
+    pub fn try_now(&self) {
+        let _ = self.0.send(Order::Now);
+    }
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub(super) async fn connect(address: &str) -> Result<Socket, String> {
+    // `https` becomes `wss`, and `http` `ws`.
+    let url = format!("{}/live", address.replacen("http", "ws", 1));
+    let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
+    match timeout(CONNECT, connect_async_with_config(url, Some(config), true)).await {
+        Ok(Ok((ws, _))) => Ok(ws),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("it took too long".into()),
+    }
+}
+
+fn text(m: &ToServer) -> Message {
+    Message::text(serde_json::to_string(m).expect("messages are plain data"))
+}
+
+/// Uses an invite. From then on `run` does the rest. Never run beside a line on the same folder.
+pub async fn join(dir: PathBuf, aside: PathBuf, link: &str, name: &str, computer: &str, keys: &impl Keys) -> Result<(), String> {
+    let (address, first) = Session::join(link, name, computer)?;
+    let was_there = dir.exists();
+    let result = join_at(&dir, aside, &address, first, keys).await;
+    if result.is_err() && !was_there {
+        // Only the lock is in it.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    result
+}
+
+async fn join_at(dir: &Path, aside: PathBuf, address: &str, first: ToServer, keys: &impl Keys) -> Result<(), String> {
+    let busy = || "Puffling is connected already. Close it, then try again".to_string();
+    let _lock = Lock::try_acquire(&dir.join("line.lock")).map_err(|e| e.to_string())?.ok_or_else(busy)?;
+    let mut ws = connect(address).await.map_err(|e| format!("Couldn't reach your team's server: {e}"))?;
+    ws.send(text(&first)).await.map_err(|e| e.to_string())?;
+    let first = loop {
+        match timeout(CONNECT, ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => break serde_json::from_str::<FromServer>(&t).map_err(|_| "That server answered with something odd")?,
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
+            _ => return Err("The server didn't answer".into()),
+        }
+    };
+    if let FromServer::Welcome { key: Some(key), .. } = &first {
+        keys.put(Some(key))?;
+    }
+    let (dir, at) = (dir.to_path_buf(), address.to_string());
+    let heard = tokio::task::spawn_blocking(move || Session::welcomed(dir, aside, &at, first)).await;
+    let (session, heard) = heard.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let _ = ws.close(None).await;
+    match heard.end {
+        _ if session.is_some() => Ok(()),
+        Some(End::CantJoin(why)) => Err(why),
+        Some(End::Moved(to)) => Err(format!("Your team's server has moved to {to}. Ask for a new link")),
+        Some(End::Stopped(s)) => Err(s.words().into()),
+        _ => Err("That server answered with something odd".into()),
+    }
+}
+
+/// Tells whenever a change waits or there's something to say, whichever program wrote it.
+fn watch(dir: &Path) -> (mpsc::Receiver<()>, Option<impl Sized>) {
+    let (to, from) = mpsc::channel(1);
+    let news = |p: &Path| p.file_name().is_some_and(|n| n == "pending.jsonl" || n == "notices.jsonl");
+    let watcher = notify_debouncer_mini::new_debouncer(Duration::from_millis(50), move |found| {
+        // Missed events are like any.
+        let any = match found {
+            Ok(notify_debouncer_mini::DebouncedEventBatch::Events(events)) => events.iter().any(|e| news(&e.path)),
+            _ => true,
+        };
+        if any {
+            let _ = to.try_send(());
+        }
+    });
+    let watcher = watcher.and_then(|mut w| w.watcher().watch(dir, notify::RecursiveMode::Recursive).map(|()| w));
+    (from, watcher.ok())
+}
+
+/// What a connection works with. It goes to another thread and back, as disks can be slow.
+struct Work {
+    session: Session,
+    /// Notices that aren't news.
+    said: HashSet<String>,
+}
+
+async fn with<T: Send + 'static>(work: &mut Option<Work>, f: impl FnOnce(&mut Work) -> Result<T, StoreError> + Send + 'static) -> Option<T> {
+    let mut w = work.take()?;
+    let done = tokio::task::spawn_blocking(move || {
+        let done = f(&mut w);
+        (w, done)
+    });
+    let (w, done) = done.await.ok()?;
+    *work = Some(w);
+    done.inspect_err(|e| eprintln!("cloud boards: {e}")).ok()
+}
+
+#[derive(Default)]
+struct Over {
+    /// All that was missed had come.
+    ready: bool,
+    end: Option<End>,
+}
+
+/// Stays connected for as long as it's polled. Ends once this computer is in no team.
+pub async fn run(dir: PathBuf, aside: PathBuf, keys: impl Keys, mut orders: Orders, say: mpsc::UnboundedSender<Say>) {
+    let tell = |s: State| drop(say.send(Say::State(s)));
+    let Some(_lock) = only_one(&dir, &mut orders, &tell).await else { return };
+    let (mut changed, _watcher) = watch(&dir);
+    let (mut wait, mut said) = (SOON, None);
+    let (mut elsewhere, mut moved) = (None::<String>, None::<Instant>);
+    loop {
+        tell(State::Connecting);
+        let (d, a) = (dir.clone(), aside.clone());
+        let opened = tokio::task::spawn_blocking(move || {
+            let Some(session) = Session::open(d, a)? else { return Ok(None) };
+            let notices = session.notices()?.into_iter().map(|n| n.id).collect::<HashSet<_>>();
+            Ok::<_, StoreError>(Some((session.account()?.address, session, notices)))
+        });
+        let mut over = Over::default();
+        let mut home = true;
+        match opened.await {
+            Ok(Ok(None)) => {
+                let _ = say.send(Say::Gone(None));
+                return;
+            }
+            Ok(Ok(Some((address, session, notices)))) => {
+                home = elsewhere.is_none();
+                let at = elsewhere.take().unwrap_or(address);
+                let mut work = Some(Work { session, said: said.take().unwrap_or(notices) });
+                talk(&at, &mut work, &keys, &mut orders, &mut changed, &say, &mut over).await;
+                said = work.map(|w| w.said);
+            }
+            Ok(Err(e)) => eprintln!("cloud boards: {e}"),
+            Err(_) => {}
+        }
+        if over.ready {
+            wait = SOON;
+        }
+        let mut stopped = None;
+        match over.end {
+            Some(End::Removed(unsent)) => {
+                let _ = keys.put(None);
+                let _ = say.send(Say::Gone(unsent));
+                return;
+            }
+            Some(End::Moved(to)) if moved.is_none_or(|t| t.elapsed() > MOVES) => {
+                moved = Some(Instant::now());
+                if let Ok(to) = address(&to) {
+                    elsewhere = Some(to);
+                    continue;
+                }
+            }
+            // What another server than one's own says about the key means nothing.
+            Some(End::Stopped(s)) if home => stopped = Some(s),
+            _ => {}
+        }
+        let pause = if stopped.is_some() { REFUSED } else { wait };
+        // Not all at the same moment, when a server comes back.
+        let more = RandomState::new().hash_one(0) % 1000;
+        let until = Instant::now() + pause + pause / 4 * more as u32 / 1000;
+        tell(stopped.map_or(State::Waiting { until }, State::Stopped));
+        rest(until, &mut orders).await;
+        wait = (wait * 2).min(MOST);
+    }
+}
+
+/// Waits while another program is connected.
+async fn only_one(dir: &Path, orders: &mut Orders, tell: &impl Fn(State)) -> Option<LockGuard> {
+    let mut off = false;
+    loop {
+        match Lock::try_acquire(&dir.join("line.lock")) {
+            Ok(Some(lock)) => return Some(lock),
+            Ok(None) if !std::mem::replace(&mut off, true) => tell(State::Off),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("cloud boards: {e}");
+                return None;
+            }
+        }
+        rest(Instant::now() + Duration::from_secs(if cfg!(test) { 1 } else { 5 }), orders).await;
+    }
+}
+
+async fn rest(until: Instant, orders: &mut Orders) {
+    loop {
+        tokio::select! {
+            () = sleep_until(until) => return,
+            order = orders.recv() => match order {
+                Some(Order::Now) => return,
+                Some(Order::Ask(_, back)) => drop(back.send(Err(OFFLINE.into()))),
+                None => return sleep_until(until).await,
+            }
+        }
+    }
+}
+
+/// One connection, from hello to its end.
+async fn talk(at: &str, work: &mut Option<Work>, keys: &impl Keys, orders: &mut Orders, changed: &mut mpsc::Receiver<()>, say: &mpsc::UnboundedSender<Say>, over: &mut Over) {
+    // Someone who asks for something meanwhile hears that it can't be done now.
+    let ws = tokio::select! {
+        ws = connect(at) => ws,
+        () = async { loop { rest(Instant::now() + CONNECT, orders).await } } => return,
+    };
+    let Ok(ws) = ws else { return };
+    let (mut sink, mut from) = ws.split();
+    let (key, to) = (keys.get().unwrap_or_default(), at.to_string());
+    let Some(hello) = with(work, move |w| w.session.hello(&key, &to)).await else { return };
+    let mut asked: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
+    let (mut number, mut alone) = (0, false);
+    // Once sending fails it only reads on, as the reason may still be there.
+    let mut open = sink.send(text(&hello)).await.is_ok();
+    let mut heard_at = Instant::now();
+    loop {
+        let mut send: Vec<ToServer> = Vec::new();
+        let mut look = false;
+        tokio::select! {
+            message = from.next() => {
+                heard_at = Instant::now();
+                let mut texts = Vec::new();
+                let mut next = Some(message);
+                let mut whole = true;
+                while let Some(message) = next {
+                    match message {
+                        Some(Ok(Message::Text(t))) => texts.push(t),
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                            whole = false;
+                            break;
+                        }
+                        // A good moment to see whether something was missed.
+                        Some(Ok(_)) => look = true,
+                    }
+                    next = if texts.len() < AT_ONCE { from.next().now_or_never() } else { None };
+                }
+                if !texts.is_empty() {
+                    let heard = with(work, move |w| {
+                        let all: Result<Vec<FromServer>, _> = texts.iter().map(|t| serde_json::from_str(t)).collect();
+                        let all = all.map_err(|e| StoreError::Refused(format!("the server said something odd: {e}")))?;
+                        let heard = w.session.hear(all)?;
+                        Ok((heard, w.session.is_ready()))
+                    });
+                    let Some((heard, ready)) = heard.await else { return };
+                    if let Some(key) = heard.key
+                        && let Err(e) = keys.put(Some(&key))
+                    {
+                        eprintln!("cloud boards: {e}");
+                    }
+                    for (n, said) in heard.replies {
+                        if let Some(back) = asked.remove(&n) {
+                            let _ = back.send(said);
+                        }
+                    }
+                    if heard.end.is_some() {
+                        over.end = heard.end;
+                        return;
+                    }
+                    if ready && !over.ready {
+                        over.ready = true;
+                        let _ = say.send(Say::State(State::On));
+                    }
+                    send = heard.send;
+                }
+                if !whole {
+                    return;
+                }
+            }
+            Some(()) = changed.recv() => look = true,
+            order = orders.recv(), if !alone => match order {
+                Some(Order::Ask(what, back)) => {
+                    number += 1;
+                    asked.insert(number, back);
+                    send.push(ToServer::Ask { number, what });
+                }
+                Some(Order::Now) => {}
+                // Nobody can ask for anything any more.
+                None => alone = true,
+            },
+            () = sleep_until(heard_at + SILENT) => return,
+        }
+        if look {
+            let found = with(work, |w| {
+                let mut new = w.session.notices()?;
+                new.retain(|n| w.said.insert(n.id.clone()));
+                Ok((w.session.to_send()?, new))
+            });
+            let Some((more, new)) = found.await else { return };
+            send.extend(more);
+            if !new.is_empty() {
+                let _ = say.send(Say::Notices(new));
+            }
+        }
+        for m in send {
+            open = open && sink.send(text(&m)).await.is_ok();
+        }
+    }
+}

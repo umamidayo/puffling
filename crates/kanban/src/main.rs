@@ -3,6 +3,7 @@
 
 mod app;
 mod autostart;
+mod cloud;
 mod code;
 mod color;
 mod icons;

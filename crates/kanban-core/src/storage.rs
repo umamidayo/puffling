@@ -101,6 +101,19 @@ impl Lock {
         file.lock()?; // released when the file handle closes
         Ok(LockGuard { _file: file })
     }
+
+    /// `None`: someone else has it.
+    pub fn try_acquire(lock_path: &Path) -> Result<Option<LockGuard>, StorageError> {
+        if let Some(dir) = lock_path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let file = OpenOptions::new().create(true).truncate(false).write(true).open(lock_path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(LockGuard { _file: file })),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -63,6 +63,13 @@ pub fn writable(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_file(&probe)
 }
 
+/// Where the boards of one's team are: beside the preferences.
+pub fn cloud_dir(prefs_dir: &Path) -> PathBuf {
+    let mut name = prefs_dir.file_name().unwrap_or_default().to_os_string();
+    name.push(" Cloud");
+    prefs_dir.with_file_name(name)
+}
+
 pub fn data_dir() -> PathBuf {
     resolve_data_dir(env_dir(), &prefs_dir()).0
 }
