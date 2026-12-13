@@ -1,0 +1,3 @@
+{$PUFFLING_ADDRESS} {
+	reverse_proxy puffling:8484
+}

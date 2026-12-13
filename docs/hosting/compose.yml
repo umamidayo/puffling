@@ -1,0 +1,21 @@
+services:
+  puffling:
+    build:
+      context: ../..
+      dockerfile: crates/puffling-server/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 25s
+    volumes:
+      - ./data:/data
+  # Gets a certificate for your address by itself, and renews it.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      PUFFLING_ADDRESS: ${PUFFLING_ADDRESS:?Write PUFFLING_ADDRESS=your.address in a file called .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+volumes:
+  caddy:
