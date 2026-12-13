@@ -1,6 +1,6 @@
 //! What deserves a sound or a Windows notification. Handling a message only queues them;
 //! `flush_alerts` then plays at most one sound and shows the notifications.
-use super::{App, BoardTab, Editing, Message, Modal, blocking, titlebar};
+use super::{App, BoardTab, Editing, Message, Modal, blocking};
 use crate::prefs::{Prefs, SoundEvent};
 use crate::sound;
 use crate::winnotify::{self, Note, Target};
@@ -352,7 +352,7 @@ impl App {
             Msg::Focus(on) => self.alerts.focused = on,
             Msg::Clicked(target) => {
                 self.open_target(target);
-                return titlebar::bring_to_front();
+                return self.show();
             }
         }
         Task::none()

@@ -171,6 +171,9 @@ fn install_bytes(p: &Places, before: &Path, program: &[u8], desktop_icon: bool) 
     for (name, value) in [("NoModify", 1), ("NoRepair", 1), ("EstimatedSize", (program.len() / 1024) as u32)] {
         set(&key, name, REG_DWORD.0, &value.to_le_bytes())?;
     }
+    if crate::autostart::listed(&p.registry) {
+        crate::autostart::write(&p.registry, &exe)?;
+    }
     // The new one works by now: what can't be taken away is a copy that is still running.
     if before != p.program {
         running |= clear(before).is_err();
@@ -185,6 +188,7 @@ pub fn uninstall(p: &Places) -> Result<(), String> {
     for l in p.links() {
         gone(&l)?;
     }
+    crate::autostart::set(&p.registry, &p.exe(), false)?;
     for key in [format!("{}\\Classes\\AppUserModelId\\{APP_ID}", p.registry), p.app_key()] {
         // SAFETY: the string outlives the call. A missing key is fine.
         unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)); }
@@ -284,7 +288,11 @@ pub mod tests {
         assert!(p.links()[0].exists() && !p.has_desktop_icon(), "switched off, the desktop icon goes");
         assert_eq!(copies(&p.program), [p.exe()], "nothing is left of the old one");
 
+        crate::autostart::set(&p.registry, Path::new("old.exe"), true).unwrap();
+        install_bytes(p, &p.program, b"two", false).unwrap();
+        assert!(crate::autostart::is_on(&p.registry));
         assert_eq!(uninstall(p), Ok(()));
+        assert!(!crate::autostart::listed(&p.registry));
         assert!(p.program.join("mine.txt").exists() && !p.exe().exists());
         assert!(!p.links().iter().any(|l| l.exists()));
         assert_eq!(p.entry("DisplayName"), None);

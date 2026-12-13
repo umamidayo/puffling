@@ -32,10 +32,11 @@ pub enum Msg {
 pub fn task(msg: Msg) -> Task<Message> {
     match msg {
         Msg::Opened(id) => hook(id),
-        Msg::ToggleMaximize => window::latest().and_then(window::toggle_maximize),
-        Msg::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
+        // The oldest window is the app's own; the tray menu's comes later.
+        Msg::ToggleMaximize => window::oldest().and_then(window::toggle_maximize),
+        Msg::Minimize => window::oldest().and_then(|id| window::minimize(id, true)),
         Msg::Close => iced::exit(),
-        Msg::Resized(_) => window::latest().and_then(window::is_maximized).map(|m| Message::Window(Msg::Maximized(m))),
+        Msg::Resized(_) => window::oldest().and_then(window::is_maximized).map(|m| Message::Window(Msg::Maximized(m))),
         Msg::Maximized(_) => Task::none(),
     }
 }
@@ -49,8 +50,14 @@ pub fn hook<M: Send + 'static>(id: window::Id) -> Task<M> {
 /// after a click on the app's notification; otherwise Windows flashes the taskbar button.
 /// Not iced's `gain_focus`: it fakes a key press first, which uses up that permission.
 pub fn bring_to_front() -> Task<Message> {
-    window::latest().and_then(|id| window::minimize(id, false).chain(window::run(id, |w| native::to_front(w)).discard()))
+    window::oldest().and_then(|id| window::set_mode(id, window::Mode::Windowed).chain(window::minimize(id, false)).chain(window::run(id, |w| native::to_front(w)).discard()))
 }
+
+pub fn hide() -> Task<Message> {
+    window::oldest().and_then(|id| window::set_mode(id, window::Mode::Hidden))
+}
+
+pub use native::handle;
 
 /// What part of the window a point is, as Windows' `WM_NCHITTEST` asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +138,7 @@ mod native {
         unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
     }
 
-    fn hwnd(w: &dyn iced::window::Window) -> Option<HWND> {
+    pub fn handle(w: &dyn iced::window::Window) -> Option<HWND> {
         match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
             _ => None,
@@ -157,7 +164,7 @@ mod native {
     /// Runs on the window's own thread (iced's `window::run`), as subclassing requires.
     pub fn install(w: &dyn iced::window::Window) -> bool {
         // SAFETY: the handle is our live window; the subclass proc lives for the program.
-        hwnd(w).is_some_and(|h| unsafe {
+        handle(w).is_some_and(|h| unsafe {
             set_icon(h);
             SetWindowSubclass(h, Some(subclass), 1, 0) != 0
         })
@@ -165,7 +172,7 @@ mod native {
 
     pub fn to_front(w: &dyn iced::window::Window) -> bool {
         // SAFETY: the handle is our live window.
-        hwnd(w).is_some_and(|h| unsafe { SetForegroundWindow(h) != 0 })
+        handle(w).is_some_and(|h| unsafe { SetForegroundWindow(h) != 0 })
     }
 }
 

@@ -26,6 +26,7 @@ pub mod titlebar;
 pub mod reload;
 pub mod watch;
 pub mod toasts;
+pub mod tray;
 pub mod welcome;
 
 use crate::theme;
@@ -154,6 +155,9 @@ pub struct App {
     pub start: start::Start,
     /// Open on a first start.
     pub welcome: Option<welcome::State>,
+    pub tray: tray::State,
+    /// The registry key that starting with Windows goes in.
+    pub registry: String,
     /// The window is maximized (title bar shows "restore", resize edges hide).
     pub maximized: bool,
     /// The open menu: a right-click menu, a dropdown, or one of the top bar's.
@@ -251,6 +255,9 @@ pub enum Message {
     CloseModal,
     Connect(connect::Msg),
     Welcome(welcome::Msg),
+    Tray(tray::Msg),
+    /// Something that happened in this window.
+    At(window::Id, Box<Message>),
     OpenPrefs,
     Prefs(preferences::Msg),
     SearchChanged(String),
@@ -269,19 +276,38 @@ pub enum Message {
     Disk(Vec<watch::DiskEvent>),
 }
 
+/// `m`, with the window it happened in.
+fn at(id: window::Id, m: Option<Message>) -> Option<Message> {
+    m.map(|m| Message::At(id, Box::new(m)))
+}
+
 /// Runs slow work off the UI thread. `None` if it crashed.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(work).await.ok()
 }
 
 impl App {
-    pub fn boot() -> (App, Task<Message>) {
+    /// `hidden`: without its window, which the tray icon opens.
+    pub fn boot(hidden: bool) -> (App, Task<Message>) {
         let (mut app, task) = App::start(std::env::var_os("KANBAN_DATA_DIR"), crate::paths::prefs_dir());
         app.apply_look();
         let hello = app.greet();
         app.check_due(jiff::ZonedDateTime::now().datetime());
         let alerts = app.flush_alerts();
-        (app, Task::batch([task, hello, alerts]))
+        let (_, open) = window::open(window::Settings { size: fit::DEFAULT, min_size: Some(fit::MIN), decorations: false, exit_on_close_request: false, visible: !hidden, ..Default::default() });
+        (app.tray.hidden, app.alerts.focused) = (hidden, !hidden);
+        let tray = app.settle_tray();
+        (app, Task::batch([open.discard(), tray, task, hello, alerts]))
+    }
+
+    /// Like leaving every box. What can't be saved holds the window open once.
+    fn can_leave(&mut self) -> bool {
+        let saved = self.finish_typing() & self.leave_edit() & self.leave_doc();
+        if saved {
+            self.close_asked = false;
+            return true;
+        }
+        std::mem::replace(&mut self.close_asked, true)
     }
 
     /// Welcomes someone new.
@@ -370,6 +396,8 @@ impl App {
             panels: Default::default(),
             start: Default::default(),
             welcome: None,
+            tray: Default::default(),
+            registry: crate::autostart::ROOT.into(),
             maximized: false,
             menu: None,
             bar: Default::default(),
@@ -1684,13 +1712,15 @@ impl App {
                 return titlebar::task(m);
             }
             Message::Window(titlebar::Msg::Close) => {
-                // Like leaving every box. What can't be saved holds the window open once.
-                let saved = self.finish_typing() & self.leave_edit() & self.leave_doc();
-                if saved || std::mem::replace(&mut self.close_asked, true) {
+                if self.can_leave() {
+                    if self.prefs.tray {
+                        return self.hide();
+                    }
                     return titlebar::task(titlebar::Msg::Close);
                 }
                 self.error("Something isn't saved yet. Close again to close without it.");
             }
+            Message::Window(titlebar::Msg::Opened(id)) if self.tray.menu == Some(id) => return window::run(id, |w| tray::prepare(w)).discard(),
             Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {
                 self.modal = Modal::Settings(settings::State::new(EntryKind::Priority));
@@ -1698,7 +1728,10 @@ impl App {
             Message::Settings(m) => return self.settings_msg(m),
             Message::Connect(m) => return self.connect_msg(m),
             Message::Welcome(m) => return self.welcome_msg(m),
-            Message::OpenPrefs => self.modal = Modal::Preferences(preferences::State::default()),
+            Message::Tray(m) => return self.tray_msg(m),
+            Message::At(id, m) if self.tray.menu == Some(id) => return self.tray_event(*m),
+            Message::At(_, m) => return self.update(*m),
+            Message::OpenPrefs => self.modal = Modal::Preferences(preferences::State { autostart: crate::autostart::is_on(&self.registry), ..Default::default() }),
             Message::Prefs(m) => return self.prefs_msg(m),
             Message::SetWip(column_id, limit) => {
                 self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { wip_limit: Some(limit), ..Default::default() } });
@@ -1730,7 +1763,7 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut subs = vec![iced::event::listen_with(|event, status, _| match event {
+        let mut subs = vec![iced::event::listen_with(|event, status, id| at(id, match event {
             // Keys a focused text field used (typing) never become shortcuts; Escape always gets through.
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
                 if status == iced::event::Status::Ignored || key == keyboard::Key::Named(keyboard::key::Named::Escape) =>
@@ -1743,7 +1776,7 @@ impl App {
             Event::Window(window::Event::Unfocused) => Some(Message::Alerts(alerts::Msg::Focus(false))),
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
             _ => None,
-        })];
+        }))];
         if !self.toasts.items.is_empty() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
             subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
         }
@@ -1752,39 +1785,47 @@ impl App {
         }
         // No cursor tracking and no frame loop while nothing is moving.
         if !self.drag.is_idle() {
-            subs.push(iced::event::listen_with(|event, _, _| match event {
+            subs.push(iced::event::listen_with(|event, _, id| at(id, match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::Drag(drag::Event::Release)),
                 Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. })
                 | Event::Window(window::Event::Unfocused) => Some(Message::Drag(drag::Event::Cancel)),
                 _ => None,
-            }));
+            })));
         }
         if self.panels.busy() {
-            subs.push(iced::event::listen_with(|event, _, _| match event {
+            subs.push(iced::event::listen_with(|event, _, id| at(id, match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::Panel(panels::Msg::Move(position))),
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::Panel(panels::Msg::Release)),
                 Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. })
                 | Event::Window(window::Event::Unfocused) => Some(Message::Panel(panels::Msg::Cancel)),
                 _ => None,
-            }));
+            })));
         }
         // Right-click menus open at the pointer, so track it only while over something right-clickable.
         if self.drag.is_idle() && self.hovered.is_some() {
-            subs.push(iced::event::listen_with(|event, _, _| match event {
+            subs.push(iced::event::listen_with(|event, _, id| at(id, match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::Pointer(position)),
                 _ => None,
-            }));
+            })));
         }
         subs.push(iced::time::every(Duration::from_secs(60 * 60)).map(|_| Message::Alerts(alerts::Msg::Hourly)));
         subs.push(crate::winnotify::clicks().map(|t| Message::Alerts(alerts::Msg::Clicked(t))));
         subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
         subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
+        if self.prefs.tray {
+            subs.push(tray::subscription().map(Message::Tray));
+        }
         let now = Instant::now();
         if self.anims.is_animating(now) || self.parting.is_some() || (self.drag.is_dragging() && self.lift.is_moving()) || self.panels.is_animating(now) || self.start.is_animating(now) || (self.docs.list_open && self.docs.lit.is_some_and(|l| l.is_animating(now))) {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         Subscription::batch(subs)
+    }
+
+    /// The app, or the tray icon's menu.
+    pub fn view_of(&self, window: window::Id) -> Element<'_, Message> {
+        if self.tray.menu == Some(window) { tray::view(self) } else { self.view() }
     }
 
     pub fn view(&self) -> Element<'_, Message> {

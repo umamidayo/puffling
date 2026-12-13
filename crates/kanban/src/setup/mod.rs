@@ -105,7 +105,11 @@ impl Setup {
                 self.stage = Stage::Busy;
                 self.refused = None;
                 let (job, places, before, desktop) = (self.job, self.places.clone(), self.before.clone(), self.desktop);
-                let work = move || if job == Job::Remove { files::uninstall(&places).map(|_| false) } else { files::install(&places, &before, desktop) };
+                let work = move || {
+                    // In the tray, it would keep the old version running.
+                    crate::app::tray::quit_running();
+                    if job == Job::Remove { files::uninstall(&places).map(|_| false) } else { files::install(&places, &before, desktop) }
+                };
                 return Task::perform(async move { tokio::task::spawn_blocking(work).await }, |r| Msg::Went(r.unwrap_or_else(|e| Err(e.to_string()))));
             }
             Msg::Go => {}

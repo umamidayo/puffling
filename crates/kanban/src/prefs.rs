@@ -160,6 +160,8 @@ pub struct Prefs {
     pub activity_panel: PanelPrefs,
     /// Docs fold the boards list, unless it was opened there.
     pub boards_open_in_docs: bool,
+    /// An icon beside the clock; closing the window only hides it.
+    pub tray: bool,
     /// The welcome was seen.
     pub welcomed: bool,
 }
@@ -179,6 +181,7 @@ impl Default for Prefs {
             boards_panel: PanelPrefs { right: false, width: 200.0, folded: false },
             activity_panel: PanelPrefs { right: true, width: 340.0, folded: false },
             boards_open_in_docs: false,
+            tray: false,
             welcomed: false,
         }
     }

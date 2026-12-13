@@ -34,6 +34,8 @@ pub struct State {
     pub tested: bool,
     /// The volume slider moved since the last save.
     pub volume_unsaved: bool,
+    /// It starts with Windows.
+    pub autostart: bool,
     pub ai: connect::State,
 }
 
@@ -45,6 +47,8 @@ pub enum Msg {
     PickAccent,
     TextSize(u8),
     Animations(bool),
+    Tray(bool),
+    Autostart(bool),
     ChangeFolder,
     FolderChosen(Option<PathBuf>),
     ConfirmFolder,
@@ -92,6 +96,16 @@ impl App {
             Msg::Animations(on) => {
                 self.prefs.animations = on;
                 self.anims.enabled = on;
+            }
+            Msg::Tray(on) => {
+                self.prefs.tray = on;
+                self.save_prefs();
+                return self.settle_tray();
+            }
+            Msg::Autostart(on) => {
+                let r = crate::autostart::set(&self.registry, &connect::exe(), on);
+                self.with_state(|s| (s.autostart, s.error) = (on && r.is_ok(), r.err()));
+                return Task::none();
             }
             Msg::Close => {
                 self.close_modal();
@@ -383,6 +397,14 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         accents.wrap(),
         row![label("Text size", ""), sizes].align_y(Alignment::Center),
         tile("sparkles", "Animations", "slides, sparks and fades", p.animations, theme::resolve("pink"), msg(Msg::Animations(!p.animations))),
+        grid(
+            vec![
+                tile("moon-star", "Stay in the tray", "closing the window hides it", p.tray, theme::resolve("violet"), msg(Msg::Tray(!p.tray))),
+                tile("rocket", "Start with Windows", if p.tray { "quietly, in the tray" } else { "opens the window" }, s.autostart, theme::resolve("orange"), msg(Msg::Autostart(!s.autostart))),
+            ],
+            per_row(app),
+            10.0,
+        ),
         folder_section(app, s),
         action("bird", "Show the welcome again").on_press(Message::Welcome(super::welcome::Msg::Open)),
     ]
@@ -452,6 +474,27 @@ mod tests {
         assert_eq!(Prefs::load(d.path()).theme, ThemeName::Nord);
         assert_eq!(theme::tok(), THEMES[1].1);
         reset();
+    }
+
+    #[test]
+    fn tray_and_starting_with_windows_are_kept() {
+        let (d, mut app) = test_app();
+        app.registry = format!("Software\\PufflingTest-{}", kanban_core::ids::new_id());
+        let _ = app.update(Message::OpenPrefs);
+        let _ = app.update(Message::Prefs(Msg::Tray(true)));
+        assert!(Prefs::load(d.path()).tray && app.tray.menu.is_some());
+        let _ = app.update(Message::Prefs(Msg::Autostart(true)));
+        let _ = app.view();
+        let _ = app.update(Message::OpenPrefs);
+        assert!(matches!(&app.modal, Modal::Preferences(s) if s.autostart), "Windows has it");
+        let _ = app.update(Message::Prefs(Msg::Autostart(false)));
+        let _ = app.update(Message::Prefs(Msg::Tray(false)));
+        assert!(!crate::autostart::listed(&app.registry) && app.tray.menu.is_none());
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+        // SAFETY: the string outlives the call.
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(&app.registry));
+        }
     }
 
     #[test]

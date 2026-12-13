@@ -32,6 +32,7 @@ Write each thing you want to do on a card. Move the card along as you go. That's
 - 📄 **Docs** beside your boards, with pictures, sound and code
 - 🎨 **Make it yours:** themes, accent colors, icons and your own sounds
 - 🔔 **Reminders** for cards that are due, with quiet hours
+- 🌙 **Stays out of the way:** keep it beside the clock, and let it start with Windows (both in Preferences)
 - ↩️ **Undo** for everything, and an archive so nothing gets lost
 
 ## Install

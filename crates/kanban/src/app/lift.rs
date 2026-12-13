@@ -77,7 +77,7 @@ impl App {
             return Task::none();
         }
         let nth = self.lift.nth;
-        iced::window::latest().and_then(iced::window::screenshot).then(move |shot| match cut(&shot, g.from) {
+        iced::window::oldest().and_then(iced::window::screenshot).then(move |shot| match cut(&shot, g.from) {
             Some(h) => iced::widget::image::allocate(h).map(move |a| Message::Pictured(nth, a.ok())),
             None => Task::none(),
         })
