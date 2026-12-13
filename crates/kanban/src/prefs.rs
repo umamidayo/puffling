@@ -1,4 +1,5 @@
 //! App preferences, saved at `<prefs dir>/prefs.json` (see `paths::prefs_dir`), never in the data folder.
+use jiff::civil::{Time, time};
 use kanban_core::storage::{StorageError, load_json, save_json};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,104 @@ pub enum ThemeName {
     Ember,
 }
 
+/// What can make a sound (spec §7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SoundEvent {
+    /// You moved a card.
+    Moved,
+    /// You moved a card into the last column.
+    Done,
+    /// Claude changed something.
+    Claude,
+    /// A Windows notification arrived.
+    Notification,
+}
+
+impl SoundEvent {
+    pub const ALL: [SoundEvent; 4] = [SoundEvent::Moved, SoundEvent::Done, SoundEvent::Claude, SoundEvent::Notification];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundChoice {
+    pub on: bool,
+    /// The uploaded file in the data folder's `sounds/`; `None` is the built-in sound.
+    pub file: Option<String>,
+    /// What the user's file was called.
+    pub name: String,
+}
+
+impl Default for SoundChoice {
+    fn default() -> Self {
+        SoundChoice { on: true, file: None, name: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundPrefs {
+    pub on: bool,
+    /// 0 to 100.
+    pub volume: u8,
+    pub moved: SoundChoice,
+    pub done: SoundChoice,
+    pub claude: SoundChoice,
+    pub notification: SoundChoice,
+}
+
+impl Default for SoundPrefs {
+    fn default() -> Self {
+        let c = SoundChoice::default;
+        SoundPrefs { on: true, volume: 50, moved: c(), done: c(), claude: c(), notification: c() }
+    }
+}
+
+impl SoundPrefs {
+    pub fn choice(&self, e: SoundEvent) -> &SoundChoice {
+        match e {
+            SoundEvent::Moved => &self.moved,
+            SoundEvent::Done => &self.done,
+            SoundEvent::Claude => &self.claude,
+            SoundEvent::Notification => &self.notification,
+        }
+    }
+
+    pub fn choice_mut(&mut self, e: SoundEvent) -> &mut SoundChoice {
+        match e {
+            SoundEvent::Moved => &mut self.moved,
+            SoundEvent::Done => &mut self.done,
+            SoundEvent::Claude => &mut self.claude,
+            SoundEvent::Notification => &mut self.notification,
+        }
+    }
+}
+
+/// Which Windows notifications to show, and when not to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyPrefs {
+    pub due: bool,
+    pub claude: bool,
+    pub wip: bool,
+    pub quiet: bool,
+    pub quiet_from: Time,
+    pub quiet_to: Time,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        NotifyPrefs { due: true, claude: true, wip: true, quiet: false, quiet_from: time(22, 0, 0, 0), quiet_to: time(8, 0, 0, 0) }
+    }
+}
+
+impl NotifyPrefs {
+    /// Whether `now` is within quiet hours, which may cross midnight.
+    pub fn is_quiet(&self, now: Time) -> bool {
+        let (from, to) = (self.quiet_from, self.quiet_to);
+        self.quiet && if from <= to { from <= now && now < to } else { now >= from || now < to }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -47,6 +146,8 @@ pub struct Prefs {
     pub text_size: u8,
     /// Where boards live; `None` is the prefs folder itself.
     pub data_folder: Option<PathBuf>,
+    pub sounds: SoundPrefs,
+    pub notify: NotifyPrefs,
 }
 
 impl Default for Prefs {
@@ -59,6 +160,8 @@ impl Default for Prefs {
             accent: None,
             text_size: 13,
             data_folder: None,
+            sounds: SoundPrefs::default(),
+            notify: NotifyPrefs::default(),
         }
     }
 }
@@ -121,6 +224,30 @@ mod tests {
         p.push_recent("#123456");
         p.save(d.path()).unwrap();
         assert_eq!(Prefs::load(d.path()).recent_colors, ["#123456"]);
+    }
+
+    #[test]
+    fn old_prefs_get_sounds_and_notifications() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("prefs.json"), r#"{"animations":false,"sounds":{"volume":20}}"#).unwrap();
+        let p = Prefs::try_load(d.path()).unwrap();
+        assert!(!p.animations && p.sounds.on && p.sounds.claude.on && p.notify.due && !p.notify.quiet);
+        assert_eq!(p.sounds.volume, 20);
+        assert_eq!(Prefs::default().sounds.volume, 50);
+    }
+
+    #[test]
+    fn quiet_hours_cross_midnight() {
+        use jiff::civil::time;
+        let mut n = NotifyPrefs { quiet: true, ..Default::default() }; // 22:00–08:00
+        assert!(n.is_quiet(time(23, 0, 0, 0)) && n.is_quiet(time(0, 0, 0, 0)) && n.is_quiet(time(7, 59, 0, 0)));
+        assert!(!n.is_quiet(time(8, 0, 0, 0)) && !n.is_quiet(time(21, 59, 0, 0)));
+        (n.quiet_from, n.quiet_to) = (time(12, 0, 0, 0), time(13, 0, 0, 0));
+        assert!(n.is_quiet(time(12, 30, 0, 0)) && !n.is_quiet(time(23, 0, 0, 0)));
+        n.quiet_to = n.quiet_from; // an empty range is never quiet
+        assert!(!n.is_quiet(time(12, 0, 0, 0)));
+        n = NotifyPrefs::default();
+        assert!(!n.is_quiet(time(23, 0, 0, 0)), "off");
     }
 
     #[test]
