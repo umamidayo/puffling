@@ -118,7 +118,9 @@ async fn talk(net: Net, ip: IpAddr, socket: WebSocket) {
     if matches!(first, ToServer::Join { .. }) && !net.may_join(ip) {
         to.send(&FromServer::CantJoin { why: "too many tries; wait a minute".into() });
         drop(to);
-        let _ = timeout(FIRST_WITHIN, write(sink, from, &waiting)).await;
+        if let Ok(true) = timeout(FIRST_WITHIN, write(sink, from, &waiting)).await {
+            hang_up(stream).await;
+        }
         return;
     }
     let (done, conn) = oneshot::channel();
@@ -127,7 +129,9 @@ async fn talk(net: Net, ip: IpAddr, socket: WebSocket) {
     }
     let Ok(conn) = conn.await else {
         // They're told why not, and that's all.
-        let _ = timeout(FIRST_WITHIN, write(sink, from, &waiting)).await;
+        if let Ok(true) = timeout(FIRST_WITHIN, write(sink, from, &waiting)).await {
+            hang_up(stream).await;
+        }
         return;
     };
     let read = async {
@@ -143,11 +147,20 @@ async fn talk(net: Net, ip: IpAddr, socket: WebSocket) {
             }
         }
     };
-    tokio::select! {
-        () = read => {}
-        () = write(sink, from, &waiting) => {}
-    }
+    let said = tokio::select! {
+        () = read => false,
+        said = write(sink, from, &waiting) => said,
+    };
     net.desk.send(Letter::Closed { conn }).await;
+    if said {
+        hang_up(stream).await;
+    }
+}
+
+/// Waits until they've hung up too. If they were still sending to a closed line, their computer would throw away the
+/// last message, which says why it's over.
+async fn hang_up(mut stream: SplitStream<WebSocket>) {
+    let _ = timeout(FIRST_WITHIN, async { while let Some(Ok(_)) = stream.next().await {} }).await;
 }
 
 /// `None`: it's over, or they sent something that makes no sense.
@@ -163,8 +176,8 @@ async fn next(stream: &mut SplitStream<WebSocket>, max: usize) -> Option<(ToServ
     }
 }
 
-/// Until the desk lets go of the line and all has been sent, or it can't be.
-async fn write(mut sink: SplitSink<WebSocket, Message>, mut from: mpsc::UnboundedReceiver<Sent>, waiting: &Waiting) {
+/// Until the desk lets go of the line and all has been sent, or it can't be (`false`).
+async fn write(mut sink: SplitSink<WebSocket, Message>, mut from: mpsc::UnboundedReceiver<Sent>, waiting: &Waiting) -> bool {
     let all = async {
         let mut ping = interval(PING_EVERY);
         loop {
@@ -174,7 +187,7 @@ async fn write(mut sink: SplitSink<WebSocket, Message>, mut from: mpsc::Unbounde
                         let sent = timeout(PATIENCE, sink.send(Message::Text((&*s.text).into()))).await;
                         waiting.done(&s);
                         if !matches!(sent, Ok(Ok(()))) {
-                            return;
+                            return false;
                         }
                         continue;
                     }
@@ -183,14 +196,15 @@ async fn write(mut sink: SplitSink<WebSocket, Message>, mut from: mpsc::Unbounde
                 _ = ping.tick() => Message::Ping(Default::default()),
             };
             let last = matches!(message, Message::Close(_));
-            if !matches!(timeout(PATIENCE, sink.send(message)).await, Ok(Ok(()))) || last {
-                return;
+            let sent = matches!(timeout(PATIENCE, sink.send(message)).await, Ok(Ok(())));
+            if !sent || last {
+                return sent;
             }
         }
     };
     tokio::select! {
-        () = all => {}
-        () = waiting.cut.notified() => {}
+        said = all => said,
+        () = waiting.cut.notified() => false,
     }
 }
 
