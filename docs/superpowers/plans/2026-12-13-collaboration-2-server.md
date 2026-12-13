@@ -252,3 +252,20 @@ If Docker can't be used here, steps 2 and 3 stay open and are named as unchecked
 
 ## Not in this part
 Anything in the app (part 3) and on screen (part 4); file contents, fetching and cleaning them up, and who's here (part 5); `AddFile` already works, so a file's name travels but its content doesn't. A host and a web address for the team (part 6). Publishing an image anywhere.
+
+## Built, and left for later
+Built 2026-12-13. Different from the plan: a command `restore <backup>`; a first message may be 1 MB; `UnknownBoard` beside `BoardGone`; asking for a whole board is answered as `parted`; batches go at most 8 deep; ids are lower case and safe as file names.
+
+**Not tried yet:** task 8's steps 1 to 3, so everything on Linux, the container and the guide.
+
+**For part 3 (the app).** `crates/puffling-server/src/test_app.rs` shows what to do with each message.
+- Don't make a change over 20 MB: the server refuses it, and cuts the line over 24 MB.
+- A checksum that differs: ask for the board. On `parted`, send one's own changes of the last 30 days again with `seen: 0`.
+- `UnknownBoard`: keep the copy, and offer to share it again. Only `Removed` takes the cloud boards away.
+- Give a shared copy new ids: the server takes only lower-case ones.
+
+**Small things known:**
+- If the server stops while removing someone, they can stay on some cards. Archived cards always keep them.
+- If the line breaks at the moment of joining, the link is used up; the owner makes a new one.
+- The nightly tidying stops at the first damaged board.
+- A page of 4 MB keeps the server busy for up to a second.
