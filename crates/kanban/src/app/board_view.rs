@@ -697,13 +697,19 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         let ink = mix(color, Color::WHITE, 0.25);
         row![container(Space::new().width(6).height(6)).style(theme::dot(color)), roll(name, 11.0, font, ink)].spacing(5).align_y(Alignment::Center)
     };
+    // Roughly how wide the names and the rest are, to see whether they fit on one line.
+    let (mut names, mut rest) = (0.0, 0.0);
+    let about = |s: &str, size: f32| s.chars().count() as f32 * ts(size) * 0.56;
     if let Some(p) = pri {
+        names += about(&p.name, 11.0) + 20.0;
         chips = chips.push(named(p.name.clone(), SEMIBOLD, resolve(&p.color)));
     }
     for tag in card.tags.iter().filter_map(|id| s.tags.iter().find(|t| t.id == *id)) {
+        names += about(&tag.name, 11.0) + 20.0;
         chips = chips.push(named(tag.name.clone(), MEDIUM, resolve(&tag.color)));
     }
     if card.last_moved_by == Author::Claude {
+        names += about("AI", 11.0) + 20.0;
         chips = chips.push(named("AI".into(), MEDIUM, tok().accent));
     }
 
@@ -712,17 +718,21 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     if let Some(due) = card.due {
         let c = due_color(due, today);
         let label = due.strftime("%b %-d").to_string();
-        right = right.push(container(roll(label, 10.0, iced::Font::with_name("Segoe UI"), c)).padding([1, 7]).style(theme::count_pill(tok().bg, c)));
+        rest += about(&label, 10.0) + 22.0;
+        right = right.push(container(roll(label, 10.0, iced::Font::with_name("Segoe UI"), c)).padding([1, 7]).id("card-due").style(theme::count_pill(tok().bg, c)));
     }
     if let Some(doc) = &card.linked_doc {
+        rest += ts(11.0) + 8.0;
         let open = button(icons::ui("file-text", 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(super::docs::Msg::Open(doc.clone())));
         right = right.push(hint(open, doc.as_str(), Position::Top));
     }
     if !card.comments.is_empty() {
+        rest += ts(21.0) + 11.0;
         right = right.push(row![icons::ui("message-square", 11.0, SOFT), text(card.comments.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));
     }
     if let Some((done, total)) = checklist_progress(&card.checklist) {
         let frac = done as f32 / total as f32;
+        rest += ts(20.0) + 50.0;
         let bar = container(container(Space::new().width(38.0 * frac).height(4)).style(theme::fill(resolve("green"), 2.0)))
             .width(38)
             .height(4)
@@ -730,7 +740,13 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         right = right.push(row![roll(format!("{done}/{total}"), 10.0, iced::Font::with_name("Segoe UI"), SOFT), bar].spacing(4).align_y(Alignment::Center));
     }
     if !compact || pri.is_some() || !card.tags.is_empty() || card.due.is_some() {
-        body = body.push(row![chips.wrap(), Space::new().width(Fill), right].spacing(6).align_y(Alignment::Center));
+        // Where they don't fit, the names get lines of their own, so that nothing is squeezed.
+        let inside = width - if compact { 24.0 } else { 28.0 };
+        body = if names > 0.0 && rest > 0.0 && names + rest - 11.0 > inside {
+            body.push(chips.wrap().vertical_spacing(4.0)).push(right)
+        } else {
+            body.push(row![container(chips.wrap()).width(Fill), right].spacing(6).align_y(Alignment::Center))
+        };
     }
 
     let selected = app.selected.as_deref() == Some(card.id.as_str());

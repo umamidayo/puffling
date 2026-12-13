@@ -1205,6 +1205,33 @@ mod tests {
     }
 
     #[test]
+    fn the_linked_page_opens_from_the_card_window() {
+        let (_d, mut app, _) = opened();
+        app.run_op(Op::WriteDoc { title: "Guide".into(), text: Some("x".into()) }).unwrap();
+        let _ = app.update(Message::Detail(Pick::Page(Some("Guide".into()))));
+        let press = {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view());
+            let at = ui.find("Linked page").unwrap().bounds().center();
+            ui.point_at(at);
+            let _ = ui.simulate(iced_test::simulator::click());
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        for m in press {
+            let _ = app.update(m);
+        }
+        assert!(matches!(app.modal, Modal::None) && app.tab == crate::app::BoardTab::Docs);
+        assert_eq!(app.docs.open.as_ref().map(|e| e.title.as_str()), Some("Guide"));
+    }
+
+    #[test]
+    fn a_missing_linked_page_can_still_be_changed() {
+        let (_d, mut app, _) = opened();
+        let _ = app.update(Message::Detail(Pick::Page(Some("Gone".into()))));
+        assert!(!app.detail_strips(Detail::Page).iter().any(|s| s.label == "Open this page"));
+        let _ = app.view();
+    }
+
+    #[test]
     fn archive_from_the_window_closes_it_with_undo() {
         let (_d, mut app, _) = opened();
         send(&mut app, Msg::Archive);

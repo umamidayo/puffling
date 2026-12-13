@@ -4,7 +4,7 @@ use super::card_editor::new_entry;
 use super::menus::{self, MenuId};
 use super::{App, Editing, Message, Modal, PickTarget, board_view};
 use crate::theme::{self, MEDIUM, SOFT, alpha, mix, resolve, tok, ts};
-use crate::widgets::controls::{Badge, Strip, hint, well};
+use crate::widgets::controls::{Badge, Strip, hint, round_in, well};
 use crate::widgets::cut::cut;
 use crate::widgets::live::{glyph, live};
 use crate::widgets::popup::At;
@@ -70,6 +70,8 @@ pub enum Pick {
     Due(Option<Date>),
     Color(Option<String>),
     Page(Option<String>),
+    /// Leaves the card for its linked page.
+    OpenPage(String),
     /// Any color: opens the color panel.
     AnyColor,
     /// "New…": asks for a name.
@@ -147,6 +149,12 @@ impl App {
         }
     }
 
+    /// The card's linked page, if it's still there.
+    fn linked_page(&self, card: &Card) -> Option<&str> {
+        let want = card.linked_doc.as_ref()?;
+        self.docs.pages.iter().find(|p| p.eq_ignore_ascii_case(want)).map(String::as_str)
+    }
+
     /// The choices for one detail; pages are strips, the rest circles.
     pub(super) fn detail_strips(&self, d: Detail) -> Vec<Strip<Message>> {
         let (Some(b), Some(card)) = (self.ctx.as_ref().map(|c| &c.board), self.picked_card()) else { return Vec::new() };
@@ -184,6 +192,9 @@ impl App {
                 v.push(Strip::new("More…", Badge::new("pipette", own.map_or(tok().accent, resolve)), pick(Pick::AnyColor)).on(own.is_some()));
             }
             Detail::Page => {
+                if let (Modal::CardEditor(_), Some(p)) = (&self.modal, self.linked_page(card)) {
+                    v.push(Strip::new("Open this page", Badge::new("external-link", resolve("blue")), pick(Pick::OpenPage(p.into()))));
+                }
                 v.push(none("No page", Pick::Page(None)));
                 v.extend(self.docs.pages.iter().map(|p| Strip::new(p.clone(), Badge::new("file-text", tok().accent), pick(Pick::Page(Some(p.clone())))).on(card.linked_doc.as_ref() == Some(p))));
             }
@@ -206,6 +217,14 @@ impl App {
                 if let Modal::CardEditor(s) = &self.modal {
                     self.open_picker(PickTarget::Card(s.card.id.clone()));
                 }
+            }
+            Pick::OpenPage(title) => {
+                let closed = self.update(Message::CloseModal);
+                // Typing that couldn't be saved keeps the card open.
+                if matches!(self.modal, Modal::CardEditor(_)) {
+                    return closed;
+                }
+                return Task::batch([closed, self.update(Message::Docs(super::docs::Msg::Open(title)))]);
             }
             p => {
                 if let Modal::CardEditor(s) = &self.modal {
@@ -300,6 +319,9 @@ impl App {
         let body = row![Space::new().width(badge).height(badge), cut(container(words).max_width(ts(250.0)).clip(true), value.clone(), ts(13.0), MEDIUM)].spacing(ts(9.0)).align_y(Alignment::Center);
         let (color, icon) = now.map_or((None, glyph("plus")), |(b, _)| (Some(b.color), b.icon));
         let pen = glyph("pencil");
+        let page = (d == Detail::Page).then(|| self.linked_page(card)).flatten();
+        let (toggle, opens) = (Message::Menu(menus::Msg::Toggle(id.clone())), page.is_some());
+        let press = page.map_or(toggle.clone(), |p| Message::Detail(Pick::OpenPage(p.into())));
         let l = live(container(body).padding([pad, ts(11.0)]).style(|_| Default::default()), move |p, l| {
             let t = tok();
             let lit = l.hover.max(l.on);
@@ -318,15 +340,20 @@ impl App {
                     p.icon(&icon, at, badge * 0.5, mix(SOFT, t.text, lit), 0.0);
                 }
             }
-            if color.is_some() {
+            if color.is_some() && !opens {
                 pencil(p, &pen, l.hover);
             }
             super::card_editor::rim(p, ts(15.0), keyed);
         })
         .on(open)
         .pulse(value, 0.21)
-        .on_press(Message::Menu(menus::Msg::Toggle(id.clone())));
-        self.with_menu(id, At::Below, l)
+        .on_press(press);
+        if !opens {
+            return self.with_menu(id, At::Below, l);
+        }
+        // A click opens the page, so changing it has a button of its own.
+        let change = round_in("pencil", "Link another page", SOFT, 26.0, Some(toggle));
+        self.with_menu(id, At::Below, row![hint(l, "Open this page", iced::widget::tooltip::Position::Bottom), change].align_y(Alignment::Center))
     }
 
     /// A small round button for a detail of the blank card.
@@ -390,7 +417,7 @@ fn put(c: &mut Card, p: Pick) {
         Pick::Due(d) => c.due = d,
         Pick::Color(v) => c.color = v,
         Pick::Page(v) => c.linked_doc = v,
-        Pick::AnyColor | Pick::New => {}
+        Pick::AnyColor | Pick::New | Pick::OpenPage(_) => {}
     }
 }
 

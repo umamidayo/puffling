@@ -118,6 +118,67 @@ mod tests {
         crate::app::anim::set_on(true);
     }
 
+    /// Picking a code block's language: the list lies beside its button, not over it or elsewhere.
+    #[test]
+    fn every_language_list_opens_at_its_own_button() {
+        let (_d, mut app) = test_app();
+        crate::app::anim::set_on(false);
+        let page = "```rust\na\n```\n\n".repeat(5);
+        app.run_op(kanban_core::ops::Op::WriteDoc { title: "Code".into(), text: Some(page) }).unwrap();
+        let _ = app.update(Message::Docs(docs::Msg::Open("Code".into())));
+        for h in [800.0, 600.0] {
+            resize(&mut app, 1280.0, h);
+            for i in (0..5).filter(|i| h > 600.0 || *i < 4) {
+                let block = ui(&app).find(Id::from(docs::editor::block_id(i))).unwrap().bounds();
+                app.menu = None;
+                let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Lang(i))));
+                let mut ui = ui(&app);
+                let list = ui.find(Id::new("menu-list")).unwrap().bounds();
+                let button = Rectangle { y: block.y - ts(48.0), height: ts(44.0), ..block };
+                assert!(list.intersection(&button).is_none_or(|r| r.height < 8.0), "{h} {i}: {list:?} lies over {button:?}");
+                assert!(list.height > 100.0 && list.y >= 0.0 && list.y + list.height <= h, "{h} {i}: {list:?}");
+                assert!(h - block.y < 240.0 || list.y > block.y, "{h} {i}: with room below it opens there");
+            }
+        }
+        crate::app::anim::set_on(true);
+    }
+
+    #[test]
+    fn a_due_date_stays_whole_on_a_full_card() {
+        use kanban_core::model::{Author, CardWidth, ChecklistItem, Comment, Entry, EntryKind};
+        let (_d, mut app) = test_app();
+        crate::app::anim::set_on(false);
+        let id = add_card(&mut app, 0, "a");
+        for (n, name) in ["Mobile", "Server", "Design", "Reminders", "Launch"].into_iter().enumerate() {
+            let entry = Entry { id: format!("t{n}"), name: name.into(), color: "green".into(), icon: None };
+            app.run_op(kanban_core::ops::Op::AddEntry { kind: EntryKind::Tag, entry, index: n, restore_on: Vec::new() }).unwrap();
+        }
+        let comment = Comment { id: "c".into(), author: Author::User, text: "x".into(), at: jiff::Timestamp::now() };
+        app.run_op(kanban_core::ops::Op::AddComment { card_id: id.clone(), comment }).unwrap();
+        for (width, size) in [(CardWidth::S, 13), (CardWidth::M, 13), (CardWidth::Xl, 13), (CardWidth::S, 15)] {
+            let layout = Layout { card_width: width, ..board(&app).layout };
+            let _ = app.update(Message::SetLayout(layout));
+            app.prefs.text_size = size;
+            app.apply_look();
+            for n in 0..=5 {
+                let patch = kanban_core::ops::CardPatch {
+                    tags: Some((0..n).map(|i| format!("t{i}")).collect()),
+                    priority: Some(Some(board(&app).settings.priorities[0].id.clone())),
+                    due: Some(Some(jiff::civil::date(2027, 12, 28))),
+                    linked_doc: Some(Some("Guide".into())),
+                    checklist: Some(vec![ChecklistItem { text: "x".into(), done: true }]),
+                    ..Default::default()
+                };
+                app.run_op(kanban_core::ops::Op::UpdateCard { card_id: id.clone(), patch }).unwrap();
+                let due = ui(&app).find(Id::new("card-due")).unwrap().bounds();
+                assert!(due.width > ts(40.0) && due.height < ts(24.0), "{width:?} {size} {n} tags: {due:?}");
+            }
+        }
+        app.prefs.text_size = 13;
+        app.apply_look();
+        crate::app::anim::set_on(true);
+    }
+
     #[test]
     fn a_narrow_window_folds_the_boards_list_into_a_strip() {
         let (_d, mut app) = test_app();
@@ -422,6 +483,15 @@ mod tests {
             let comment = Comment { id: kanban_core::ids::new_id(), author, text: text.into(), at: jiff::Timestamp::now() };
             app.run_op(kanban_core::ops::Op::AddComment { card_id: first.clone(), comment }).unwrap();
         }
+        for (n, (name, color)) in [("Mobile", "green"), ("Server", "blue"), ("Design", "pink"), ("Reminders", "orange"), ("Launch", "violet")].into_iter().enumerate() {
+            let entry = kanban_core::model::Entry { id: format!("t{n}"), name: name.into(), color: color.into(), icon: None };
+            app.run_op(kanban_core::ops::Op::AddEntry { kind: kanban_core::model::EntryKind::Tag, entry, index: n, restore_on: Vec::new() }).unwrap();
+        }
+        let patch = kanban_core::ops::CardPatch { tags: Some(board(&app).settings.tags.iter().map(|e| e.id.clone()).collect()), linked_doc: Some(Some("Trip guide".into())), ..Default::default() };
+        app.run_op(kanban_core::ops::Op::UpdateCard { card_id: first.clone(), patch }).unwrap();
+        app.run_op(kanban_core::ops::Op::WriteDoc { title: "Trip guide".into(), text: Some("x".into()) }).unwrap();
+        app.modal = Modal::None;
+        shot(&mut app, "full-board");
         app.open_card(first);
         shot(&mut app, "card");
         for d in crate::app::details::Detail::ALL {
