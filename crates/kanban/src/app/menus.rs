@@ -499,7 +499,8 @@ impl App {
         }
         let none = (i == 0).then(|| container(text("Nothing matches").size(ts(13.0)).color(SOFT)).padding([8, 12]).style(theme::fill(tok().strip, 14.0)));
         let find = container(well(text_input(if o.id == MenuId::Detail(Detail::Links) { "Find a page, or paste an address" } else { "Find…" }, &o.query).id(SEARCH).on_input(|q| Message::Menu(Msg::Query(q))).size(ts(13.0)).padding([10, 14]).style(theme::text_input_style), false)).width(ts(WIDTH));
-        column![find, none, container(scroll(scrollable(container(list).padding(padding)).id(LIST))).max_height(ts(330.0))].spacing(GAP).width(Length::Shrink).into()
+        let all = column![find, none, container(scroll(scrollable(container(list).padding(padding)).id(LIST))).max_height(ts(330.0))].spacing(GAP).width(Length::Shrink);
+        container(all).id("menu-back").padding(8).style(theme::menu_back).into()
     }
 }
 

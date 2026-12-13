@@ -332,6 +332,12 @@ pub fn dialog(_: &Theme) -> container::Style {
     }
 }
 
+/// Behind a long list, so that the text it lies over doesn't show between its choices.
+pub fn menu_back(_: &Theme) -> container::Style {
+    let t = tok();
+    container::Style { background: Some(t.panel.into()), border: border(t.strip, 1.0, 22.0), shadow: shadow(0.5, 6.0, 14.0), ..Default::default() }
+}
+
 /// A text-only button.
 pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
     let t = tok();

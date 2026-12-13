@@ -138,6 +138,11 @@ mod tests {
                 assert!(list.intersection(&button).is_none_or(|r| r.height < 8.0), "{h} {i}: {list:?} lies over {button:?}");
                 assert!(list.height > 100.0 && list.y >= 0.0 && list.y + list.height <= h, "{h} {i}: {list:?}");
                 assert!(h - block.y < 240.0 || list.y > block.y, "{h} {i}: with room below it opens there");
+                let back = ui.find(Id::new("menu-back")).unwrap().bounds();
+                let find = ui.find(Id::new("menu-search")).unwrap().bounds();
+                for b in [list, find] {
+                    assert!(b.is_within(&back), "{h} {i}: the code shows through behind {b:?}, outside {back:?}");
+                }
             }
         }
         crate::app::anim::set_on(true);
@@ -346,6 +351,28 @@ mod tests {
         let _ = app.update(Message::Panel(Msg::Open(Which::Boards)));
         std::thread::sleep(Duration::from_millis(300));
         shot(&app, "peek", iced::Point::new(100.0, 300.0), vec![], 0);
+    }
+
+    /// The list of languages over a page full of code, in `FIT_DIR`.
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn languages() {
+        use crate::app::docs;
+        use iced::{Event, window};
+        let dir = std::path::PathBuf::from(std::env::var_os("FIT_DIR").expect("set FIT_DIR"));
+        let (_d, mut app) = test_app();
+        let code = "fn main() { let answer: Vec<&str> = vec![\"a long line of code under the list\"]; }\n".repeat(14);
+        app.run_op(kanban_core::ops::Op::WriteDoc { title: "Code".into(), text: Some(format!("```rust\n{code}```\n")) }).unwrap();
+        let _ = app.update(Message::Docs(docs::Msg::Open("Code".into())));
+        resize(&mut app, 1000.0, 640.0);
+        app.toasts.items.clear();
+        let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Lang(0))));
+        let mut ui = ui(&app);
+        let t = std::time::Instant::now();
+        while t.elapsed().as_millis() < 600 {
+            let _ = ui.simulate([Event::Window(window::Event::RedrawRequested(std::time::Instant::now()))]);
+        }
+        assert!(ui.snapshot(&crate::theme::app_theme()).unwrap().matches_image(dir.join("languages.png")).unwrap());
     }
 
     /// Pictures of right-click menus and hints, in `FIT_DIR`.
