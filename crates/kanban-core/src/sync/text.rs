@@ -134,6 +134,13 @@ impl Side {
 
 /// `now` with what changed from `base` to `mine`. Where both changed a block, `now` stays.
 pub fn merge_text(base: &str, mine: &str, now: &str) -> Merged {
+    // Mostly only one side changed anything.
+    if base == now || mine == now {
+        return Merged { text: mine.into(), clashes: Vec::new() };
+    }
+    if base == mine {
+        return Merged { text: now.into(), clashes: Vec::new() };
+    }
     let old = cut(base);
     let (m, n) = (Side::new(&old, mine), Side::new(&old, now));
     let mut hunks: Vec<(bool, &Hunk)> = n.hunks.iter().map(|h| (false, h)).chain(m.hunks.iter().map(|h| (true, h))).collect();

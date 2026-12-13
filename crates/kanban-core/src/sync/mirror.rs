@@ -5,7 +5,7 @@ use super::referee::{Answer, Numbered};
 use super::space::Space;
 use super::text::Clash;
 use crate::ids::new_id;
-use crate::model::Author;
+use crate::model::{Author, Layout};
 use crate::ops::docs::sanitize_title;
 use crate::ops::{BoardCtx, Op, Stamp, apply_on, sign};
 use crate::shelf::{Memory, same};
@@ -48,6 +48,22 @@ impl Mirror {
         let mut m = Mirror { who: who.into(), shown: confirmed.clone(), confirmed, seq, pending, log: HashMap::new() };
         m.show();
         m
+    }
+
+    pub fn who(&self) -> &str {
+        &self.who
+    }
+
+    /// Puts changes on top that were made before.
+    pub fn wait(&mut self, changes: Vec<Change>) {
+        self.pending.extend(changes);
+        self.show();
+    }
+
+    /// Gives the old one.
+    pub fn set_layout(&mut self, layout: Layout) -> Layout {
+        self.confirmed.ctx.board.layout = layout;
+        std::mem::replace(&mut self.shown.ctx.board.layout, layout)
     }
 
     /// Makes a change here, and leaves it waiting in `pending`.

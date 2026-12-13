@@ -1,0 +1,449 @@
+use super::*;
+use crate::model::{Card, LayoutMode};
+use crate::ops::CardPatch;
+use crate::ops::test_util::{ctx, now};
+use crate::presets::Preset;
+use crate::shelf::{Memory, Shelf};
+use crate::store::Store;
+use crate::sync::change::{Change, Named, Stage};
+use crate::sync::referee::{Answer, Numbered, Referee};
+use crate::sync::space::Space;
+use std::path::Path;
+use tempfile::TempDir;
+
+type Records = HashMap<String, (String, Option<Answer>)>;
+
+/// Robin's folder with one board, and what the server has.
+struct Desk {
+    dir: TempDir,
+    store: Store,
+    server: Referee<Memory>,
+    records: Records,
+    board: String,
+}
+
+fn start() -> Space {
+    let mut s = Space::new(ctx(), Memory::default());
+    for (title, text) in [("Guide", "one\n\ntwo\n\nthree\n"), ("Plan", "see [[Guide]]\n")] {
+        let names = [Named { kind: Shelved::Page, name: title.into(), id: format!("id-{}", title.to_lowercase()) }];
+        s.play(&write(title, text), &crate::ops::Stamp { by: Author::User, who: None, now: now() }, &names).unwrap();
+    }
+    s
+}
+
+fn desk() -> Desk {
+    desk_with(start())
+}
+
+fn desk_with(space: Space) -> Desk {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("cloud");
+    std::fs::create_dir(&folder).unwrap();
+    let a = Account { address: "http://127.0.0.1".into(), me: "robin".into(), team: Team::default(), stopped: None };
+    save_json(&folder.join(ACCOUNT), &a).unwrap();
+    let store = open(&dir, Author::User);
+    let board = space.ctx.board.id.clone();
+    let cloud = store.cloud.as_ref().unwrap();
+    cloud.create(&board).unwrap();
+    cloud.edit(&board, "robin", |l| Ok(l.replace(space.clone(), 0, None, false, "robin", now()))).unwrap();
+    Desk { dir, store, server: Referee::new(space, 0), records: Records::new(), board }
+}
+
+fn open(dir: &TempDir, by: Author) -> Store {
+    Store::open_cloud(dir.path().join("cloud"), by, dir.path().join("aside")).unwrap()
+}
+
+fn write(title: &str, text: &str) -> Op {
+    Op::WriteDoc { title: title.into(), text: Some(text.into()) }
+}
+fn title(t: &str) -> Op {
+    Op::UpdateCard { card_id: "a".into(), patch: CardPatch { title: Some(t.into()), ..Default::default() } }
+}
+fn card(id: &str) -> Op {
+    Op::AddCard { column_id: String::new(), index: 0, card: Card { id: id.into(), ..Card::new(id, now()) } }
+}
+
+impl Desk {
+    fn cloud(&self) -> &Cloud {
+        self.store.cloud.as_ref().unwrap()
+    }
+    fn folder(&self) -> PathBuf {
+        self.store.board_dir(&self.board)
+    }
+    fn page(&self, title: &str) -> String {
+        std::fs::read_to_string(self.folder().join(format!("docs/{title}.md"))).unwrap()
+    }
+    fn aside(&self) -> Vec<(String, String)> {
+        let files = std::fs::read_dir(self.dir.path().join("aside")).into_iter().flatten().flatten();
+        let mut v: Vec<_> = files.map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap())).collect();
+        v.sort();
+        v
+    }
+    fn waiting(&self) -> Vec<Change> {
+        self.cloud().look(&self.board, "robin", |l| l.mirror.pending.clone()).unwrap()
+    }
+    /// The server decides about `c`.
+    fn take(&mut self, c: Change, who: &str) -> Answer {
+        let id = c.id.clone();
+        let a = self.server.take(c, who, now(), &self.records);
+        self.records.insert(id, (who.into(), Some(a.clone())));
+        a
+    }
+    /// Sam does something that the server takes.
+    fn sam(&mut self, op: Op) -> Numbered {
+        let mut sam = crate::sync::mirror::Mirror::open("sam", self.server.space.clone(), self.server.seq, vec![]);
+        let c = sam.make(op, Author::User, now()).unwrap();
+        match self.take(c, "sam") {
+            Answer::Done { numbered, .. } => *numbered,
+            a => panic!("{a:?}"),
+        }
+    }
+    fn hear(&self, n: &[Numbered]) {
+        self.cloud().edit(&self.board, "robin", |l| Ok(l.hear(n).unwrap())).unwrap();
+    }
+    /// Everything that waits goes to the server, and comes back with its answer.
+    fn send(&mut self) {
+        for c in self.cloud().edit(&self.board, "robin", |l| Ok(l.mirror.to_send(true))).unwrap() {
+            let (id, a) = (c.id.clone(), self.take(c, "robin"));
+            self.cloud().edit(&self.board, "robin", |l| {
+                if let Answer::Done { numbered, .. } = &a {
+                    l.hear(std::slice::from_ref(numbered)).unwrap();
+                }
+                l.mirror.answered(&id, &a);
+                Ok(())
+            }).unwrap();
+        }
+    }
+    /// The files are what's shown, also for a program that starts now.
+    fn files_fit(&self) {
+        let again = open(&self.dir, Author::User);
+        let notices = self.cloud().notices().unwrap().len();
+        for s in [&self.store, &again] {
+            s.cloud.as_ref().unwrap().look(&self.board, "robin", |l| {
+                let shown = &l.mirror.shown;
+                let disk = s.load_board(&self.board).unwrap();
+                assert_eq!((&disk.board, &disk.archive), (&shown.ctx.board, &shown.ctx.archive));
+                let titles: Vec<&String> = shown.shelf.pages.keys().collect();
+                assert_eq!(crate::ops::docs::list_docs(&self.folder().join("docs")).unwrap().iter().collect::<Vec<_>>(), titles);
+                titles.iter().for_each(|t| assert_eq!(self.page(t), shown.shelf.pages[*t]));
+            }).unwrap();
+        }
+        assert_eq!(self.cloud().notices().unwrap().len(), notices, "{:?}", self.cloud().notices());
+    }
+}
+
+#[test]
+fn a_change_shows_and_waits() {
+    let d = desk();
+    let e = d.store.execute(&d.board, title("x")).unwrap();
+    assert_eq!((e.text.as_str(), e.who.as_deref(), e.write_id.as_str()), ("Renamed “a” to “x”", Some("robin"), d.store.write_id()));
+    d.store.execute(&d.board, write("New", "n\n")).unwrap();
+    let other = open(&d.dir, Author::Claude);
+    assert_eq!(other.load_board(&d.board).unwrap().board.columns[0].cards[0].title, "x");
+    let log = other.activity(&d.board).unwrap();
+    assert_eq!(log.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["Renamed “a” to “x”", "Created doc New"]);
+    assert_eq!(d.page("New"), "n\n");
+    d.files_fit();
+}
+
+#[test]
+fn what_comes_back_is_there_once() {
+    let mut d = desk();
+    for i in 0..5 {
+        d.store.execute(&d.board, title(&format!("t{i}"))).unwrap();
+    }
+    let news = d.sam(write("Guide", "ONE\n\ntwo\n\nthree\n"));
+    d.hear(&[news]);
+    d.send();
+    assert!(d.waiting().is_empty());
+    assert_eq!(d.page("Guide"), "ONE\n\ntwo\n\nthree\n");
+    let log = open(&d.dir, Author::User).activity(&d.board).unwrap();
+    assert_eq!(log.iter().map(|e| e.who.as_deref().unwrap()).collect::<Vec<_>>(), ["sam", "robin", "robin", "robin", "robin", "robin"]);
+    d.files_fit();
+}
+
+#[test]
+fn many_changes_are_loaded_again() {
+    let mut d = desk();
+    let news: Vec<Numbered> = (0..250).map(|i| d.sam(card(&format!("s{i}")))).collect();
+    news.chunks(30).for_each(|n| d.hear(n));
+    let again = open(&d.dir, Author::User);
+    again.cloud.as_ref().unwrap().look(&d.board, "robin", |l| {
+        assert_eq!((l.mirror.seq, l.heard.len(), l.snapshot), (250, 250, 240));
+        assert_eq!(l.mirror.confirmed.checksum(), d.server.space.checksum());
+        assert_eq!(l.last.as_ref(), Some(&news[249].entry.id));
+    }).unwrap();
+    d.files_fit();
+}
+
+#[test]
+fn two_programs_and_the_line() {
+    let mut d = desk();
+    let news: Vec<Numbered> = (0..60).map(|i| d.sam(card(&format!("s{i}")))).collect();
+    std::thread::scope(|s| {
+        for by in [Author::User, Author::Claude] {
+            let (dir, board) = (&d.dir, &d.board);
+            s.spawn(move || {
+                let store = open(dir, by);
+                for i in 0..60 {
+                    store.execute(board, card(&format!("{}{i}", if by == Author::User { "u" } else { "c" }))).unwrap();
+                }
+            });
+        }
+        let d = &d;
+        s.spawn(move || news.chunks(7).for_each(|n| d.hear(n)));
+    });
+    assert_eq!(d.store.load_board(&d.board).unwrap().board.columns[0].cards.len(), 2 + 180);
+    assert_eq!(d.waiting().len(), 120);
+    d.files_fit();
+    d.send();
+    d.cloud().look(&d.board, "robin", |l| assert_eq!(l.mirror.shown.checksum(), d.server.space.checksum())).unwrap();
+}
+
+/// The program stops after every possible write, and each time another program finds all of it or nothing.
+#[test]
+fn stopped_at_every_point() {
+    let busy = |d: &mut Desk| -> Result<(), StoreError> {
+        let board = d.board.clone();
+        d.store.execute(&board, title("mine"))?;
+        d.store.execute(&board, write("Guide", "one\n\ntwo\n\nTHREE\n"))?;
+        let op = Op::RenameDoc { from: "Plan".into(), to: "plan".into() };
+        d.store.execute(&board, op)?;
+        let first = d.waiting()[0].clone();
+        let sent = d.cloud().edit(&board, "robin", |l| Ok(l.mirror.to_send(false)))?;
+        assert_eq!(sent[0].id, first.id);
+        let a = d.take(first.clone(), "robin");
+        let Answer::Done { numbered, .. } = &a else { panic!() };
+        let sam = d.sam(write("Guide", "ONE\n\ntwo\n\nthree\n"));
+        d.cloud().edit(&board, "robin", |l| Ok(l.hear(&[(**numbered).clone(), sam.clone()]).unwrap()))?;
+        d.cloud().edit(&board, "robin", |l| Ok(drop(l.mirror.answered(&first.id, &a))))?;
+        let space = d.server.space.clone();
+        d.cloud().edit(&board, "robin", |l| Ok(l.replace(space, 2, Some(sam.entry.id.clone()), false, "robin", now())))
+    };
+    let mut points = 0;
+    for stop in 0.. {
+        let mut d = desk();
+        d.cloud().stop.store(stop, std::sync::atomic::Ordering::Relaxed);
+        let done = busy(&mut d).is_ok();
+        let again = open(&d.dir, Author::User);
+        again.cloud.as_ref().unwrap().look(&d.board, "robin", |l| {
+            // Once made, each of the three counts, whether it waits or has come back.
+            let shown = &l.mirror.shown;
+            let named = shown.ctx.board.columns[0].cards[0].title == "mine";
+            let wrote = shown.shelf.page("Guide").unwrap().contains("THREE");
+            let renamed = shown.shelf.pages.contains_key("plan");
+            assert!(named >= wrote && wrote >= renamed, "{stop}: {named} {wrote} {renamed}");
+            // One that has come back isn't put on the board a second time.
+            assert!(l.mirror.pending.iter().all(|c| !l.mirror.log.contains_key(&c.id) || !matches!(c.stage, Stage::Waiting | Stage::Sent)), "{stop}");
+            assert_eq!(l.activity("robin").iter().filter(|e| e.text.starts_with("Renamed “a”")).count(), named as usize, "{stop}");
+        }).unwrap();
+        drop(std::mem::replace(&mut d.store, again));
+        d.files_fit();
+        assert!(d.cloud().notices().unwrap().is_empty(), "{stop}: {:?}", d.cloud().notices());
+        if done {
+            break;
+        }
+        points += 1;
+    }
+    assert!(points > 25, "{points}");
+}
+
+#[test]
+fn an_edit_from_outside_is_kept() {
+    let mut d = desk();
+    let docs = d.folder().join("docs");
+    std::fs::write(docs.join("Guide.md"), "from outside").unwrap();
+    let news = d.sam(write("Guide", "ONE\n\ntwo\n\nthree\n"));
+    d.hear(&[news]);
+    assert_eq!(d.page("Guide"), "ONE\n\ntwo\n\nthree\n");
+    assert_eq!(d.aside(), [("Guide.md".into(), "from outside".into())]);
+    // While the app was closed: a page, a new one, and the board itself.
+    std::fs::write(docs.join("Guide.md"), "again").unwrap();
+    std::fs::write(docs.join("Dropped.md"), "dropped").unwrap();
+    let mut board = d.store.load_board(&d.board).unwrap().board;
+    board.name = "Changed".into();
+    save_json(&d.folder().join("board.json"), &board).unwrap();
+    let again = open(&d.dir, Author::User);
+    again.activity(&d.board).unwrap();
+    assert_eq!(d.page("Guide"), "ONE\n\ntwo\n\nthree\n");
+    assert!(!docs.join("Dropped.md").exists() && again.load_board(&d.board).unwrap().board.name != "Changed");
+    let aside = d.aside();
+    assert_eq!(aside.len(), 4, "{aside:?}");
+    assert!(aside.contains(&("Guide (2).md".into(), "again".into())) && aside.contains(&("Dropped.md".into(), "dropped".into())));
+    assert_eq!(d.cloud().notices().unwrap().iter().filter(|n| matches!(n.what, What::MovedAside { .. })).count(), 4);
+    d.files_fit();
+}
+
+#[test]
+fn undo_reaches_back_after_a_restart() {
+    let mut d = desk();
+    d.store.execute(&d.board, title("mine")).unwrap();
+    d.send();
+    let news = d.sam(write("Guide", "sam\n"));
+    d.hear(std::slice::from_ref(&news));
+    let again = open(&d.dir, Author::User);
+    let last = again.last_undoable(&d.board, Author::User, None).unwrap().unwrap();
+    assert_eq!(last.text, "Renamed “a” to “mine”", "only one's own");
+    let name = || again.load_board(&d.board).unwrap().board.columns[0].cards[0].title.clone();
+    let u = again.undo(&d.board, &last.id).unwrap();
+    assert_eq!((name(), u.text.as_str()), ("a".into(), "Undid: Renamed “a” to “mine”"));
+    let r = again.last_redoable(&d.board, Author::User, None).unwrap().unwrap();
+    again.undo(&d.board, &r.id).unwrap();
+    assert_eq!(name(), "mine");
+    // Undoing the change itself takes back the redo.
+    again.undo(&d.board, &last.id).unwrap();
+    assert_eq!(name(), "a");
+    d.send();
+    assert_eq!(d.server.space.ctx.board.columns[0].cards[0].title, "a");
+    // Someone else's change can be taken back when it's asked for.
+    d.store.undo(&d.board, &news.entry.id).unwrap();
+    assert_eq!(d.page("Guide"), "one\n\ntwo\n\nthree\n");
+}
+
+#[test]
+fn my_layout_stays_mine() {
+    let mut d = desk();
+    let layout = Layout { mode: LayoutMode::Wrap, ..Default::default() };
+    let e = d.store.execute(&d.board, Op::SetLayout { layout }).unwrap();
+    assert!(d.waiting().is_empty() && e.inverse.is_some());
+    let mode = |s: &Store| s.load_board(&d.board).unwrap().board.layout.mode;
+    let again = open(&d.dir, Author::User);
+    again.execute(&d.board, title("x")).unwrap();
+    assert_eq!((mode(&d.store), mode(&again)), (LayoutMode::Wrap, LayoutMode::Wrap));
+    let news = d.sam(card("s"));
+    d.hear(&[news]);
+    assert_eq!(d.store.load_board(&d.board).unwrap().board.layout.mode, LayoutMode::Wrap);
+    d.files_fit();
+}
+
+#[test]
+fn boards_need_the_server() {
+    let d = desk();
+    assert!(matches!(d.store.create_board("x", Preset::Simple), Err(StoreError::NeedsServer)));
+    assert!(matches!(d.store.delete_board(&d.board), Err(StoreError::NeedsServer)));
+    assert!(matches!(d.store.execute(&d.board, Op::RemoveFile { name: "a.png".into() }), Err(StoreError::Refused(_))));
+    d.store.move_board(&d.board, 0).unwrap();
+    assert!(matches!(d.store.execute("nope", title("x")), Err(StoreError::BoardNotFound(_))));
+    assert!(!d.store.board_dir("nope").exists());
+}
+
+#[test]
+fn nothing_changes_while_stopped() {
+    let d = desk();
+    let e = d.store.execute(&d.board, title("x")).unwrap();
+    let a = Account { stopped: Some(Stopped::ServerTooOld), ..d.cloud().account().unwrap() };
+    d.cloud().set_account(&a).unwrap();
+    assert!(matches!(d.store.execute(&d.board, title("y")), Err(StoreError::ReadOnly(_))));
+    assert!(matches!(d.store.undo(&d.board, &e.id), Err(StoreError::ReadOnly(_))));
+    assert_eq!((d.store.load_board(&d.board).unwrap().board.columns[0].cards[0].title.as_str(), d.waiting().len()), ("x", 1));
+}
+
+#[test]
+fn too_much_is_said_at_once() {
+    let d = desk();
+    let batch = Op::Batch { ops: vec![title("y"); crate::sync::wire::MAX_PARTS + 1] };
+    for op in [write("Guide", &"x".repeat(crate::sync::wire::MAX_PAGE + 1)), batch] {
+        assert!(matches!(d.store.execute(&d.board, op), Err(StoreError::Refused(_))));
+    }
+    assert!(d.waiting().is_empty());
+    d.files_fit();
+}
+
+#[test]
+fn a_server_back_on_a_backup_gets_mine_again() {
+    let mut d = desk();
+    let (old, records) = (d.server.space.clone(), d.records.clone());
+    let sam = d.sam(card("s"));
+    d.hear(&[sam]);
+    d.store.execute(&d.board, title("mine")).unwrap();
+    d.send();
+    d.store.execute(&d.board, write("Guide", "mine too\n")).unwrap();
+    (d.server, d.records) = (Referee::new(old.clone(), 0), records);
+    d.cloud().edit(&d.board, "robin", |l| Ok(l.replace(old, 0, None, true, "robin", now()))).unwrap();
+    assert_eq!(d.waiting().iter().map(|c| c.stage).collect::<Vec<_>>(), [Stage::Sent, Stage::Waiting]);
+    assert_eq!(d.store.load_board(&d.board).unwrap().board.columns[0].cards[0].title, "mine");
+    let log = d.store.activity(&d.board).unwrap();
+    assert!(log[0].who.as_deref() == Some("sam") && log[0].inverse.is_none() && log.len() == 3, "{log:?}");
+    d.send();
+    d.cloud().look(&d.board, "robin", |l| assert_eq!(l.mirror.shown.checksum(), d.server.space.checksum())).unwrap();
+    assert_eq!(d.server.space.shelf.page("Guide").unwrap(), "mine too\n");
+    d.files_fit();
+}
+
+#[test]
+fn old_history_goes() {
+    let mut d = desk();
+    let news: Vec<Numbered> = (0..5).map(|i| d.sam(title(&format!("{i}")))).collect();
+    d.hear(&news);
+    let later = now() + SignedDuration::from_hours(1);
+    assert_eq!(d.cloud().edit(&d.board, "robin", |l| Ok(l.trim(later, 2))).unwrap(), 3);
+    let again = open(&d.dir, Author::User);
+    assert_eq!(again.activity(&d.board).unwrap().len(), 2);
+    again.cloud.as_ref().unwrap().look(&d.board, "robin", |l| assert_eq!(l.mirror.confirmed.checksum(), d.server.space.checksum())).unwrap();
+}
+
+fn tree(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let name = e.file_name().into_string().unwrap();
+        if e.path().is_dir() { out.extend(tree(&e.path()).iter().map(|n| format!("{name}/{n}"))) } else { out.push(name) }
+    }
+    out.sort();
+    out
+}
+
+/// The list was written down before cloud folders existed.
+#[test]
+fn a_local_folder_is_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path().into(), Author::User).unwrap();
+    let b = s.create_board("P", Preset::Simple).unwrap();
+    s.execute(&b, card("k")).unwrap();
+    s.execute(&b, write("Page", "x\n")).unwrap();
+    s.execute(&b, Op::ArchiveCard { card_id: "k".into() }).unwrap();
+    let last = s.last_undoable(&b, Author::User, None).unwrap().unwrap();
+    s.undo(&b, &last.id).unwrap();
+    let files = ["activity.jsonl", "archive.json", "archive.json.bak", "board.json", "board.json.bak", "board.lock", "docs/Page.md"];
+    let mut expected: Vec<String> = files.iter().map(|f| format!("boards/{b}/{f}")).collect();
+    expected.extend(["activity.jsonl", "boards.json", "boards.json.bak", "boards.lock"].map(String::from));
+    expected.sort();
+    assert_eq!(tree(dir.path()), expected);
+}
+
+/// By hand: cargo test --release -p kanban-core how_long -- --ignored --nocapture
+#[test]
+#[ignore = "measures; run by hand in release"]
+fn how_long_it_takes() {
+    let mut s = start();
+    let stamp = crate::ops::Stamp { by: Author::User, who: None, now: now() };
+    for i in 0..1000 {
+        s.play(&card(&format!("k{i}")), &stamp, &[]).unwrap();
+    }
+    for i in 0..200 {
+        let names = [Named { kind: Shelved::Page, name: format!("P{i}"), id: format!("p{i}") }];
+        s.play(&write(&format!("P{i}"), &"some words\n\n".repeat(1700)), &stamp, &names).unwrap();
+    }
+    let median = |f: &mut dyn FnMut(usize)| {
+        let mut t: Vec<_> = (0..40).map(|i| { let t = std::time::Instant::now(); f(i); t.elapsed() }).collect();
+        t.sort();
+        (t[20], t[39])
+    };
+    let mut d = desk_with(s.clone());
+    let local = tempfile::tempdir().unwrap();
+    let l = Store::open(local.path().into(), Author::User).unwrap();
+    let b = l.create_board("P", Preset::Simple).unwrap();
+    save_json(&l.board_dir(&b).join("board.json"), &crate::model::Board { id: b.clone(), ..s.ctx.board.clone() }).unwrap();
+    s.shelf.pages.iter().for_each(|(t, x)| drop(l.execute(&b, write(t, x)).unwrap()));
+    let page = |i: usize| write("P7", &format!("{i}\n\n{}", "some words\n\n".repeat(1700)));
+    println!("card, local {:?}", median(&mut |i| drop(l.execute(&b, title(&format!("{i}"))).unwrap())));
+    println!("card, cloud {:?}", median(&mut |i| drop(d.store.execute(&d.board, title(&format!("{i}"))).unwrap())));
+    println!("page, local {:?}", median(&mut |i| drop(l.execute(&b, page(i)).unwrap())));
+    println!("page, cloud {:?}", median(&mut |i| drop(d.store.execute(&d.board, page(i)).unwrap())));
+    let one: Vec<Numbered> = (0..40).map(|i| d.sam(title(&format!("s{i}")))).collect();
+    println!("one heard {:?}", median(&mut |i| d.hear(&one[i..=i])));
+    let many: Vec<Vec<Numbered>> = (0..40).map(|i| (0..50).map(|j| d.sam(if j % 5 == 0 { write(&format!("P{j}"), &format!("{i}\n")) } else { title(&format!("m{i} {j}")) })).collect()).collect();
+    println!("50 heard {:?}", median(&mut |i| d.hear(&many[i])));
+    let t = std::time::Instant::now();
+    open(&d.dir, Author::User).activity(&d.board).unwrap();
+    println!("loaded in {:?}", t.elapsed());
+}

@@ -1,14 +1,17 @@
 //! The data folder: board index, locked load-apply-save, and the activity log.
 use crate::activity::{self, ActivityEntry};
+use crate::cloud::{ACCOUNT, Cloud};
 use crate::describe::{describe, kind};
 use crate::ids::new_id;
 use crate::model::{ArchivedCard, Author, Board, Column, Settings};
 use crate::ops::{BoardCtx, Op, OpError, apply};
 use crate::presets::{self, Preset, Template, default_columns};
 use crate::storage::{Lock, StorageError, load_json, load_json_checked, save_json};
+use crate::sync::mirror::Seen;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -26,6 +29,13 @@ pub enum StoreError {
     ChangedSince(String),
     #[error("recycle bin: {0}")]
     Trash(String),
+    /// A change to a shared board that can't be made.
+    #[error("{0}")]
+    Refused(String),
+    #[error("Cloud boards are made and deleted on your team's server")]
+    NeedsServer,
+    #[error("{0}")]
+    ReadOnly(&'static str),
 }
 
 /// Ops on the board list itself, logged in `<data>/activity.jsonl`.
@@ -55,10 +65,14 @@ pub(crate) struct UndoMeta {
 /// (readable boards, ids of boards that couldn't be read).
 pub type BoardListing = (Vec<Board>, Vec<String>);
 
+/// Clones share what's in memory.
+#[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
     by: Author,
     write_id: String,
+    /// Only for a folder with shared boards.
+    pub(crate) cloud: Option<Arc<Cloud>>,
 }
 
 /// Board ids become folder names, and Claude supplies them over MCP: only plain ids are allowed.
@@ -68,8 +82,15 @@ fn valid_id(id: &str) -> bool {
 
 impl Store {
     pub fn open(data_dir: PathBuf, by: Author) -> Result<Store, StoreError> {
+        let aside = data_dir.join("aside");
+        Store::open_cloud(data_dir, by, aside)
+    }
+
+    /// As `open`. In a cloud folder, files that someone edited from outside go to `aside`.
+    pub fn open_cloud(data_dir: PathBuf, by: Author, aside: PathBuf) -> Result<Store, StoreError> {
         std::fs::create_dir_all(&data_dir).map_err(StorageError::from)?;
-        let store = Store { dir: data_dir, by, write_id: new_id() };
+        let cloud = data_dir.join(ACCOUNT).exists().then(|| Arc::new(Cloud::new(data_dir.clone(), aside)));
+        let store = Store { dir: data_dir, by, write_id: new_id(), cloud };
         if !store.index_path().exists() {
             save_json(&store.index_path(), &BoardsIndex::default())?;
         }
@@ -99,6 +120,25 @@ impl Store {
     }
     pub fn activity_path(&self, id: &str) -> PathBuf {
         self.board_dir(id).join("activity.jsonl")
+    }
+    /// A board's activity, oldest first.
+    pub fn activity(&self, id: &str) -> Result<Vec<ActivityEntry>, StoreError> {
+        match &self.cloud {
+            Some(c) => c.activity(id),
+            None => Ok(activity::read(&self.activity_path(id))?),
+        }
+    }
+    /// Who I am on shared boards; `None` in a local folder.
+    pub fn me(&self) -> Result<Option<String>, StoreError> {
+        self.cloud.as_ref().map(|c| Ok(c.account()?.me)).transpose()
+    }
+    /// The id for life of a shared board's page.
+    pub fn page_id(&self, board: &str, title: &str) -> Option<String> {
+        self.cloud.as_ref()?.page_id(board, title)
+    }
+    /// The name that page has now.
+    pub fn page_called(&self, board: &str, id: &str) -> Option<String> {
+        self.cloud.as_ref()?.page_called(board, id)
     }
     pub(crate) fn board_lock(&self, id: &str) -> PathBuf {
         self.board_dir(id).join("board.lock")
@@ -162,6 +202,9 @@ impl Store {
     /// Trim a board's activity log (90 days / 5,000 entries) under its lock.
     pub fn trim_activity(&self, id: &str) -> Result<usize, StoreError> {
         self.load_board(id)?;
+        if let Some(c) = &self.cloud {
+            return c.trim(id);
+        }
         let _lock = Lock::acquire(&self.board_lock(id))?;
         Ok(activity::trim(&self.activity_path(id), Timestamp::now())?)
     }
@@ -169,8 +212,22 @@ impl Store {
     /// Apply `op` to a board under its lock, save what changed, and log it with its inverse.
     pub fn execute(&self, board_id: &str, op: Op) -> Result<ActivityEntry, StoreError> {
         self.load_board(board_id)?; // validates the id before any lock file is created
+        if let Some(c) = &self.cloud {
+            return c.execute(board_id, op, None, self.by, &self.write_id);
+        }
         let _lock = Lock::acquire(&self.board_lock(board_id))?;
         self.commit(board_id, op, None)
+    }
+
+    /// Like `execute`, for a change to what was on screen: on a shared board, others may have changed that since.
+    pub fn execute_seen(&self, board_id: &str, op: Op, seen: Seen) -> Result<ActivityEntry, StoreError> {
+        match &self.cloud {
+            Some(c) => {
+                self.load_board(board_id)?;
+                c.execute(board_id, op, Some(seen), self.by, &self.write_id)
+            }
+            None => self.execute(board_id, op),
+        }
     }
 
     /// Body of `execute`; the caller holds the board lock.
@@ -219,6 +276,9 @@ impl Store {
     }
 
     fn create(&self, name: &str, settings: Settings, columns: Vec<Column>) -> Result<String, StoreError> {
+        if self.cloud.is_some() {
+            return Err(StoreError::NeedsServer);
+        }
         let _lock = Lock::acquire(&self.root_lock())?;
         let id = new_id();
         let board = Board { id: id.clone(), name: name.into(), icon: None, color: None, settings, layout: Default::default(), columns };
@@ -247,6 +307,9 @@ impl Store {
 
     /// Perform a root op (caller holds the root lock). Returns the op as performed and its inverse.
     pub(crate) fn apply_root(&self, op: &RootOp) -> Result<(RootOp, Option<RootOp>), StoreError> {
+        if self.cloud.is_some() && !matches!(op, RootOp::MoveBoard { .. }) {
+            return Err(StoreError::NeedsServer);
+        }
         let mut index = self.load_index()?;
         let pos = |index: &BoardsIndex, id: &str| index.order.iter().position(|b| b == id).ok_or_else(|| StoreError::BoardNotFound(id.into()));
         let result = match op {

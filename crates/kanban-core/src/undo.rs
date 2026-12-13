@@ -31,7 +31,7 @@ fn do_flags<O>(entries: &[ActivityEntry<O>]) -> HashMap<String, bool> {
     flags
 }
 
-fn base_text(text: &str) -> &str {
+pub(crate) fn base_text(text: &str) -> &str {
     text.strip_prefix("Undid: ").or_else(|| text.strip_prefix("Redid: ")).unwrap_or(text)
 }
 
@@ -117,15 +117,20 @@ fn adds_card(op: &Op) -> bool {
     }
 }
 
-/// `by`'s changes, on one card only when given.
-fn mine<'a>(by: Author, card: Option<&'a str>) -> impl Fn(&ActivityEntry) -> bool + 'a {
-    move |e| e.by == by && card.is_none_or(|c| e.card_id.as_deref() == Some(c) && !adds_card(&e.op))
+/// `by`'s changes, on one card only when given. `me`: whose they are, on shared boards.
+fn mine<'a>(me: Option<String>, by: Author, card: Option<&'a str>) -> impl Fn(&ActivityEntry) -> bool + 'a {
+    move |e| e.by == by && e.who == me && card.is_none_or(|c| e.card_id.as_deref() == Some(c) && !adds_card(&e.op))
 }
 
 impl Store {
     /// Undo one entry by applying its inverse. Later, unrelated changes are kept.
     pub fn undo(&self, board_id: &str, entry_id: &str) -> Result<ActivityEntry, StoreError> {
         self.load_board(board_id)?;
+        if let Some(cloud) = &self.cloud {
+            let entries = cloud.activity(board_id)?;
+            let (target, text) = check(&entries, entry_id)?;
+            return cloud.undo(board_id, &target.id, text, self.by(), self.write_id());
+        }
         let _lock = Lock::acquire(&self.board_lock(board_id))?;
         let entries = activity::read(&self.activity_path(board_id))?;
         let (target, text) = check(&entries, entry_id)?;
@@ -138,12 +143,12 @@ impl Store {
 
     /// The change Ctrl+Z would undo: `by`'s newest change (or redo) that isn't undone. With `card`, only changes to that card.
     pub fn last_undoable(&self, board_id: &str, by: Author, card: Option<&str>) -> Result<Option<ActivityEntry>, StoreError> {
-        Ok(last_undoable_in(&activity::read(&self.activity_path(board_id))?, mine(by, card)))
+        Ok(last_undoable_in(&self.activity(board_id)?, mine(self.me()?, by, card)))
     }
 
     /// The undo Ctrl+Shift+Z would redo, unless `by` made a new change since.
     pub fn last_redoable(&self, board_id: &str, by: Author, card: Option<&str>) -> Result<Option<ActivityEntry>, StoreError> {
-        Ok(last_redoable_in(&activity::read(&self.activity_path(board_id))?, mine(by, card)))
+        Ok(last_redoable_in(&self.activity(board_id)?, mine(self.me()?, by, card)))
     }
 
     /// Undo a board-list change (create, delete, move).
