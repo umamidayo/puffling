@@ -71,7 +71,7 @@ pub enum ToServer {
     /// The first message is this or `Join`. Their shape never changes, so that any two versions can say hello.
     Hello { format: u32, key: String, boards: Vec<Have> },
     Join { format: u32, code: String, name: String, computer: String },
-    Change { board: String, change: Change },
+    Change { board: String, change: Box<Change> },
     /// Send the whole board again.
     Fetch { board: String },
     Ask { number: u64, what: Ask },
@@ -82,7 +82,7 @@ pub enum ToServer {
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Ask {
     /// A new board, or a copy of one's own. The reply lists the ids of pages it already has from an earlier try.
-    StartBoard { board: BoardCtx, pages: Vec<Named>, files: Vec<Named> },
+    StartBoard { board: Box<BoardCtx>, pages: Vec<Named>, files: Vec<Named> },
     Page { board: String, id: String, text: String },
     /// Now everyone gets it.
     FinishBoard { id: String },
@@ -156,9 +156,9 @@ mod tests {
             after: vec![None, Some("b".into())], names: vec![page.clone()], at: now(), by: Author::Claude, undoes: None, stage: Stage::Waiting,
         };
         let there = [
-            ToServer::Change { board: "b1".into(), change },
+            ToServer::Change { board: "b1".into(), change: Box::new(change) },
             ToServer::Fetch { board: "b1".into() },
-            ToServer::Ask { number: 1, what: Ask::StartBoard { board: BoardCtx { docs_dir: Default::default(), ..ctx() }, pages: vec![page], files: vec![] } },
+            ToServer::Ask { number: 1, what: Ask::StartBoard { board: Box::new(BoardCtx { docs_dir: Default::default(), ..ctx() }), pages: vec![page], files: vec![] } },
             ToServer::Ask { number: 2, what: Ask::Invite },
         ];
         for m in there {

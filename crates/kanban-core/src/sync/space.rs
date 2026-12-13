@@ -2,6 +2,7 @@
 use super::change::{Named, Shelved, id_of, mentions};
 use super::fit::{Refusal, Thing};
 use super::list::give_ids;
+use super::referee::Numbered;
 use super::wire::MAX_PAGE;
 use crate::model::Layout;
 use crate::ops::docs::sanitize_title;
@@ -230,6 +231,14 @@ impl<S: Shelf> Space<S> {
             }
             known.last = Some((seq, who.into()));
         }
+    }
+
+    /// Does the numbered change that comes next.
+    pub fn hear(&mut self, n: &Numbered) -> Result<(), OpError> {
+        let (e, who) = (&n.entry, n.entry.who.as_deref());
+        self.play(&e.op, &Stamp { by: e.by, who, now: e.at }, &n.names)?;
+        self.touch(&e.op, &n.names, n.seq, who.unwrap_or_default());
+        Ok(())
     }
 
     fn things(&self, op: &Op, names: &[Named]) -> Vec<Thing> {

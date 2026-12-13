@@ -97,9 +97,8 @@ impl Mirror {
         if n.seq != self.seq + 1 {
             return Err(Lost);
         }
-        let (e, who) = (&n.entry, n.entry.who.as_deref());
-        self.confirmed.play(&e.op, &Stamp { by: e.by, who, now: e.at }, &n.names).map_err(|_| Lost)?;
-        self.confirmed.touch(&e.op, &n.names, n.seq, who.unwrap_or_default());
+        let e = &n.entry;
+        self.confirmed.hear(n).map_err(|_| Lost)?;
         self.seq = n.seq;
         self.log.insert(e.id.clone(), n.clone());
         self.pending.retain(|c| c.id != e.id || c.stage == Stage::Waiting);
