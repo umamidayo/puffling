@@ -1281,6 +1281,7 @@ impl App {
         if self.reload_pending && self.drag.is_idle() && self.editing == Editing::None {
             self.disk_reload();
         }
+        self.stop_stale_audio();
         Task::batch([task, self.load_media()])
     }
 
@@ -1509,6 +1510,9 @@ impl App {
         })];
         if !self.toasts.items.is_empty() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
             subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
+        }
+        if self.docs.audio.as_ref().is_some_and(|a| !a.paused()) {
+            subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Docs(docs::Msg::AudioTick)));
         }
         // No cursor tracking and no frame loop while nothing is moving.
         if !self.drag.is_idle() {

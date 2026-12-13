@@ -37,6 +37,9 @@ pub struct State {
     pub files: Vec<String>,
     /// Pictures, clips and thumbnails on the open page, by path. `None` while loading.
     pub media: HashMap<PathBuf, Option<Loaded>>,
+    pub audio: Option<audio::Playing>,
+    /// The seek bar being dragged: which clip, and where to (seconds).
+    pub scrub: Option<(PathBuf, f32)>,
 }
 
 impl State {
@@ -86,6 +89,12 @@ pub enum Msg {
     /// Opens an attachment, or a YouTube link, outside the app.
     OpenFile(String),
     OpenLink(String),
+    /// Plays a clip, or pauses and continues it.
+    Play(PathBuf),
+    Scrub(PathBuf, f32),
+    ScrubDone,
+    /// Moves the seek bar along.
+    AudioTick,
 }
 
 fn msg(m: Msg) -> Message {
@@ -228,6 +237,27 @@ impl App {
             }
         }
         if tasks.is_empty() { Task::none() } else { Task::batch(tasks) }
+    }
+
+    /// Whether the open page still shows this clip. Leaving it stops the sound.
+    fn keeps_playing(&self, path: &Path) -> bool {
+        let (BoardTab::Docs, Some(ctx), Some(open)) = (self.tab, &self.ctx, &self.docs.open) else { return false };
+        let dir = files_dir(&ctx.docs_dir);
+        open.page.blocks.iter().any(|b| b.kind == Kind::Embed && embed_file(&b.text).is_some_and(|f| self.docs.has_file(f) && dir.join(f) == path))
+    }
+
+    pub(super) fn stop_stale_audio(&mut self) {
+        if self.docs.audio.as_ref().is_some_and(|a| a.ended() || !self.keeps_playing(&a.path)) {
+            self.docs.audio = None;
+        }
+    }
+
+    /// Starts a clip in place of the one that's playing. If it can't, that one plays on.
+    fn play(&mut self, path: &Path, at: Duration, paused: bool) {
+        match audio::Playing::start(path, at, paused) {
+            Ok(clip) => self.docs.audio = Some(clip),
+            Err(e) => self.error(format!("Couldn't play “{}”: {e}", path.file_name().unwrap_or_default().to_string_lossy())),
+        }
     }
 
     /// Copies a media file into the board in the background; `Imported` then puts it on the page.
@@ -431,6 +461,21 @@ impl App {
                     None => self.error(format!("“{name}” isn't a media file of this board")),
                 }
             }
+            Msg::Play(path) => match self.docs.audio.as_ref().filter(|a| a.path == path) {
+                Some(clip) => clip.toggle(),
+                None => self.play(&path, Duration::ZERO, false),
+            },
+            Msg::Scrub(path, at) => self.docs.scrub = Some((path, at)),
+            Msg::ScrubDone => {
+                let Some((path, at)) = self.docs.scrub.take() else { return Task::none() };
+                let total = match self.docs.media.get(&path) {
+                    Some(Some(Loaded::Clip(t))) => *t,
+                    _ => None,
+                };
+                let paused = self.docs.audio.as_ref().is_some_and(|a| a.path == path && a.paused());
+                self.play(&path, audio::seek_target(at, total), paused);
+            }
+            Msg::AudioTick => {}
             Msg::OpenLink(url) => {
                 if youtube_id(&url).is_none() {
                     self.error("That isn't a link to a YouTube video");
@@ -832,6 +877,30 @@ mod tests {
         // A result that comes in late for a page that's gone is dropped.
         let _ = app.update(Message::Docs(Msg::Loaded(pic, Loaded::Clip(None))));
         assert!(app.docs.media.is_empty());
+    }
+
+    #[test]
+    fn clip_stops_when_its_page_is_left() {
+        let leave: [fn(&mut crate::app::App); 5] = [
+            |app| drop(app.update(Message::Tab(BoardTab::Board))),
+            |app| drop(app.update(Message::Docs(Msg::Open("B".into())))),
+            |app| drop(app.update(Message::Docs(Msg::Editor(editor::Msg::Remove(0))))),
+            |app| {
+                std::fs::remove_file(attachments(app).join("a.wav")).unwrap();
+                app.refresh_docs();
+            },
+            |app| drop(app.update(Message::AddBoard)),
+        ];
+        for (n, go) in leave.into_iter().enumerate() {
+            let (_d, mut app) = open_page("![[a.wav]]\n");
+            write(&mut app, "B", "two\n");
+            put_file(&app, "a.wav", &crate::media::wav(1));
+            app.refresh_docs();
+            let clip = attachments(&app).join("a.wav");
+            assert!(app.keeps_playing(&clip) && !app.keeps_playing(Path::new("a.wav")));
+            go(&mut app);
+            assert!(!app.keeps_playing(&clip), "case {n}");
+        }
     }
 
     #[test]

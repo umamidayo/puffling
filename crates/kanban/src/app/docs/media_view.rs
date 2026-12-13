@@ -1,14 +1,17 @@
 //! How pictures, videos, audio and YouTube links look in a page.
+use super::audio::clock;
 use super::editor::{self, block_id, boxed};
 use super::{Msg, msg, thumb_path};
 use crate::app::{App, Message};
 use crate::icons;
 use crate::media::Loaded;
 use crate::theme::{self, SEMIBOLD, SOFT, tok, ts};
-use iced::widget::{Space, button, column, container, image, mouse_area, row, text, text_input};
+use iced::widget::{Space, button, column, container, image, mouse_area, row, slider, text, text_input};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::markdown::{Block, Kind, MediaKind, embed_file, media_kind, youtube_id};
 use kanban_core::ops::files::files_dir;
+use std::path::PathBuf;
+use std::time::Duration;
 
 fn remove<'a>(i: usize) -> Element<'a, Message> {
     button(icons::ui("x", 13.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(Msg::Editor(editor::Msg::Remove(i)))).into()
@@ -62,10 +65,30 @@ pub fn view<'a>(app: &'a App, i: usize, b: &'a Block) -> Element<'a, Message> {
         ]
         .spacing(2)
         .into(),
-        Some(Some(Loaded::Clip(length))) => strip(i, "music", row![text(name).size(ts(13.0)), muted(length.map(super::audio::clock).unwrap_or_default())].spacing(10)),
+        Some(Some(Loaded::Clip(length))) => player(app, i, name, files_dir(&ctx.docs_dir).join(name), *length),
         Some(Some(Loaded::Broken(e))) => strip(i, "triangle-alert", muted(format!("Couldn't read “{name}”: {e}"))),
         _ => strip(i, "image", muted("Loading…")),
     }
+}
+
+fn player<'a>(app: &'a App, i: usize, name: &'a str, path: PathBuf, length: Option<Duration>) -> Element<'a, Message> {
+    let clip = app.docs.audio.as_ref().filter(|a| a.path == path);
+    let playing = clip.is_some_and(|a| !a.paused());
+    let dragged = app.docs.scrub.as_ref().filter(|s| s.0 == path).map(|s| s.1);
+    let at = dragged.unwrap_or_else(|| clip.map_or(0.0, |a| a.position().as_secs_f32()));
+    let shown = clock(Duration::try_from_secs_f32(at).unwrap_or_default());
+    let toggle = button(icons::ui(if playing { "pause" } else { "play" }, 16.0, tok().text)).padding(8).style(theme::chip(tok().accent, true)).on_press(msg(Msg::Play(path.clone())));
+    // An MP3 can play on past the length it states.
+    let bar = length.map(|t| slider(0.0..=t.as_secs_f32(), at.min(t.as_secs_f32()), move |v| msg(Msg::Scrub(path.clone(), v))).step(0.1_f32).on_release(msg(Msg::ScrubDone)));
+    let time = muted(length.map_or(shown.clone(), |t| format!("{shown} / {}", clock(t))));
+    let line = row![
+        toggle,
+        column![text(name).size(ts(13.0)), row![bar, time].spacing(10).align_y(Alignment::Center)].spacing(4).width(Fill),
+        remove(i),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    container(line).padding([10, 12]).width(Fill).style(boxed(tok().panel, tok().line)).into()
 }
 
 fn youtube_input<'a>(i: usize, typed: &'a str) -> Element<'a, Message> {
