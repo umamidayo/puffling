@@ -215,7 +215,10 @@ impl Mirror {
             }
             _ => {
                 let change = self.pending.remove(at);
-                self.show();
+                // One that was heard is already part of the board.
+                if change.stage != Stage::Heard {
+                    self.show();
+                }
                 Some(change)
             }
         }

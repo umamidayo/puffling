@@ -1,7 +1,11 @@
 use super::*;
 use crate::boards::tests::{board, guide, title};
 use crate::test_app::App;
+use kanban_core::cloud::{What, share};
 use kanban_core::ops::BoardCtx;
+use kanban_core::presets::Preset;
+use kanban_core::store::{Store, StoreError};
+use std::collections::BTreeMap;
 
 /// Someone connected to the desk, without a network.
 struct Pal {
@@ -45,7 +49,7 @@ fn join(desk: &Desk, code: &str, name: &str) -> Pal {
     connect(desk, App::default(), ToServer::Join { format: FORMAT, code: code.into(), name: name.into(), computer: "PC".into() })
 }
 
-fn again(desk: &Desk, pal: Pal) -> Pal {
+fn again(desk: &Desk, mut pal: Pal) -> Pal {
     let hello = pal.app.hello();
     connect(desk, pal.app, hello)
 }
@@ -58,11 +62,12 @@ impl Pal {
     fn read(&mut self) {
         loop {
             settle(&self.desk);
-            let mut back = Vec::new();
+            let mut all = Vec::new();
             while let Ok(s) = self.from.try_recv() {
                 self.waiting.done(&s);
-                back.extend(self.app.hear(serde_json::from_str(&s.text).unwrap()));
+                all.push(serde_json::from_str(&s.text).unwrap());
             }
+            let back = self.app.hear(all);
             if back.is_empty() {
                 return;
             }
@@ -399,4 +404,241 @@ fn one_broken_board_and_one_failed_write_stop_nobody_else() {
     db.execute_batch("DROP TRIGGER full").unwrap();
     let sam = again(&desk, sam);
     assert_eq!(sam.app.waiting(), 0);
+}
+
+fn write_page(title: &str, text: &str) -> Op {
+    Op::WriteDoc { title: title.into(), text: Some(text.into()) }
+}
+
+fn unsent(app: &App) -> String {
+    std::fs::read_to_string(app.unsent.as_ref().expect("a file with what wasn't sent")).unwrap()
+}
+
+fn notices(app: &App) -> Vec<What> {
+    app.store(Author::User).notices().unwrap().into_iter().map(|n| n.what).collect()
+}
+
+/// Someone who was in a team before uses a link.
+fn join_as(desk: &Desk, code: &str, name: &str, mut app: App) -> Pal {
+    (app.joining, app.ready) = (true, false);
+    connect(desk, app, ToServer::Join { format: FORMAT, code: code.into(), name: name.into(), computer: "PC".into() })
+}
+
+#[test]
+fn a_deleted_board_comes_back_with_what_waited() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, mut robin, mut sam) = two(d.path());
+    say(&desk, Letter::Closed { conn: sam.conn });
+    sam.app.make("b", title("waited")).unwrap();
+    robin.ask(Ask::DeleteBoard { id: "b".into() }).unwrap();
+    let mut sam = again(&desk, sam);
+    assert!(!sam.app.folder().join("boards/b").exists() && sam.app.store(Author::User).list_boards().unwrap().is_empty());
+    // The app starts again, and meanwhile the board comes back.
+    say(&desk, Letter::Closed { conn: sam.conn });
+    sam.app.restart();
+    robin.ask(Ask::RestoreBoard { id: "b".into() }).unwrap();
+    let sam = again(&desk, sam);
+    robin.read();
+    assert_eq!((robin.card().title.as_str(), sam.card().title.as_str(), sam.app.waiting()), ("waited", "waited", 0));
+    assert!(sam.app.folder().join("boards/b/docs/Guide.md").exists() && !sam.app.folder().join("gone/b").exists());
+}
+
+#[test]
+fn being_removed_keeps_the_unsent_as_a_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, mut robin, mut sam) = two(d.path());
+    say(&desk, Letter::Closed { conn: sam.conn });
+    sam.app.make("b", write_page("Long thoughts", "first\n\nsecond\n")).unwrap();
+    sam.app.make("b", title("offline")).unwrap();
+    robin.ask(Ask::RemovePerson { id: sam.app.me.clone() }).unwrap();
+    let sam = again(&desk, sam);
+    assert_eq!(sam.app.ended, Some(FromServer::Removed));
+    assert!(!sam.app.folder().exists());
+    let text = unsent(&sam.app);
+    assert!(["## Plans", "Long thoughts", "> first", "> second", "to “offline”"].iter().all(|w| text.contains(w)), "{text}");
+    // With nothing to send there's no file.
+    let code = robin.invite();
+    let mut sam = join_as(&desk, &code, "Sam", App::default());
+    robin.say(ToServer::Ask { number: 98, what: Ask::RemovePerson { id: sam.app.me.clone() } });
+    robin.read();
+    assert!(sam.over() && !sam.app.folder().exists() && sam.app.unsent.is_none() && !sam.app.aside().exists());
+}
+
+#[test]
+fn an_unknown_key_removes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, _robin, mut sam) = two(d.path());
+    say(&desk, Letter::Closed { conn: sam.conn });
+    sam.app.make("b", title("kept")).unwrap();
+    let key = std::mem::replace(&mut sam.app.key, "no".into());
+    let mut sam = again(&desk, sam);
+    assert_eq!(sam.app.ended, Some(FromServer::UnknownKey));
+    let store = sam.app.store(Author::User);
+    assert_eq!(store.load_board("b").unwrap().board.columns[0].cards[0].title, "kept");
+    assert!(matches!(store.execute("b", title("x")), Err(StoreError::ReadOnly(_))));
+    sam.app.key = key;
+    let sam = again(&desk, sam);
+    assert_eq!((sam.app.waiting(), sam.app.ended.clone()), (0, None));
+    store.execute("b", title("x")).unwrap();
+}
+
+#[test]
+fn another_team_keeps_the_unsent_as_a_file() {
+    let (d, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (desk, _robin, mut sam) = two(d.path());
+    say(&desk, Letter::Closed { conn: sam.conn });
+    sam.app.make("b", write_page("Mine", "words\n")).unwrap();
+    let code = people::owner_link(&mut db::open(other.path()).unwrap(), Timestamp::now()).unwrap();
+    let desk = start(other.path()).unwrap();
+    let mut kim = join(&desk, &code, "Kim");
+    kim.share(board("c"));
+    // A link that doesn't work changes nothing.
+    let sam = join_as(&desk, "wrong", "Sam", sam.app);
+    assert!(matches!(sam.app.ended, Some(FromServer::CantJoin { .. })) && sam.app.folder().join("boards/b").exists());
+    let code = kim.invite();
+    let sam = join_as(&desk, &code, "Sam", sam.app);
+    let boards: Vec<String> = sam.app.store(Author::User).list_boards().unwrap().into_iter().map(|b| b.0).collect();
+    assert_eq!(boards, ["c"]);
+    assert!(!sam.app.folder().join("gone/b").exists() && !sam.app.folder().join("boards/b").exists());
+    let said = notices(&sam.app);
+    let [What::Removed { unsent: Some(file) }] = &said[..] else { panic!("{said:?}") };
+    assert!(std::fs::read_to_string(file).unwrap().contains("> words"));
+}
+
+#[test]
+fn a_new_link_to_the_same_team_goes_on() {
+    for new_person in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (desk, mut robin, mut sam) = two(d.path());
+        robin.share(board("c"));
+        sam.read();
+        say(&desk, Letter::Closed { conn: sam.conn });
+        sam.app.make("b", title("goes on")).unwrap();
+        if !new_person {
+            robin.ask(Ask::DeleteBoard { id: "c".into() }).unwrap();
+        }
+        let was = sam.app.me.clone();
+        let what = if new_person { Ask::Invite } else { Ask::InviteFor { person: was.clone() } };
+        let code = robin.ask(what).unwrap()["code"].as_str().unwrap().to_string();
+        let mut sam = join_as(&desk, &code, "Sam", sam.app);
+        robin.read();
+        assert_eq!((robin.card().title.as_str(), sam.app.waiting(), sam.app.me == was), ("goes on", 0, !new_person));
+        assert!(notices(&sam.app).is_empty() && sam.app.folder().join("boards/c").exists() == new_person);
+        // One's own change can be taken back, whoever one is now.
+        let id = sam.app.mine(0).unwrap();
+        let m = sam.app.undo("b", &id).unwrap();
+        sam.say(m);
+        robin.read();
+        assert_eq!(robin.card().title, "a");
+    }
+}
+
+#[test]
+fn a_board_that_always_differs_is_fetched_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (_desk, mut robin, _sam) = two(d.path());
+    robin.make(title("x"));
+    let wrong = || FromServer::Checksum { board: "b".into(), seq: 1, sum: "wrong".into() };
+    assert_eq!(robin.app.hear(vec![wrong()]), [ToServer::Fetch { board: "b".into() }]);
+    assert!(robin.app.hear(vec![wrong(), wrong()]).is_empty());
+    assert_eq!(robin.card().title, "x");
+}
+
+/// What a server says never leads outside the folder, or ends the app.
+#[test]
+fn odd_messages_do_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (_desk, mut robin, _sam) = two(d.path());
+    let mut ctx = board("b");
+    ctx.board.id = "../../out".into();
+    let space = Box::new(kanban_core::sync::space::Space::new(ctx, Default::default()));
+    let out = || "../out".to_string();
+    let odd = vec![
+        FromServer::Board { seq: 1, last: None, space, pages: 0, parted: false },
+        FromServer::BoardGone { board: out(), by: None },
+        FromServer::UnknownBoard { board: out() },
+        FromServer::Checksum { board: out(), seq: 1, sum: "x".into() },
+        FromServer::Page { board: "b".into(), id: "guide".into(), text: "x".into() },
+        FromServer::Reply { number: 77, said: Ok(Value::Null) },
+    ];
+    assert!(robin.app.hear(odd).is_empty());
+    assert!(!robin.app.dir.path().join("out").exists() && !robin.app.dir.path().join("cloud/out").exists());
+    // A board nobody has told about before comes as a whole.
+    assert_eq!(robin.app.hear(vec![FromServer::Checksum { board: "z".into(), seq: 1, sum: "x".into() }]), [ToServer::Fetch { board: "z".into() }]);
+}
+
+#[test]
+fn two_pages_and_one_name() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, mut robin, mut sam) = two(d.path());
+    say(&desk, Letter::Closed { conn: sam.conn });
+    sam.app.make("b", write_page("Plan", "sam's\n")).unwrap();
+    robin.make(write_page("Plan", "robin's\n"));
+    let sam = again(&desk, sam);
+    robin.read();
+    for app in [&robin.app, &sam.app] {
+        let page = |t: &str| std::fs::read_to_string(app.folder().join(format!("boards/b/docs/{t}.md"))).unwrap();
+        assert_eq!((page("Plan").as_str(), page("Plan (2)").as_str()), ("robin's\n", "sam's\n"));
+    }
+    assert_eq!(notices(&sam.app), [What::Renamed { from: "Plan".into(), to: "Plan (2)".into() }]);
+}
+
+#[test]
+fn what_was_refused_is_said() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, mut robin, mut sam) = two(d.path());
+    say(&desk, Letter::Closed { conn: sam.conn });
+    sam.app.make("b", title("too late")).unwrap();
+    let id = sam.app.mine(0).unwrap();
+    // Taking back what's refused later isn't worth a second word.
+    sam.app.undo("b", &id).unwrap();
+    robin.make(Op::RemoveCard { card_id: "a".into() });
+    let sam = again(&desk, sam);
+    let said = notices(&sam.app);
+    let [What::Refused { text, why, .. }] = &said[..] else { panic!("{said:?}") };
+    assert_eq!(text, "Renamed “a” to “too late”");
+    assert_eq!(sam.app.session.as_ref().unwrap().account().unwrap().reason(why), "Robin deleted “a”");
+    assert_eq!(sam.app.waiting(), 0);
+}
+
+#[test]
+fn a_shared_copy_is_the_same_board() {
+    let (d, mine) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_desk, mut robin, mut sam) = two(d.path());
+    let local = Store::open(mine.path().into(), Author::User).unwrap();
+    let b = local.create_board("Garden", Preset::Simple).unwrap();
+    let column = local.load_board(&b).unwrap().board.columns[0].id.clone();
+    for (id, links) in [("k1", vec!["Plan".to_string()]), ("k2", vec![])] {
+        let card = kanban_core::model::Card { id: id.into(), links, ..kanban_core::model::Card::new(id, Timestamp::now()) };
+        local.execute(&b, Op::AddCard { column_id: column.clone(), index: 0, card }).unwrap();
+    }
+    local.execute(&b, Op::ArchiveCard { card_id: "k2".into() }).unwrap();
+    local.execute(&b, write_page("Plan", "see [[Other]]\n")).unwrap();
+    local.execute(&b, write_page("Other", "x\n")).unwrap();
+    let before = files(mine.path());
+    let asks = share(&local, &b).unwrap();
+    let Ask::StartBoard { board, .. } = &asks[0] else { panic!() };
+    let id = board.board.id.clone();
+    asks.into_iter().for_each(|a| drop(robin.ask(a).unwrap()));
+    sam.read();
+    let there = sam.app.store(Author::User);
+    let (a, b2) = (local.load_board(&b).unwrap(), there.load_board(&id).unwrap());
+    assert_ne!(id, b);
+    assert_eq!((&a.board.columns, &a.archive, &a.board.settings, &a.board.name), (&b2.board.columns, &b2.archive, &b2.board.settings, &b2.board.name));
+    for page in ["Plan", "Other"] {
+        let read = |s: &Store, id: &str| std::fs::read_to_string(s.board_dir(id).join(format!("docs/{page}.md"))).unwrap();
+        assert_eq!(read(&local, &b), read(&there, &id));
+    }
+    assert_eq!(files(mine.path()), before, "the local board stays as it was");
+    local.execute(&b, write_page("Much", &"x".repeat(5 << 20))).unwrap();
+    local.execute(&b, write_page("Much", &"x".repeat((5 << 20) + 1))).unwrap();
+    assert!(share(&local, &b).unwrap_err().contains("“Much”"));
+}
+
+fn files(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_dir() { out.extend(files(&e.path())) } else { drop(out.insert(e.path(), std::fs::read(e.path()).unwrap_or_default())) }
+    }
+    out
 }

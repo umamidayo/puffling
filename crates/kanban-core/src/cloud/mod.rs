@@ -2,6 +2,9 @@
 //! server said and what still waits for it. No network in here.
 mod board;
 mod files;
+mod gone;
+mod session;
+mod share;
 mod tell;
 #[cfg(test)]
 mod tests;
@@ -23,6 +26,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
+pub use session::{End, Heard, Session, address};
+pub use share::share;
 pub use tell::{Notice, What};
 
 /// Having this file makes a data folder a cloud folder.
@@ -37,6 +42,9 @@ pub struct Account {
     pub team: Team,
     /// Why nothing can be changed here for now.
     pub stopped: Option<Stopped>,
+    /// After a new link was used: the boards that were here before, until it's clear whether they're the same team's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -120,7 +128,12 @@ impl Cloud {
         if !self.sync_dir(board).is_dir() {
             return Err(StoreError::BoardNotFound(board.into()));
         }
-        Ok(Lock::acquire(&self.board_dir(board).join("board.lock"))?)
+        let lock = Lock::acquire(&self.board_dir(board).join("board.lock"))?;
+        // It may have been taken away while this waited.
+        if !self.sync_dir(board).is_dir() {
+            return Err(StoreError::BoardNotFound(board.into()));
+        }
+        Ok(lock)
     }
 
     /// Runs `f` on a board under its lock, and saves what came of it. If anything fails, memory forgets the board and
@@ -146,7 +159,11 @@ impl Cloud {
 
     /// Makes room for a board that comes from the server.
     pub fn create(&self, board: &str) -> Result<(), StoreError> {
-        fs::create_dir_all(self.sync_dir(board)).map_err(io)?;
+        fs::create_dir_all(self.sync_dir(board)).map_err(io)
+    }
+
+    /// Puts it on the list of boards, once it's there.
+    pub fn add(&self, board: &str) -> Result<(), StoreError> {
         self.order(|order| {
             if !order.iter().any(|b| b == board) {
                 order.push(board.into());

@@ -1,7 +1,7 @@
 //! [`App`](crate::test_app::App) on a real connection, for tests.
 #![allow(dead_code, clippy::result_large_err)]
 use crate::test_app::App;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use kanban_core::sync::wire::{Ask, FORMAT, FromServer, ToServer};
 use serde_json::Value;
 use std::time::Duration;
@@ -28,7 +28,13 @@ pub fn text(m: &ToServer) -> Message {
 
 impl Pal {
     pub async fn join(port: u16, code: &str, name: &str) -> Pal {
-        let mut pal = Pal { app: App::default(), ws: socket(port).await.unwrap(), asked: 0 };
+        Pal::join_as(port, code, name, App::default()).await
+    }
+
+    /// With a computer that may have been in a team before.
+    pub async fn join_as(port: u16, code: &str, name: &str, mut app: App) -> Pal {
+        (app.joining, app.ready) = (true, false);
+        let mut pal = Pal { app, ws: socket(port).await.unwrap(), asked: 0 };
         let first = ToServer::Join { format: FORMAT, code: code.into(), name: name.into(), computer: "PC".into() };
         pal.send(&first).await;
         pal.until(|a| a.ready || a.ended.is_some()).await;
@@ -57,13 +63,25 @@ impl Pal {
     pub async fn take(&mut self, message: Option<Result<Message, Error>>) -> bool {
         match message {
             Some(Ok(Message::Text(t))) => {
-                let back = self.app.hear(serde_json::from_str::<FromServer>(&t).unwrap());
-                for m in back {
+                // What's already there comes along.
+                let mut all = vec![serde_json::from_str::<FromServer>(&t).unwrap()];
+                let mut whole = true;
+                while let Some(next) = self.ws.next().now_or_never() {
+                    match next {
+                        Some(Ok(Message::Text(t))) => all.push(serde_json::from_str(&t).unwrap()),
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                            whole = false;
+                            break;
+                        }
+                        Some(Ok(_)) => {}
+                    }
+                }
+                for m in self.app.hear(all) {
                     if !self.send(&m).await {
                         return false;
                     }
                 }
-                true
+                whole
             }
             Some(Ok(Message::Close(_)) | Err(_)) | None => false,
             Some(Ok(_)) => true,
@@ -75,7 +93,8 @@ impl Pal {
         let wait = async {
             while !done(&self.app) {
                 if !self.step().await {
-                    return false;
+                    // What came last may have been it.
+                    return done(&self.app);
                 }
             }
             true

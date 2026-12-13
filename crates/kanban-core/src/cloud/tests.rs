@@ -1,3 +1,4 @@
+#![allow(clippy::unit_arg)]
 use super::*;
 use crate::model::{Card, LayoutMode};
 use crate::ops::CardPatch;
@@ -39,13 +40,14 @@ fn desk_with(space: Space) -> Desk {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("cloud");
     std::fs::create_dir(&folder).unwrap();
-    let a = Account { address: "http://127.0.0.1".into(), me: "robin".into(), team: Team::default(), stopped: None };
+    let a = Account { address: "http://127.0.0.1".into(), me: "robin".into(), team: Team::default(), stopped: None, before: vec![] };
     save_json(&folder.join(ACCOUNT), &a).unwrap();
     let store = open(&dir, Author::User);
     let board = space.ctx.board.id.clone();
     let cloud = store.cloud.as_ref().unwrap();
     cloud.create(&board).unwrap();
     cloud.edit(&board, "robin", |l| Ok(l.replace(space.clone(), 0, None, false, "robin", now()))).unwrap();
+    cloud.add(&board).unwrap();
     Desk { dir, store, server: Referee::new(space, 0), records: Records::new(), board }
 }
 
@@ -446,4 +448,50 @@ fn how_long_it_takes() {
     let t = std::time::Instant::now();
     open(&d.dir, Author::User).activity(&d.board).unwrap();
     println!("loaded in {:?}", t.elapsed());
+}
+
+#[test]
+fn only_safe_addresses() {
+    let join = |link: &str| Session::join(link, " Sam ", "PC").map(|(a, m)| {
+        let crate::sync::wire::ToServer::Join { code, name, .. } = m else { panic!() };
+        assert_eq!(name, "Sam");
+        (a, code)
+    });
+    let ok = |a: &str| Ok((a.to_string(), "ab12".to_string()));
+    for link in ["https://puffling.example/join/ab12", "  HTTPS://puffling.example/join/ab12/?x=1 \n", "puffling.example/join/ab12"] {
+        assert_eq!(join(link), ok("https://puffling.example"), "{link}");
+    }
+    assert_eq!(join("https://example.com:8443/team/join/ab12"), ok("https://example.com:8443/team"));
+    for here in ["http://127.0.0.1:4321", "http://localhost", "http://[::1]:80"] {
+        assert_eq!(join(&format!("{here}/join/ab12")), ok(here));
+    }
+    for bad in ["http://example.com/join/ab12", "http://127.0.0.1.example.com/join/ab12", "http://localhost@example.com/join/ab12", "ftp://example.com/join/ab12", "https:///join/ab12", "https://example.com/join/", "hello"] {
+        assert!(join(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn what_waits_for_a_deleted_board_is_kept_for_a_month() {
+    let d = desk();
+    d.store.execute(&d.board, write("Guide", "waited\n")).unwrap();
+    d.cloud().leave(&d.board, "robin").unwrap();
+    assert!(!d.folder().exists() && d.store.list_boards().unwrap().is_empty());
+    let day = |n: i64| Timestamp::now() + SignedDuration::from_hours(24 * n);
+    d.cloud().forget_gone(day(29)).unwrap();
+    assert!(d.aside().is_empty());
+    d.cloud().forget_gone(day(31)).unwrap();
+    assert!(d.aside()[0].1.contains("> waited") && !d.dir.path().join("cloud/gone").join(&d.board).exists());
+    assert!(matches!(&d.cloud().notices().unwrap()[..], [Notice { what: What::Unsent { .. }, .. }]));
+    d.cloud().forget_gone(day(31)).unwrap();
+    assert_eq!(d.aside().len(), 1);
+}
+
+#[test]
+fn an_edit_from_outside_survives_the_board() {
+    let d = desk();
+    std::fs::write(d.folder().join("docs/Guide.md"), "from outside").unwrap();
+    d.cloud().leave(&d.board, "robin").unwrap();
+    assert_eq!(d.aside(), [("Guide.md".into(), "from outside".into())]);
+    assert!(d.cloud().back(&d.board, "robin").unwrap());
+    d.files_fit();
 }

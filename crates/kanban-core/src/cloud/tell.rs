@@ -26,13 +26,15 @@ pub enum What {
     /// `text`: its line in Activity.
     Refused { change: Box<Change>, why: Refusal, text: String },
     /// One's own value took the place of one that someone else had set meanwhile.
-    Replaced { replaced: Replaced, title: String },
+    Replaced { replaced: Box<Replaced>, title: String },
     /// Theirs is on the board; one's own version is in here.
     Clash { change: Box<Change>, parts: Vec<(Thing, Clash)> },
     Renamed { from: String, to: String },
     MovedAside { name: String, to: PathBuf },
     /// `unsent`: what still waited was written to this file.
     Removed { unsent: Option<PathBuf> },
+    /// What waited for a deleted board is in this file now.
+    Unsent { name: String, to: PathBuf },
     /// The server doesn't have this board any more.
     NotShared { name: String },
 }
