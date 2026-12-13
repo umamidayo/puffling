@@ -44,6 +44,21 @@ pub fn create_free(dir: &Path, name: &str) -> std::io::Result<(String, File)> {
     }
 }
 
+/// `name`, or with " (2)", " (3)"… before its ending when another file has it.
+pub(crate) fn free_name(shelf: &dyn Shelf, name: &str) -> String {
+    let files = shelf.files();
+    let (stem, ext) = name.rfind('.').map_or((name, ""), |i| name.split_at(i));
+    let numbered = (2..).map(|n| format!("{stem} ({n}){ext}"));
+    std::iter::once(name.to_string()).chain(numbered).find(|n| !files.iter().any(|f| same(f, n))).unwrap_or_default()
+}
+
+/// Says that a file is there; its content comes another way.
+pub(super) fn add_file(shelf: &mut dyn Shelf, name: &str) -> Result<Option<Op>, OpError> {
+    check_name(name)?;
+    shelf.note_file(name)?;
+    Ok(Some(Op::RemoveFile { name: name.into() }))
+}
+
 /// Only plain file names, which stay inside `attachments/`.
 fn check_name(name: &str) -> Result<(), OpError> {
     if name.starts_with('.') || sanitize_title(name) != name {

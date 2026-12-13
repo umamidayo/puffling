@@ -109,7 +109,7 @@ It runs while Puffling is open or in the tray, whichever profile is showing.
 | The same description | Merged by paragraph, like pages (below); the card window shows the choice as it does today |
 | Tags, people, checklist | Merged item by item against the replaced value: what either person added, removed or ticked counts. Checklist items get an id for this |
 | Two moves of one card | The last one counts |
-| A card dropped among cards that moved meanwhile | It goes after the same card as when it was dropped; if that one has gone, to the same place by number. `MoveCard`, `AddCard`, `RestoreCard` and `MoveColumn` carry the neighbour's id for this |
+| A card dropped among cards that moved meanwhile | It goes after the same card as when it was dropped; if that one has gone, to the same place by number. The change carries the neighbour's id for this, beside the op |
 | A change to a card that was deleted or archived | Refused. "Sam deleted “Fix login”. Your change wasn't saved." with **Bring it back with my change** |
 | Something deleted by someone who hadn't seen its newest change by another person | Refused: "Sam changed “Fix login” since. Delete it anyway?" Also for pages, files and Delete forever |
 | A card added, moved or brought back to a column that's gone | It goes to the first column, as `apply` does today |

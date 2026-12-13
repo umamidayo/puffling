@@ -1,6 +1,13 @@
 //! Several people changing one board: what happens to a change that arrives after others.
+pub mod change;
+pub mod fit;
 pub mod list;
+pub mod mirror;
+pub mod referee;
+pub mod space;
 pub mod text;
+#[cfg(test)]
+mod together;
 
 /// A repeatable source of chance for tests.
 #[cfg(test)]

@@ -1,0 +1,103 @@
+//! The server's side: it decides about one change at a time, and numbers those that count.
+use super::change::{Change, Named, Shelved};
+use super::fit::{Refusal, Replaced, Thing, Undone};
+use super::space::Space;
+use super::text::Clash;
+use crate::activity::ActivityEntry;
+use crate::ops::{Stamp, sign};
+use crate::shelf::Shelf;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// A change that counts, as everyone gets it. The entry's id is the change's, and its op fits the board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Numbered {
+    pub seq: u64,
+    pub entry: ActivityEntry,
+    /// The pages and files it names.
+    pub names: Vec<Named>,
+}
+
+impl Numbered {
+    /// What taking it back starts from, if it can be.
+    pub(super) fn undone(&self) -> Option<Undone<'_>> {
+        Some(Undone { op: self.entry.inverse.as_ref()?, was: &self.entry.op, names: &self.names, since: Some(self.seq) })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Answer {
+    Done {
+        numbered: Box<Numbered>,
+        replaced: Vec<Replaced>,
+        clashes: Vec<(Thing, Clash)>,
+        /// What got another name than the sender gave it: its kind, the sender's name, its name.
+        renamed: Vec<(Shelved, String, String)>,
+    },
+    Refused(Refusal),
+}
+
+pub struct Referee<S> {
+    pub space: Space<S>,
+    /// The last number given.
+    pub seq: u64,
+    /// Whose change it was, and the answer, by the change's id.
+    /// shortcut: all of them in memory, until the server keeps them in its database (part 2).
+    answers: HashMap<String, (String, Answer)>,
+}
+
+impl<S: Shelf> Referee<S> {
+    pub fn new(space: Space<S>, seq: u64) -> Referee<S> {
+        Referee { space, seq, answers: HashMap::new() }
+    }
+
+    /// `who` comes from the key that was used, never from the message.
+    pub fn take(&mut self, change: Change, who: &str, now: Timestamp) -> Answer {
+        if let Some((sender, answer)) = self.answers.get(&change.id) {
+            let mine = sender == who;
+            return if mine { answer.clone() } else { Answer::Refused(Refusal::Invalid("that id is taken".into())) };
+        }
+        let id = change.id.clone();
+        let answer = self.decide(change, who, now).unwrap_or_else(Answer::Refused);
+        self.answers.insert(id, (who.into(), answer.clone()));
+        answer
+    }
+
+    fn decide(&mut self, mut change: Change, who: &str, now: Timestamp) -> Result<Answer, Refusal> {
+        let stamp = Stamp { by: change.by, who: Some(who), now: change.at.min(now) };
+        sign(&mut change.op, &stamp);
+        // What an undo does comes from the server's own log, so nobody can put words in someone's mouth with one.
+        let undone = match &change.undoes {
+            Some(id) if self.answers.values().any(|(_, a)| matches!(a, Answer::Done { numbered, .. } if numbered.entry.undoes.as_ref() == Some(id))) => {
+                return Err(Refusal::Invalid("that was already undone".into()));
+            }
+            Some(id) => match self.answers.get(id) {
+                Some((_, Answer::Done { numbered, .. })) => Some(numbered),
+                _ => return Err(Refusal::Invalid("there's nothing to undo".into())),
+            },
+            None => None,
+        };
+        let back = match undone {
+            Some(n) => Some(n.undone().ok_or_else(|| Refusal::Invalid("that can't be undone".into()))?),
+            None => None,
+        };
+        let fitted = self.space.fit(&change, who, back)?;
+        let (text, card_id) = crate::describe::describe_on(&fitted.op, &self.space.ctx, &self.space.shelf);
+        let (text, kind) = match undone {
+            Some(n) => (crate::undo::undo_text(&n.entry.text), "undo".into()),
+            None => (text, crate::describe::kind(&fitted.op)),
+        };
+        let inverse = self.space.play(&fitted.op, &stamp, &fitted.names).map_err(|e| self.space.refusal(e, who))?;
+        self.seq += 1;
+        self.space.touch(&fitted.op, &fitted.names, self.seq, who);
+        let ops: Vec<_> = [Some(&fitted.op), inverse.as_ref()].into_iter().flatten().collect();
+        let names = self.space.named(&ops, &fitted.names);
+        let entry = ActivityEntry {
+            id: change.id, at: stamp.now, by: change.by, who: Some(who.into()), write_id: String::new(),
+            text, card_id, kind, op: fitted.op, inverse, undoes: change.undoes,
+        };
+        let numbered = Box::new(Numbered { seq: self.seq, entry, names });
+        Ok(Answer::Done { numbered, replaced: fitted.replaced, clashes: fitted.clashes, renamed: fitted.renamed })
+    }
+}

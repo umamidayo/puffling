@@ -100,6 +100,7 @@ pub fn describe_on(op: &Op, before: &BoardCtx, shelf: &dyn Shelf) -> (String, Op
             (format!("{} doc {title}", if shelf.has_page(title) { "Edited" } else { "Created" }), None)
         }
         RenameDoc { from, to } => (format!("Renamed doc {from} to {to}"), None),
+        AddFile { name, .. } => (format!("Added file {name}"), None),
         RemoveFile { name } => (format!("Removed file {name}"), None),
         RestoreFile { name } => (format!("Restored file {name}"), None),
         Batch { ops } => (format!("{} changes", ops.len()), None),

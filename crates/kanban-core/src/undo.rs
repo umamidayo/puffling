@@ -35,6 +35,12 @@ fn base_text(text: &str) -> &str {
     text.strip_prefix("Undid: ").or_else(|| text.strip_prefix("Redid: ")).unwrap_or(text)
 }
 
+/// What taking back the entry with this text is called.
+pub(crate) fn undo_text(text: &str) -> String {
+    let verb = if text.starts_with("Undid: ") { "Redid" } else { "Undid" };
+    format!("{verb}: {}", base_text(text))
+}
+
 /// Which entry to reverse when the user asks to undo `entry_id`, and the new entry's text.
 /// Undo links form a chain (change → undo → redo → …); reversing always acts on its newest
 /// member, so undoing a change that was undone and redone reverses the redo.

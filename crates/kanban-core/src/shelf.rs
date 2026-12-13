@@ -21,6 +21,8 @@ pub trait Shelf {
     fn move_page(&mut self, from: &str, to: &str) -> Result<(), OpError>;
     /// Sorted ignoring case.
     fn files(&self) -> Vec<String>;
+    /// Takes note of a file whose content was put there some other way.
+    fn note_file(&mut self, name: &str) -> Result<(), OpError>;
     fn bin_file(&mut self, name: &str) -> Result<(), OpError>;
     fn unbin_file(&mut self, name: &str) -> Result<(), OpError>;
 }
@@ -59,6 +61,9 @@ impl Shelf for Folder {
     }
     fn files(&self) -> Vec<String> {
         list_files(&self.0)
+    }
+    fn note_file(&mut self, name: &str) -> Result<(), OpError> {
+        if files_dir(&self.0).join(name).is_file() { Ok(()) } else { Err(io(format!("“{name}” isn't there"))) }
     }
     fn bin_file(&mut self, name: &str) -> Result<(), OpError> {
         trash::delete(files_dir(&self.0).join(name)).map_err(io)
@@ -125,6 +130,10 @@ impl Shelf for Memory {
     }
     fn files(&self) -> Vec<String> {
         sorted(self.files.iter())
+    }
+    fn note_file(&mut self, name: &str) -> Result<(), OpError> {
+        self.files.insert(name.into());
+        Ok(())
     }
     fn bin_file(&mut self, name: &str) -> Result<(), OpError> {
         pass(&mut self.files, &mut self.binned, name).ok_or_else(|| OpError::Io(format!("“{name}” isn't there")))

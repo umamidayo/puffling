@@ -1,0 +1,198 @@
+//! A shared board with its pages and files, and what is remembered about each thing on it.
+use super::change::{Named, Shelved, id_of, mentions};
+use super::fit::Thing;
+use crate::model::Layout;
+use crate::ops::docs::sanitize_title;
+use crate::ops::{BoardCtx, Op, OpError, Stamp, apply_on};
+use crate::shelf::{Memory, Shelf, same};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// A change's number and whose it was.
+type Touch = (u64, String);
+
+/// What is remembered about a card, page or file, also after it's gone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Known {
+    /// A page's or file's name; a deleted card's title.
+    pub name: String,
+    pub gone: bool,
+    /// The last change to it, and the last one by anyone else than that person.
+    last: Option<Touch>,
+    other: Option<Touch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Space<S = Memory> {
+    pub ctx: BoardCtx,
+    pub shelf: S,
+    cards: BTreeMap<String, Known>,
+    pages: BTreeMap<String, Known>,
+    files: BTreeMap<String, Known>,
+}
+
+impl<S: Shelf> Space<S> {
+    /// An empty shelf, or one whose pages and files get their ids from [`Space::name`].
+    pub fn new(ctx: BoardCtx, shelf: S) -> Space<S> {
+        Space { ctx, shelf, cards: BTreeMap::new(), pages: BTreeMap::new(), files: BTreeMap::new() }
+    }
+
+    fn all(&self, kind: Shelved) -> &BTreeMap<String, Known> {
+        match kind {
+            Shelved::Page => &self.pages,
+            Shelved::File => &self.files,
+        }
+    }
+
+    fn all_mut(&mut self, kind: Shelved) -> &mut BTreeMap<String, Known> {
+        match kind {
+            Shelved::Page => &mut self.pages,
+            Shelved::File => &mut self.files,
+        }
+    }
+
+    pub fn known(&self, kind: Shelved, id: &str) -> Option<&Known> {
+        self.all(kind).get(id)
+    }
+
+    /// The id of the page or file that has this name now.
+    pub fn id(&self, kind: Shelved, name: &str) -> Option<&str> {
+        let name = sanitize_title(name);
+        self.all(kind).iter().find(|(_, k)| !k.gone && same(&k.name, &name)).map(|(id, _)| id.as_str())
+    }
+
+    /// The names of all pages or files that have an id and are there, sorted ignoring case.
+    #[cfg(test)]
+    pub(super) fn names(&self, kind: Shelved) -> Vec<String> {
+        let mut v: Vec<String> = self.all(kind).values().filter(|k| !k.gone).map(|k| k.name.clone()).collect();
+        v.sort_by_key(|n| n.to_lowercase());
+        v
+    }
+
+    /// Says that a page or file is there and what it's called.
+    pub fn name(&mut self, named: &Named) {
+        let known = self.all_mut(named.kind).entry(named.id.clone()).or_default();
+        (known.name, known.gone) = (sanitize_title(&named.name), false);
+    }
+
+    /// The last change to a thing by someone other than `who`.
+    pub fn touched(&self, thing: &Thing, who: &str) -> Option<&Touch> {
+        let known = match thing {
+            Thing::Card(id) => self.cards.get(id),
+            Thing::Page(id) => self.pages.get(id),
+            Thing::File(id) => self.files.get(id),
+        }?;
+        [&known.last, &known.other].into_iter().flatten().find(|(_, w)| w != who)
+    }
+
+    pub fn card_title(&self, id: &str) -> Option<String> {
+        let cards = self.ctx.board.columns.iter().flat_map(|c| &c.cards).chain(self.ctx.archive.iter().map(|a| &a.card));
+        cards.into_iter().find(|c| c.id == id).map(|c| c.title.clone()).or_else(|| self.cards.get(id).map(|k| k.name.clone()))
+    }
+
+    /// `names`, and the ids of everything else that `ops` name and that is there.
+    pub(super) fn named(&self, ops: &[&Op], names: &[Named]) -> Vec<Named> {
+        let mut out: Vec<Named> = names.to_vec();
+        for (kind, name) in ops.iter().flat_map(|o| mentions(o)) {
+            if id_of(&out, kind, &name).is_none()
+                && let Some(id) = self.id(kind, &name)
+            {
+                out.push(Named { kind, name: self.all(kind)[id].name.clone(), id: id.into() });
+            }
+        }
+        out
+    }
+
+    /// Applies an op that fits, and keeps the names in step. `names` has the ids of new pages and files.
+    pub fn play(&mut self, op: &Op, stamp: &Stamp, names: &[Named]) -> Result<Option<Op>, OpError> {
+        let mut titles = Vec::new();
+        for thing in self.things(op, names) {
+            if let Thing::Card(id) = thing {
+                titles.push((self.card_title(&id), id));
+            }
+        }
+        let old = match op {
+            Op::WriteDoc { title, .. } | Op::RenameDoc { from: title, .. } => self.id(Shelved::Page, title).map(String::from),
+            Op::RemoveFile { name } => self.id(Shelved::File, name).map(String::from),
+            _ => None,
+        };
+        let inverse = apply_on(&mut self.ctx, &mut self.shelf, op, stamp)?;
+        for (title, id) in titles {
+            self.cards.entry(id).or_default().name = title.unwrap_or_default();
+        }
+        let name = |kind, name: &str, id: Option<String>| id.map(|id| Named { kind, name: name.into(), id });
+        let given = |kind, name: &str| id_of(names, kind, name).map(String::from);
+        match (op, &inverse) {
+            (Op::WriteDoc { title, text: Some(_) }, _) => {
+                if let Some(n) = name(Shelved::Page, title, old.or_else(|| given(Shelved::Page, title))) {
+                    self.name(&n);
+                }
+            }
+            (Op::RenameDoc { .. }, Some(Op::RenameDoc { from: now, .. })) => {
+                if let Some(n) = name(Shelved::Page, now, old) {
+                    self.name(&n);
+                }
+            }
+            (Op::AddFile { name: file, .. } | Op::RestoreFile { name: file }, _) => {
+                if let Some(n) = name(Shelved::File, file, given(Shelved::File, file)) {
+                    self.name(&n);
+                }
+            }
+            (Op::WriteDoc { text: None, .. } | Op::RemoveFile { .. }, _) => {
+                let kind = if matches!(op, Op::WriteDoc { .. }) { Shelved::Page } else { Shelved::File };
+                if let Some(k) = old.and_then(|id| self.all_mut(kind).get_mut(&id)) {
+                    k.gone = true;
+                }
+            }
+            _ => {}
+        }
+        Ok(inverse)
+    }
+
+    /// Remembers who made change `seq`, for the things it changed.
+    pub fn touch(&mut self, op: &Op, names: &[Named], seq: u64, who: &str) {
+        for thing in self.things(op, names) {
+            let known = match thing {
+                Thing::Card(id) => self.cards.entry(id).or_default(),
+                Thing::Page(id) => self.pages.entry(id).or_default(),
+                Thing::File(id) => self.files.entry(id).or_default(),
+            };
+            if known.last.as_ref().is_some_and(|(_, w)| w != who) {
+                known.other = known.last.take();
+            }
+            known.last = Some((seq, who.into()));
+        }
+    }
+
+    fn things(&self, op: &Op, names: &[Named]) -> Vec<Thing> {
+        let on_shelf = |kind, name: &str| id_of(names, kind, name).or_else(|| self.id(kind, name)).map(String::from);
+        match op {
+            Op::AddCard { card, .. } => vec![Thing::Card(card.id.clone())],
+            Op::RemoveCard { card_id }
+            | Op::UpdateCard { card_id, .. }
+            | Op::MoveCard { card_id, .. }
+            | Op::AddComment { card_id, .. }
+            | Op::RemoveComment { card_id, .. }
+            | Op::ArchiveCard { card_id }
+            | Op::RestoreCard { card_id, .. }
+            | Op::PurgeArchived { card_id } => vec![Thing::Card(card_id.clone())],
+            Op::WriteDoc { title, .. } | Op::RenameDoc { from: title, .. } => on_shelf(Shelved::Page, title).map(Thing::Page).into_iter().collect(),
+            Op::AddFile { name, .. } | Op::RemoveFile { name } | Op::RestoreFile { name } => on_shelf(Shelved::File, name).map(Thing::File).into_iter().collect(),
+            Op::Batch { ops } => ops.iter().flat_map(|o| self.things(o, names)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The same for everyone who has the same board. It finds mistakes; it doesn't protect from anyone.
+    pub fn checksum(&self) -> String {
+        let board = crate::model::Board { layout: Layout::default(), ..self.ctx.board.clone() };
+        let titles = self.shelf.titles().unwrap_or_default();
+        let pages: Vec<_> = titles.iter().map(|t| (t, self.shelf.page(t).unwrap_or_default())).collect();
+        let names = [&self.pages, &self.files].map(|m| m.iter().map(|(id, k)| (id, &k.name, k.gone)).collect::<Vec<_>>());
+        let all = (board, &self.ctx.archive, pages, self.shelf.files(), names);
+        let json = serde_json::to_vec(&all).unwrap_or_default();
+        // FNV-1a: the same in every Rust version, unlike std's hasher.
+        let sum = json.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+        format!("{sum:016x}")
+    }
+}

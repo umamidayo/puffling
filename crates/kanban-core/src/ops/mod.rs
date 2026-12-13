@@ -11,10 +11,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
 
 /// Everything one board op can touch.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardCtx {
     pub board: Board,
     pub archive: Vec<ArchivedCard>,
+    #[serde(skip)]
     pub docs_dir: PathBuf,
 }
 
@@ -126,6 +127,8 @@ pub enum Op {
     SetBoardColor { color: Option<String> },
     WriteDoc { title: String, text: Option<String> },
     RenameDoc { from: String, to: String },
+    /// A file added to a shared board; `hash` is its content's SHA-256.
+    AddFile { name: String, size: u64, hash: String },
     RemoveFile { name: String },
     RestoreFile { name: String },
     Batch { ops: Vec<Op> },
@@ -240,6 +243,7 @@ fn apply_inner(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stamp
         }
         WriteDoc { title, text } => docs::write_doc(shelf, title, text.as_deref()),
         RenameDoc { from, to } => docs::rename_doc(ctx, shelf, from, to),
+        AddFile { name, .. } => files::add_file(shelf, name),
         RemoveFile { name } => files::remove_file(shelf, name),
         RestoreFile { name } => files::restore_file(shelf, name),
         Batch { ops } => batch(ctx, shelf, ops, stamp),

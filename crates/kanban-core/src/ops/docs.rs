@@ -81,15 +81,24 @@ pub(super) fn write_doc(shelf: &mut dyn Shelf, title: &str, text: Option<&str>) 
 /// `text` with its `[[from]]` and `[[from|…]]` pointing at `to`, if it has any.
 /// shortcut: also inside code; skip those once someone's code has a page's name in double brackets.
 pub(crate) fn relink(text: &str, from: &str, to: &str) -> Option<String> {
+    relink_all(text, &[(from.into(), to.into())])
+}
+
+/// Like [`relink`] for several pages at once, so that two can swap names.
+pub(crate) fn relink_all(text: &str, pairs: &[(String, String)]) -> Option<String> {
     let (mut out, mut last) = (String::new(), 0);
     for (i, _) in text.match_indices("[[") {
         let at = i + 2;
-        let end = at + from.len();
-        let here = text.get(at..end).is_some_and(|t| t.eq_ignore_ascii_case(from)) && (text[end..].starts_with("]]") || text[end..].starts_with('|'));
-        if here && at >= last {
+        let here = |from: &str| {
+            let end = at + from.len();
+            text.get(at..end).is_some_and(|t| t.eq_ignore_ascii_case(from)) && (text[end..].starts_with("]]") || text[end..].starts_with('|'))
+        };
+        if let Some((from, to)) = pairs.iter().find(|(from, _)| here(from))
+            && at >= last
+        {
             out.push_str(&text[last..at]);
             out.push_str(to);
-            last = end;
+            last = at + from.len();
         }
     }
     (last > 0).then(|| out + &text[last..])
