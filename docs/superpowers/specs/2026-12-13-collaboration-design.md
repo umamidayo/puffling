@@ -42,13 +42,14 @@ Server storage **(call)**: one SQLite file. Plain files, as the app uses, can be
 ## 3. What people see
 The look of every new screen is settled with mockups in the browser pane before it's built.
 
-- **Profile switcher** at the top of the boards list: This computer, or Cloud. You see one profile's boards at a time. The last one used opens at the start.
+- **Profile switcher** **(owner, from a mockup)**: the boards list is headed by the profile instead of "Boards": a round laptop and "This computer", or a round blue cloud and "Cloud". A click opens the two to pick from, each with who sees it ("Only you", or the team's names). Folded into a strip, the round picture stays. You see one profile's boards at a time. The last one used opens at the start.
+- **What marks the cloud**: a blue cloud before the board's name, the people who are here at the top right, and people's pictures on cards. The local profile has none of these and looks as it does today.
 - **First time in Cloud:** "Paste your invite", then your name. One line says who can read the boards.
 - **Copy to cloud** in a board's menu makes a new cloud board with its cards, archive, pages and files; its history isn't copied and the original stays. **Copy to this computer** does the reverse. A board is never in both.
 - **Who's here:** round pictures (first letter on a color) of people who have the board open; one on a card or page someone has open. Not stored anywhere.
 - **Who did it:** "Sam" or "Sam's AI" on comments, the card's last move and in Activity.
-- **State of sending**, small, by the switcher: nothing when all is sent, "3 waiting", or "Offline". A click shows details.
-- **Team** (a window behind the switcher): people, invites, your computers, deleted boards, leave, server address.
+- **State of sending**, a row at the bottom of the boards list, above Team: nothing when all is sent, "3 waiting", or "Offline". A click shows details.
+- **Team** (a window, opened by a button above Preferences, only in the cloud): people, invites, your computers, deleted boards, leave, server address.
 - **Yours alone**, not shared: the order of boards, the board's layout (card size, lanes, rows), filters, theme, sounds, notifications.
 - **Assigning** **(owner)**: a cloud card can be given to one or more people. "Who" is a detail in the card window like tags, with round pictures to pick from; the pictures show on the card; Filter has "Mine" and each person. You're told when someone else, or their AI, gives you a card. Someone who leaves is taken off their cards. Local cards don't show it.
 - **Reminders** come from both profiles, whichever one is showing; each profile can be switched off. From Cloud, due dates remind you of cards given to you; "all cards" can be chosen instead **(call)**.
