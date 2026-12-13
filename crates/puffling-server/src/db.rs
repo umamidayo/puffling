@@ -7,7 +7,8 @@ use std::path::Path;
 pub enum Error {
     #[error("database: {0}")]
     Db(#[from] rusqlite::Error),
-    #[error("stored data can't be read: {0}")]
+    /// Without the reason, which could quote from a board.
+    #[error("stored data can't be read")]
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),

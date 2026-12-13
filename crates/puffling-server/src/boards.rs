@@ -113,7 +113,7 @@ impl Boards {
                 if n.seq != seq {
                     return Err(damaged(format!("change {seq} is missing")));
                 }
-                space.hear(&n).map_err(|e| damaged(format!("change {seq}: {e}")))?;
+                space.hear(&n).map_err(|_| damaged(format!("change {seq} doesn't fit")))?;
             }
             if seq != to {
                 return Err(damaged(format!("it ends at {seq}, not at {to}")));
