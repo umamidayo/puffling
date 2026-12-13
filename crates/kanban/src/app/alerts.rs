@@ -208,17 +208,15 @@ impl App {
         }
         let Ok((boards, _)) = self.store.list_boards_lenient() else { return };
         let (mut found, mut read) = (Vec::new(), HashSet::new());
-        for (id, _) in boards {
-            let Ok(ctx) = self.store.load_board(&id) else { continue };
-            read.insert(id.clone());
-            let b = ctx.board;
+        for b in boards {
+            read.insert(b.id.clone());
             // The last column means done.
             let open = if b.columns.len() > 1 { &b.columns[..b.columns.len() - 1] } else { &b.columns[..] };
             for card in open.iter().flat_map(|c| &c.cards) {
                 if let Some(due) = card.due
                     && let Some(stage) = stage(due, now.date())
                 {
-                    found.push(DueCard { board: id.clone(), board_name: b.name.clone(), card: card.id.clone(), title: card.title.clone(), due, stage });
+                    found.push(DueCard { board: b.id.clone(), board_name: b.name.clone(), card: card.id.clone(), title: card.title.clone(), due, stage });
                 }
             }
         }

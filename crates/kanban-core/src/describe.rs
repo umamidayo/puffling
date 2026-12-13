@@ -87,6 +87,7 @@ pub fn describe(op: &Op, before: &BoardCtx) -> (String, Option<String>) {
         SetLayout { .. } => ("Changed layout".into(), None),
         RenameBoard { name } => (format!("Renamed board to {name}"), None),
         SetBoardIcon { .. } => ("Changed board icon".into(), None),
+        SetBoardColor { .. } => ("Changed board color".into(), None),
         WriteDoc { title, text: None } => (format!("Deleted doc {title}"), None),
         WriteDoc { title, text: Some(_) } => {
             let exists = crate::ops::docs::doc_path(&before.docs_dir, title).is_file();
@@ -110,10 +111,10 @@ mod tests {
         let c = ctx();
         let doing = c.board.columns[1].id.clone();
         let (text, card) = describe(&Op::MoveCard { card_id: "a".into(), to_column: doing, to_index: 0 }, &c);
-        assert_eq!(text, "Moved “a” from To Do to Doing");
+        assert_eq!(text, "Moved “a” from To do to Doing");
         assert_eq!(card.as_deref(), Some("a"));
         let todo = c.board.columns[0].id.clone();
-        assert_eq!(describe(&Op::MoveCard { card_id: "a".into(), to_column: todo, to_index: 1 }, &c).0, "Reordered “a” in To Do");
+        assert_eq!(describe(&Op::MoveCard { card_id: "a".into(), to_column: todo, to_index: 1 }, &c).0, "Reordered “a” in To do");
     }
 
     #[test]

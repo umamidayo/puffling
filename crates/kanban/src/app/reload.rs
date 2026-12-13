@@ -65,7 +65,7 @@ mod tests {
 
     fn board() -> Board {
         let mut b = Board {
-            id: "b".into(), name: "B".into(), icon: None, settings: Default::default(), layout: Default::default(),
+            id: "b".into(), name: "B".into(), icon: None, color: None, settings: Default::default(), layout: Default::default(),
             columns: kanban_core::presets::default_columns(),
         };
         let now = jiff::Timestamp::now();

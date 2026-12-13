@@ -116,6 +116,7 @@ pub enum Op {
     SetLayout { layout: Layout },
     RenameBoard { name: String },
     SetBoardIcon { icon: Option<String> },
+    SetBoardColor { color: Option<String> },
     WriteDoc { title: String, text: Option<String> },
     RenameDoc { from: String, to: String },
     RemoveFile { name: String },
@@ -196,6 +197,10 @@ fn apply_inner(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Resul
             let old = std::mem::replace(&mut ctx.board.icon, icon.clone());
             Ok(Some(Op::SetBoardIcon { icon: old }))
         }
+        SetBoardColor { color } => {
+            let old = std::mem::replace(&mut ctx.board.color, color.clone());
+            Ok(Some(Op::SetBoardColor { color: old }))
+        }
         WriteDoc { title, text } => docs::write_doc(ctx, title, text.as_deref()),
         RenameDoc { from, to } => docs::rename_doc(ctx, from, to),
         RemoveFile { name } => files::remove_file(ctx, name),
@@ -244,7 +249,7 @@ pub(crate) mod test_util {
         let mut board = Board {
             id: "b1".into(),
             name: "Board".into(),
-            icon: None,
+            icon: None, color: None,
             settings: Preset::Software.settings(),
             layout: Layout::default(),
             columns: default_columns(),

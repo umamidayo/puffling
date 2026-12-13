@@ -199,6 +199,9 @@ pub struct Board {
     pub name: String,
     #[serde(default)]
     pub icon: Option<String>,
+    /// A palette name or `#rrggbb`; `None` picks one from the palette.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(default)]
     pub settings: Settings,
     #[serde(default)]
@@ -208,6 +211,16 @@ pub struct Board {
 }
 
 impl Board {
+    /// The chosen color, or one of the palette that always stays the same for this board.
+    pub fn color(&self) -> &str {
+        self.color.as_deref().unwrap_or_else(|| PALETTE[self.id.bytes().map(usize::from).sum::<usize>() % PALETTE.len()])
+    }
+    /// Cards still to do, and cards in the last column, which counts as finished when there are several.
+    pub fn progress(&self) -> (usize, usize) {
+        let all: usize = self.columns.iter().map(|c| c.cards.len()).sum();
+        let done = if self.columns.len() > 1 { self.columns.last().map_or(0, |c| c.cards.len()) } else { 0 };
+        (all - done, done)
+    }
     /// (column index, card index) of a card.
     pub fn find_card(&self, card_id: &str) -> Option<(usize, usize)> {
         self.columns.iter().enumerate().find_map(|(ci, c)| {
@@ -235,7 +248,7 @@ mod tests {
     fn board_round_trips_json() {
         let now = jiff::Timestamp::now();
         let mut b = Board {
-            id: "b1".into(), name: "x".into(), icon: None,
+            id: "b1".into(), name: "x".into(), icon: None, color: None,
             settings: crate::presets::Preset::Software.settings(),
             layout: Layout::default(),
             columns: crate::presets::default_columns(),
@@ -244,6 +257,19 @@ mod tests {
         let s = serde_json::to_string(&b).unwrap();
         assert!(s.contains("\"type\""));
         assert_eq!(serde_json::from_str::<Board>(&s).unwrap(), b);
+    }
+
+    #[test]
+    fn a_board_without_a_color_picks_one_and_counts_its_cards() {
+        let mut b: Board = serde_json::from_str(r#"{"id":"b1","name":"x","columns":[{"id":"1","name":"A","color":"blue"}]}"#).unwrap();
+        assert!(PALETTE.contains(&b.color()));
+        assert!(!serde_json::to_string(&b).unwrap().contains(r#""color":null"#), "files from before don't change");
+        b.columns[0].cards.push(Card::new("a", jiff::Timestamp::now()));
+        assert_eq!(b.progress(), (1, 0), "one column has nothing finished");
+        b.columns.push(Column { id: "2".into(), ..b.columns[0].clone() });
+        assert_eq!(b.progress(), (1, 1));
+        b.color = Some("#123456".into());
+        assert_eq!(b.color(), "#123456");
     }
 
     #[test]

@@ -620,7 +620,7 @@ mod tests {
             |app| drop(app.update(Message::Docs(Msg::Open("B".into())))),
             |app| drop(app.update(Message::Tab(BoardTab::Board))),
             |app| {
-                let _ = app.update(Message::AddBoard);
+                crate::app::tests::new_board(app);
                 let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
             },
             |app| drop(app.update(Message::Window(titlebar::Msg::Close))),
@@ -736,7 +736,7 @@ mod tests {
             |app| drop(app.update(Message::Docs(Msg::Open("B".into())))),
             |app| drop(app.update(Message::Docs(Msg::New))),
             |app| {
-                let _ = app.update(Message::AddBoard);
+                crate::app::tests::new_board(app);
                 let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
             },
         ];
@@ -898,7 +898,7 @@ mod tests {
                 std::fs::remove_file(attachments(app).join("a.wav")).unwrap();
                 app.refresh_docs();
             },
-            |app| drop(app.update(Message::AddBoard)),
+            crate::app::tests::new_board,
         ];
         for (n, go) in leave.into_iter().enumerate() {
             let (_d, mut app) = open_page("![[a.wav]]\n");

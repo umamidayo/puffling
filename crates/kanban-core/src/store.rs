@@ -2,9 +2,9 @@
 use crate::activity::{self, ActivityEntry};
 use crate::describe::{describe, kind};
 use crate::ids::new_id;
-use crate::model::{ArchivedCard, Author, Board};
+use crate::model::{ArchivedCard, Author, Board, Column, Settings};
 use crate::ops::{BoardCtx, Op, OpError, apply};
-use crate::presets::{Preset, default_columns};
+use crate::presets::{self, Preset, Template, default_columns};
 use crate::storage::{Lock, StorageError, load_json, load_json_checked, save_json};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -52,8 +52,8 @@ pub(crate) struct UndoMeta {
     pub text: String,
 }
 
-/// (readable boards as (id, name), ids of boards that couldn't be read).
-pub type BoardListing = (Vec<(String, String)>, Vec<String>);
+/// (readable boards, ids of boards that couldn't be read).
+pub type BoardListing = (Vec<Board>, Vec<String>);
 
 pub struct Store {
     dir: PathBuf,
@@ -129,7 +129,7 @@ impl Store {
         let (mut ok, mut bad) = (Vec::new(), Vec::new());
         for id in self.load_index()?.order {
             match self.load_board(&id) {
-                Ok(ctx) => ok.push((id, ctx.board.name)),
+                Ok(ctx) => ok.push(ctx.board),
                 Err(StoreError::BoardNotFound(_)) => {}
                 Err(_) => bad.push(id),
             }
@@ -211,9 +211,17 @@ impl Store {
     }
 
     pub fn create_board(&self, name: &str, preset: Preset) -> Result<String, StoreError> {
+        self.create(name, preset.settings(), default_columns())
+    }
+
+    pub fn create_from(&self, name: &str, t: Template) -> Result<String, StoreError> {
+        self.create(name, t.preset().settings(), presets::columns(t))
+    }
+
+    fn create(&self, name: &str, settings: Settings, columns: Vec<Column>) -> Result<String, StoreError> {
         let _lock = Lock::acquire(&self.root_lock())?;
         let id = new_id();
-        let board = Board { id: id.clone(), name: name.into(), icon: None, settings: preset.settings(), layout: Default::default(), columns: default_columns() };
+        let board = Board { id: id.clone(), name: name.into(), icon: None, color: None, settings, layout: Default::default(), columns };
         save_json(&self.board_dir(&id).join("board.json"), &board)?;
         let mut index = self.load_index()?;
         index.order.push(id.clone());
@@ -288,7 +296,7 @@ mod tests {
         let b = s.create_board("Proj", Preset::Software).unwrap();
         let col = s.load_board(&b).unwrap().board.columns[0].id.clone();
         let e = s.execute(&b, Op::AddCard { column_id: col, index: 0, card: Card::new("Write docs", jiff::Timestamp::now()) }).unwrap();
-        assert_eq!(e.text, "Created “Write docs” in To Do");
+        assert_eq!(e.text, "Created “Write docs” in To do");
         assert_eq!(e.by, Author::Claude);
         assert_eq!(e.write_id, s.write_id());
         assert_eq!(e.kind, "add_card");

@@ -4,8 +4,9 @@ use super::fx::Burst;
 use super::live::{Paint, glyph, live, poured};
 use crate::app::anim::pop;
 use crate::icons::{self, IconHandle};
-use crate::theme::{MEDIUM, SOFT, accent_light, accent_soft, alpha, mix, on, resolve, ticked, tok, ts};
-use iced::widget::{Space, column, container, row, text};
+use crate::theme::{MEDIUM, SEMIBOLD, SOFT, accent_light, accent_soft, alpha, mix, on, resolve, ticked, tok, ts};
+use iced::widget::{Container, Space, column, container, row, text};
+use kanban_core::model::Author;
 use iced::{Alignment, Border, Color, Element, Fill, Length, Padding, Point, Rectangle, Shadow, Size, Vector};
 use std::path::Path;
 
@@ -404,6 +405,33 @@ pub const SHAKE: f32 = 0.26;
 /// Where something is, `since` seconds into shaking its head once.
 pub fn shake(since: Option<f32>) -> Vector {
     Vector::new(since.map_or(0.0, |s| (s / SHAKE * std::f32::consts::TAU * 2.5).sin() * 4.0 * (1.0 - s / SHAKE).max(0.0)), 0.0)
+}
+
+/// The small box with a word about what is pointed at.
+pub fn tip<'a, M: 'a>(words: &'a str) -> Container<'a, M> {
+    container(text(words).size(ts(12.0))).padding([4, 8]).style(crate::theme::toast(false))
+}
+
+/// Who did something: "Y" for you, "C" in violet for Claude.
+pub fn author_badge<'a, M: 'a>(who: Author) -> Container<'a, M> {
+    let (letter, color) = match who {
+        Author::User => ("Y", crate::theme::resolve("slate")),
+        Author::Claude => ("C", crate::theme::CLAUDE),
+    };
+    container(text(letter).size(ts(13.0)).font(SEMIBOLD).color(on(color))).center(ts(30.0)).style(crate::theme::dot(color))
+}
+
+/// A place with nothing in it yet: two faint cards, a short line, and the one button that helps.
+pub fn nothing<'a, M: Clone + 'a>(line: &'a str, help: Option<Element<'a, M>>) -> Element<'a, M> {
+    let cards = live(Space::new().width(120).height(58), |p, _| {
+        let k = tok();
+        for (x, y, a) in [(22.0, 0.0, 0.05), (0.0, 18.0, 0.09)] {
+            let at = Rectangle::new(Point::new(p.bounds.x + x, p.bounds.y + y), Size::new(98.0, 38.0));
+            p.fill(at, 12.0, mix(k.panel, k.text, a));
+            p.fill(Rectangle::new(Point::new(at.x + 12.0, at.y + 12.0), Size::new(46.0, 6.0)), 3.0, mix(k.panel, k.text, a + 0.09));
+        }
+    });
+    container(column![cards, text(line).size(ts(13.0)).color(SOFT)].push(help).spacing(12).align_x(Alignment::Center)).center_x(Length::Fill).padding([18, 8]).into()
 }
 
 /// The faint line a dialog's sections are told apart by: a small heading.

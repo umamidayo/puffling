@@ -1,5 +1,5 @@
 //! How the window's size shapes the layout (tests included: every control stays reachable).
-use super::{App, Editing, activity_panel, sidebar};
+use super::App;
 use crate::theme::ts;
 use iced::Size;
 
@@ -13,26 +13,14 @@ impl App {
         have < w * ts(1.0)
     }
 
-    /// The sidebar doesn't fit: it hides behind a menu button and slides over the board.
+    /// There's no room for the boards list: it folds into a strip and opens over the board.
     pub fn narrow(&self) -> bool {
         Self::under(self.size.width, 860.0)
     }
 
-    /// The sidebar covers the board. Naming a new board needs it too.
-    pub fn drawer(&self) -> bool {
-        self.narrow() && (self.sidebar_open || matches!(self.editing, Editing::BoardName { .. }))
-    }
-
-    /// The activity panel covers the board instead of taking space from it.
-    pub fn activity_over(&self) -> bool {
+    /// There's no room for Activity either.
+    pub fn tight(&self) -> bool {
         Self::under(self.size.width, 1100.0)
-    }
-
-    /// Width left for the board, its top bar and the docs.
-    pub fn main_width(&self) -> f32 {
-        let side = if self.narrow() { 0.0 } else { sidebar::WIDTH };
-        let panel = if self.activity_open && !self.activity_over() { activity_panel::WIDTH } else { 0.0 };
-        self.size.width - side - panel
     }
 
     /// Docs show the page list above the page instead of beside it.
@@ -45,7 +33,8 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::{add_card, board, test_app};
-    use crate::app::{BoardTab, Message, Modal, activity_panel, docs, menus, preferences, titlebar};
+    use crate::app::panels::{Msg, Which};
+    use crate::app::{BoardTab, Editing, Message, Modal, activity_panel, docs, menus, preferences, titlebar};
     use iced::{Font, Rectangle, widget::Id};
     use iced_test::Simulator;
     use kanban_core::model::{Layout, LayoutMode};
@@ -134,43 +123,62 @@ mod tests {
     }
 
     #[test]
-    fn narrow_window_hides_the_sidebar_behind_a_button() {
+    fn a_narrow_window_folds_the_boards_list_into_a_strip() {
         let (_d, mut app) = test_app();
-        assert!(ui(&app).find("BOARDS").is_ok() && whole(&app, "menu").is_none());
+        crate::app::anim::set_on(false);
+        let _ = app.update(Message::Tab(BoardTab::Board));
+        assert!(ui(&app).find("Boards").is_ok());
         resize(&mut app, 620.0, 520.0);
-        assert!(ui(&app).find("BOARDS").is_err());
-        let mut sim = ui(&app);
-        sim.click(Id::new("menu")).unwrap();
-        let sent: Vec<_> = sim.into_messages().collect();
-        for m in sent {
-            let _ = app.update(m);
-        }
-        assert!(ui(&app).find("BOARDS").is_ok());
-        // Picking a board closes it; so does making the window wide again.
+        assert!(ui(&app).find("Boards").is_err());
+        let _ = app.update(Message::Panel(Msg::Open(Which::Boards)));
+        assert!(ui(&app).find("Boards").is_ok());
+        // Picking a board leaves it open, for a look at the next one.
         let id = app.current.clone().unwrap();
         app.select_board(id);
-        assert!(!app.drawer());
-        let _ = app.update(Message::Sidebar(true));
-        resize(&mut app, 1280.0, 800.0);
-        resize(&mut app, 620.0, 520.0);
-        assert!(!app.drawer());
-        let _ = app.update(Message::Sidebar(true));
+        assert!(app.peeking(Which::Boards));
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
-        assert!(!app.drawer());
-        // A new board is named in the sidebar.
+        assert!(!app.peeking(Which::Boards));
+        // A new board is named in the list.
         let _ = app.update(Message::AddBoard);
-        assert!(app.drawer());
+        let mut sim = ui(&app);
+        assert!(sim.find(Id::new(crate::app::board_view::EDIT_ID)).is_ok());
+        drop(sim);
         let _ = app.update(Message::CommitEdit);
-        assert!(!app.drawer());
+        assert!(!app.peeking(Which::Boards) && app.boards.len() == 2);
+        crate::app::anim::set_on(true);
+    }
+
+    /// Both panels, on either side, in every window: the board's own controls stay whole.
+    #[test]
+    fn panels_never_push_the_top_bar_out() {
+        let (_d, mut app) = test_app();
+        crate::app::anim::set_on(false);
+        let _ = app.update(Message::Activity(activity_panel::Msg::Toggle));
+        for right in [false, true] {
+            (app.prefs.boards_panel.right, app.prefs.activity_panel.right) = (right, right);
+            for (w, h) in [(480.0, 400.0), (900.0, 640.0), (1280.0, 800.0)] {
+                resize(&mut app, w, h);
+                let dots = whole(&app, "menu-dots").unwrap_or_else(|| panic!("cut off at {w}, {right}"));
+                assert!(dots.x + dots.width <= w, "{dots:?}");
+            }
+        }
+        crate::app::anim::set_on(true);
     }
 
     #[test]
-    fn activity_covers_the_board_when_space_is_short() {
+    fn the_first_boards_button_is_whole_in_the_smallest_window() {
         let (_d, mut app) = test_app();
-        app.activity_open = true;
-        assert_eq!(app.main_width(), DEFAULT.width - sidebar::WIDTH - activity_panel::WIDTH);
-        resize(&mut app, 620.0, 520.0);
-        assert_eq!(app.main_width(), 620.0);
+        crate::app::anim::set_on(false);
+        let id = app.current.clone().unwrap();
+        let _ = app.update(Message::DeleteBoard(id));
+        for size in [(480.0, 400.0), (1280.0, 800.0)] {
+            resize(&mut app, size.0, size.1);
+            for m in [crate::app::start::Msg::Open, crate::app::start::Msg::Close] {
+                let _ = app.update(Message::Start(m));
+                assert!(whole(&app, "start").is_some() && whole(&app, "menu-dots").is_some(), "{size:?}");
+            }
+        }
+        crate::app::anim::set_on(true);
     }
 
     #[test]
@@ -192,11 +200,13 @@ mod tests {
         assert!(whole(&app, "dialog").is_some() && whole(&app, "dialog-scroll").is_some());
     }
 
-    /// Pictures of the main screens at several sizes: `FIT_DIR=… cargo test -p kanban gallery -- --ignored`.
+    /// Pictures of the main screens at several sizes: `FIT_DIR=… cargo test -p kanban gallery -- --ignored`;
+    /// `FIT_ONLY=card` takes only those with "card" in their name.
     #[test]
     #[ignore = "writes pictures for a person to look at"]
     fn gallery() {
         let dir = std::path::PathBuf::from(std::env::var_os("FIT_DIR").expect("set FIT_DIR"));
+        let only = std::env::var("FIT_ONLY").unwrap_or_default();
         let (_d, mut app) = test_app();
         app.prefs.animations = false;
         app.anims.enabled = false;
@@ -216,6 +226,9 @@ mod tests {
         let first = board(&app).columns[0].id.clone();
         let _ = app.update(Message::SetWip(first, Some(2)));
         let shot = |app: &mut App, name: &str| {
+            if !name.contains(only.as_str()) {
+                return;
+            }
             for (w, h) in [(1280.0, 800.0), (900.0, 640.0), (620.0, 520.0), (480.0, 400.0)] {
                 resize(app, w, h);
                 app.toasts.items.clear();
@@ -267,6 +280,9 @@ mod tests {
         let _ = app.update(Message::StartEdit(crate::app::Editing::NewColumn { value: String::new() }));
         shot(&mut app, "new-column");
         app.editing = Default::default();
+        let _ = app.update(Message::SearchChanged("zzz".into()));
+        shot(&mut app, "no-matches");
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         for m in [Message::OpenSettings, Message::OpenConnect, Message::OpenPrefs] {
             let name = format!("{m:?}");
             let _ = app.update(m);
@@ -295,9 +311,39 @@ mod tests {
         app.modal = Modal::None;
         app.prefs.text_size = 13;
         app.apply_look();
-        resize(&mut app, 620.0, 520.0);
-        let _ = app.update(Message::Sidebar(true));
-        let pic = ui(&app).snapshot(&crate::theme::app_theme()).unwrap();
-        assert!(pic.matches_image(dir.join("drawer-620.png")).unwrap());
+        // Panels: folded, open over the board, moved, and a new board being named.
+        crate::app::tests::new_board(&mut app);
+        let _ = app.update(Message::Activity(activity_panel::Msg::Toggle));
+        for right in [false, true] {
+            (app.prefs.boards_panel.right, app.prefs.activity_panel.right) = (right, right);
+            shot(&mut app, if right { "panels-right" } else { "panels-left" });
+        }
+        (app.prefs.boards_panel.folded, app.prefs.activity_panel.folded) = (true, true);
+        shot(&mut app, "strips");
+        let _ = app.update(Message::Panel(Msg::Open(Which::Activity)));
+        shot(&mut app, "peek-activity");
+        let _ = app.update(Message::Panel(Msg::Open(Which::Boards)));
+        shot(&mut app, "peek-boards");
+        let first = crate::prefs::Prefs::default();
+        (app.prefs.boards_panel, app.prefs.activity_panel) = (first.boards_panel, first.activity_panel);
+        let _ = app.update(Message::Activity(activity_panel::Msg::Toggle));
+        let _ = app.update(Message::AddBoard);
+        shot(&mut app, "new-board");
+        let _ = app.update(Message::EditChanged("Empty".into()));
+        let _ = app.update(Message::Start(crate::app::start::Msg::Choose(kanban_core::presets::Template::Empty)));
+        let _ = app.update(Message::CommitEdit);
+        shot(&mut app, "no-columns");
+        let _ = app.update(Message::Tab(BoardTab::Archive));
+        shot(&mut app, "no-archive");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        shot(&mut app, "no-page");
+        for (id, _) in app.boards.clone() {
+            let _ = app.update(Message::DeleteBoard(id));
+        }
+        shot(&mut app, "no-board");
+        let _ = app.update(Message::Start(crate::app::start::Msg::Open));
+        shot(&mut app, "no-board-open");
+        let _ = app.update(Message::Start(crate::app::start::Msg::Point(kanban_core::presets::Template::Week)));
+        shot(&mut app, "no-board-week");
     }
 }

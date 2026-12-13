@@ -3,9 +3,9 @@ use super::details::{self, Detail, diff, pencil};
 use super::docs::spans::{byte_range, offset_of, position_of};
 use super::{App, Message, Modal};
 use crate::code;
-use crate::theme::{self, MEDIUM, MONO, SEMIBOLD, SOFT, alpha, mix, resolve, tok, ts};
+use crate::theme::{self, MEDIUM, MONO, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::away::away;
-use crate::widgets::controls::{heading, round, round_in, small, tick_row, well};
+use crate::widgets::controls::{author_badge, heading, round, round_in, small, tick_row, well};
 use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::widget::text_editor::{self, Action, Binding, Content, Cursor, Edit, Motion};
@@ -732,18 +732,14 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
 
     let mut comments = column![(!card.comments.is_empty()).then(|| container(heading("Comments")).padding(inset))].spacing(8);
     for c in &card.comments {
-        let (who, color) = match c.author {
-            Author::User => ("You", resolve("slate")),
-            Author::Claude => ("Claude", theme::CLAUDE),
-        };
-        let badge = container(text(&who[..1]).size(ts(13.0)).font(SEMIBOLD).color(theme::on(color))).center(ts(30.0)).style(theme::dot(color));
+        let who = if c.author == Author::User { "You" } else { "Claude" };
         let words = column![text(format!("{who}, {}", ago(c.at))).size(ts(11.0)).color(SOFT), comment_view(s, &c.id, &c.text)].spacing(2);
         let bubble = container(words).padding([ts(7.0), ts(12.0)]).style(|_| container::Style {
             background: Some(mix(tok().dialog, tok().strip, 0.6).into()),
             border: iced::border::rounded(iced::border::radius(15).top_left(5)),
             ..Default::default()
         });
-        comments = comments.push(container(row![badge, bubble].spacing(10)).padding(inset));
+        comments = comments.push(container(row![author_badge(c.author), bubble].spacing(10)).padding(inset));
     }
     comments = comments.push(match typing(Piece::Comment) {
         Some(t) => typing_box(t, "Write a comment, then Enter", 13.0),

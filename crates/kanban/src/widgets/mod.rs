@@ -1,6 +1,7 @@
 pub mod away;
 pub mod color_picker;
 pub mod controls;
+pub mod floaters;
 pub mod fx;
 pub mod hold_scroll;
 pub mod icon_picker;

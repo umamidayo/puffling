@@ -1,7 +1,8 @@
 //! The Archive tab: archived cards, newest first, searchable, with Restore and Delete forever.
 use super::{App, Message};
 use crate::theme::{self, tok, SOFT, resolve, ts};
-use crate::widgets::controls::action;
+use super::filter_bar::clear_search;
+use crate::widgets::controls::{action, nothing};
 use crate::widgets::scroll::scroll;
 use iced::widget::{column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Padding};
@@ -52,8 +53,10 @@ impl App {
 pub fn view(app: &App) -> Element<'_, Message> {
     let list = rows(app);
     if list.is_empty() {
-        let empty = if app.ctx.as_ref().is_some_and(|c| c.archive.is_empty()) { "No archived cards" } else { "No archived cards match the search" };
-        return container(text(empty).size(ts(13.0)).color(tok().muted)).padding(24).into();
+        if app.ctx.as_ref().is_some_and(|c| c.archive.is_empty()) {
+            return nothing("No archived cards", None);
+        }
+        return nothing("No archived cards match", Some(clear_search(app)));
     }
     let mut col = column![].spacing(6).padding(Padding::ZERO.right(18));
     for a in list {
@@ -154,7 +157,7 @@ mod tests {
     fn switching_boards_returns_to_board_tab() {
         let (_d, mut app) = test_app();
         let _ = app.update(Message::Tab(BoardTab::Archive));
-        let _ = app.update(Message::AddBoard);
+        crate::app::tests::new_board(&mut app);
         assert_eq!(app.tab, BoardTab::Board);
     }
 }

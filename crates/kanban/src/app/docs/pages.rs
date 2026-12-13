@@ -3,7 +3,7 @@ use super::{Msg, RENAME_ID, editor, msg};
 use crate::app::{App, Message};
 use crate::icons;
 use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
-use crate::widgets::controls::{action, well};
+use crate::widgets::controls::{action, nothing, well};
 use crate::widgets::scroll::scroll;
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, Padding};
@@ -112,7 +112,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let body = column![title, column![slot, editor::view(app, e)]].spacing(10).max_width(860);
             scroll(scrollable(container(body).padding(Padding::ZERO.right(18).bottom(24))).auto_scroll(true).height(Fill).width(Fill))
         }
-        None => container(text("Pick or create a page").size(ts(13.0)).color(tok().muted)).padding(24).into(),
+        None => nothing("No page open", Some(action("plus", "New page").on_press(msg(Msg::New)).into())),
     };
     if app.docs_stacked() {
         let list = container(scroll(scrollable(container(list).padding(Padding::ZERO.right(18))).auto_scroll(true).width(Fill))).max_height(150);

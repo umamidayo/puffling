@@ -5,7 +5,7 @@ use crate::icons;
 use super::menus::MenuId;
 use super::anim::pop;
 use crate::widgets::away::away;
-use crate::widgets::controls::{SHAKE, round_in, shake, well};
+use crate::widgets::controls::{SHAKE, action, nothing, round_in, shake, tip, well};
 use crate::widgets::live::{glyph, live};
 use crate::widgets::popup::At;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, tok, SEMIBOLD, SOFT, mix, resolve, ts};
@@ -141,10 +141,10 @@ pub fn inner_card_width(cw: f32) -> f32 {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let Some(ctx) = &app.ctx else {
-        return container(text("No board open").color(tok().muted)).padding(24).into();
-    };
+    let Some(ctx) = &app.ctx else { return super::start::view(app) };
     let b = &ctx.board;
+    // A panel beside it brings its own gap.
+    let around = Padding::new(18.0).bottom(0).right(0).left(if app.side_width(false) > 0.0 { 8.0 } else { 18.0 });
     let dir = app.store.data_dir();
     let cw = card_width(b.layout.card_width);
     let now = Instant::now();
@@ -153,10 +153,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let on_board = app.tab == BoardTab::Board;
     if !on_board {
         let body = if app.tab == BoardTab::Docs { super::docs::pages::view(app) } else { super::archive_view::view(app) };
-        return column![top, body].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
+        return column![top, body].spacing(14).padding(around).into();
     }
 
+    let (shown, all) = shown_counts(app);
     let cols: Element<'_, Message> = match b.layout.swimlanes {
+        _ if app.editing == Editing::None && b.columns.is_empty() => {
+            let add = action("plus", "Add a column").main().on_press(Message::StartEdit(Editing::NewColumn { value: String::new() }));
+            container(nothing("No columns yet", Some(add.into()))).width((app.main_width() - 40.0).max(200.0)).into()
+        }
+        _ if app.editing == Editing::None && shown == 0 && all > 0 => {
+            container(nothing("No cards match", Some(super::filter_bar::clear_search(app)))).width((app.main_width() - 40.0).max(200.0)).into()
+        }
         Some(by) => lanes_view(app, b, by, cw, dir, now),
         None => match b.layout.mode {
             LayoutMode::Wrap => columns_rows(app, b, cw, dir, now),
@@ -177,7 +185,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .direction(direction)
         .width(Fill)
         .height(Fill));
-    column![top, board].spacing(18).padding(Padding::new(18.0).bottom(0).right(0)).into()
+    column![top, board].spacing(18).padding(around).into()
 }
 
 /// Columns per row in the Rows arrangement, kept to 2–6 whatever the file says.
@@ -572,7 +580,10 @@ fn add_card<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, li: Opti
 
 #[allow(clippy::too_many_arguments)]
 fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
-    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(add_card(app, b, ci, col, None, None));
+    let typing = matches!(&app.editing, Editing::NewCard { column_id, .. } if *column_id == col.id);
+    // The button under it is the one that helps.
+    let empty = (col.cards.is_empty() && !typing && app.drag.is_idle()).then(|| nothing("No cards yet", None));
+    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(empty).push(add_card(app, b, ci, col, None, None));
     container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), 0.0, dim)).into()
 }
 
@@ -633,7 +644,7 @@ fn add_column<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
     .on(open)
     .on_press_maybe((!open).then(|| Message::StartEdit(Editing::NewColumn { value: String::new() })));
     // The same parts open or closed, so the strip keeps its place while it opens.
-    let hint = container(text("Add a column").size(ts(12.0))).padding([4, 8]).style(theme::toast(false));
+    let hint = tip("Add a column");
     tooltip(strip, if open { container(Space::new()) } else { hint }, tooltip::Position::Bottom).into()
 }
 
@@ -688,7 +699,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     }
     if let Some(doc) = &card.linked_doc {
         let open = button(icons::ui("file-text", 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(super::docs::Msg::Open(doc.clone())));
-        right = right.push(tooltip(open, container(text(doc.as_str()).size(ts(12.0))).padding([4, 8]).style(theme::toast(false)), tooltip::Position::Top));
+        right = right.push(tooltip(open, tip(doc), tooltip::Position::Top));
     }
     if !card.comments.is_empty() {
         right = right.push(row![icons::ui("message-square", 11.0, SOFT), text(card.comments.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));

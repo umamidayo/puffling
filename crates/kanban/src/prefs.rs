@@ -133,6 +133,14 @@ impl NotifyPrefs {
     }
 }
 
+/// Where a panel beside the board is. Its width is kept while it is folded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PanelPrefs {
+    pub right: bool,
+    pub width: f32,
+    pub folded: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -148,6 +156,8 @@ pub struct Prefs {
     pub data_folder: Option<PathBuf>,
     pub sounds: SoundPrefs,
     pub notify: NotifyPrefs,
+    pub boards_panel: PanelPrefs,
+    pub activity_panel: PanelPrefs,
 }
 
 impl Default for Prefs {
@@ -162,6 +172,8 @@ impl Default for Prefs {
             data_folder: None,
             sounds: SoundPrefs::default(),
             notify: NotifyPrefs::default(),
+            boards_panel: PanelPrefs { right: false, width: 200.0, folded: false },
+            activity_panel: PanelPrefs { right: true, width: 340.0, folded: false },
         }
     }
 }

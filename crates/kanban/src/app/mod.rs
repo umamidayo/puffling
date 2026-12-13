@@ -11,12 +11,14 @@ pub mod connect;
 pub mod filter_bar;
 pub mod fit;
 pub mod menus;
+pub mod panels;
 pub mod top_bar;
 pub mod drag;
 pub mod keys;
 pub mod preferences;
 pub mod settings;
 pub mod sidebar;
+pub mod start;
 pub mod titlebar;
 pub mod reload;
 pub mod watch;
@@ -32,7 +34,7 @@ use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
 use crate::prefs::Prefs;
 use crate::widgets::{color_picker, icon_picker};
 use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
-use kanban_core::presets::Preset;
+use kanban_core::presets::Template;
 use kanban_core::store::{Store, StoreError};
 use anim::Anims;
 use drag::{Drag, Item, Outcome, Target};
@@ -52,6 +54,8 @@ pub enum Editing {
     /// `lane`: Some(lane key) when added from a swimlane cell; the new card gets that lane's value.
     NewCard { column_id: String, value: String, lane: Option<Option<String>> },
     NewColumn { value: String },
+    /// Named in the boards list; made when Enter is pressed.
+    NewBoard { value: String, template: Template },
 }
 
 impl Editing {
@@ -61,12 +65,13 @@ impl Editing {
             Editing::ColumnName { value, .. }
             | Editing::BoardName { value, .. }
             | Editing::NewCard { value, .. }
+            | Editing::NewBoard { value, .. }
             | Editing::NewColumn { value } => Some(value),
         }
     }
 }
 
-/// What the color and icon panel changes. Cards and the accent only have a color, boards only an icon.
+/// What the color and icon panel changes. Cards and the accent only have a color.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PickTarget {
     /// The app-wide accent (Preferences).
@@ -83,9 +88,7 @@ fn icon_uses(store: &Store, icon_ref: &str) -> usize {
     let is = |i: &Option<String>| i.as_deref() == Some(icon_ref);
     boards
         .iter()
-        .filter_map(|(id, _)| store.load_board(id).ok())
-        .map(|ctx| {
-            let b = ctx.board;
+        .map(|b| {
             let entries = [EntryKind::Type, EntryKind::Priority, EntryKind::Tag].iter().flat_map(|k| b.settings.list(*k).iter()).filter(|e| is(&e.icon)).count();
             usize::from(is(&b.icon)) + b.columns.iter().filter(|c| is(&c.icon)).count() + entries
         })
@@ -111,6 +114,8 @@ pub struct App {
     pub prefs_dir: PathBuf,
     /// (id, name) in sidebar order.
     pub boards: Vec<(String, String)>,
+    /// What the list shows of each board, by id.
+    pub glances: HashMap<String, sidebar::Glance>,
     pub current: Option<String>,
     pub ctx: Option<BoardCtx>,
     pub selected: Option<String>,
@@ -133,8 +138,8 @@ pub struct App {
     pub prefs: Prefs,
     /// The window's size; the layout follows it (`fit`).
     pub size: iced::Size,
-    /// The sidebar is open over the board (narrow windows only).
-    pub sidebar_open: bool,
+    pub panels: panels::Panels,
+    pub start: start::Start,
     /// The window is maximized (title bar shows "restore", resize edges hide).
     pub maximized: bool,
     /// The open menu: a right-click menu, a dropdown, or one of the top bar's.
@@ -234,8 +239,8 @@ pub enum Message {
     Alerts(alerts::Msg),
     /// A View menu choice (undoable, saved with the board).
     SetLayout(kanban_core::model::Layout),
-    /// Shows or hides the sidebar in a narrow window.
-    Sidebar(bool),
+    Panel(panels::Msg),
+    Start(start::Msg),
     ToggleLane(Option<String>),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
@@ -287,6 +292,8 @@ impl App {
         }
         let (mut app, _) = App::open(dir, self.prefs_dir.clone());
         app.modal = std::mem::take(&mut self.modal);
+        (app.size, app.maximized) = (self.size, self.maximized);
+        app.settle_panels(true);
         *self = app;
         self.check_due(jiff::ZonedDateTime::now().datetime());
         Ok(())
@@ -306,6 +313,7 @@ impl App {
             store,
             prefs_dir,
             boards: Vec::new(),
+            glances: HashMap::new(),
             current: None,
             ctx: None,
             selected: None,
@@ -322,7 +330,8 @@ impl App {
             modal: Modal::None,
             prefs,
             size: fit::DEFAULT,
-            sidebar_open: false,
+            panels: Default::default(),
+            start: Default::default(),
             maximized: false,
             menu: None,
             bar: Default::default(),
@@ -349,6 +358,7 @@ impl App {
         }
         app.select_fallback();
         app.start_alerts();
+        app.settle_panels(true);
         (app, Task::none())
     }
 
@@ -357,7 +367,8 @@ impl App {
     fn refresh_boards(&mut self) -> Option<Vec<String>> {
         match self.store.list_boards_lenient() {
             Ok((b, bad)) => {
-                self.boards = b;
+                self.glances = b.iter().map(|b| (b.id.clone(), sidebar::Glance::of(b))).collect();
+                self.boards = b.into_iter().map(|b| (b.id, b.name)).collect();
                 Some(bad)
             }
             Err(e) => {
@@ -367,7 +378,7 @@ impl App {
         }
     }
 
-    /// Select the first board, creating "My board" only when there truly is none.
+    /// Select the first board, or show the screen without one.
     fn select_fallback(&mut self) {
         let unreadable = match self.refresh_boards() {
             Some(bad) => bad,
@@ -378,16 +389,16 @@ impl App {
             let text = if n == 1 { "1 board couldn't be read and is hidden".to_string() } else { format!("{n} boards couldn't be read and are hidden") };
             self.toasts.push(text, None, true, Instant::now());
         }
-        if self.boards.is_empty() && unreadable.is_empty() {
-            match self.store.create_board("My board", Preset::Software) {
-                Ok(_) => {
-                    self.refresh_boards();
+        match self.boards.first().cloned() {
+            Some((id, _)) => self.select_board(id),
+            None => {
+                (self.ctx, self.current, self.selected, self.menu) = (None, None, None, None);
+                self.editing = Editing::None;
+                self.docs = Default::default();
+                if !matches!(self.modal, Modal::Preferences(_) | Modal::Connect(_)) {
+                    self.modal = Modal::None;
                 }
-                Err(e) => return self.error(e),
             }
-        }
-        if let Some((id, _)) = self.boards.first().cloned() {
-            self.select_board(id);
         }
     }
 
@@ -401,10 +412,15 @@ impl App {
                     let msg = format!("“{}” was damaged on disk; loaded the last good copy", ctx.board.name);
                     self.toasts.push(msg, None, true, Instant::now());
                 }
+                let row = |id: &str| self.boards.iter().position(|(b, _)| b == id);
+                if let Some((old, new)) = self.current.as_deref().and_then(row).zip(row(&id))
+                    && old != new
+                {
+                    self.anims.start_hop((new as f32 - old as f32) * (sidebar::ROW_H + sidebar::ROW_GAP), Instant::now());
+                }
                 self.set_ctx(ctx);
                 self.last_entry = self.newest_entry(&id);
                 self.current = Some(id);
-                self.sidebar_open = false;
                 self.selected = None;
                 self.editing = Editing::None;
                 self.filter = Default::default();
@@ -581,6 +597,9 @@ impl App {
         let cue = self.ctx.as_ref().filter(|c| c.board.id == board_id).and_then(|c| alerts::cue(&op, &c.board));
         let result = self.store.execute(board_id, op);
         self.reload();
+        if self.current.as_deref() != Some(board_id) {
+            self.refresh_boards();
+        }
         match result {
             Ok(entry) => {
                 self.alerts.cues.extend(cue);
@@ -671,7 +690,9 @@ impl App {
 
     /// Clicked away: keeps what was typed.
     fn leave_edit(&mut self) {
-        self.commit_edit();
+        if !matches!(self.editing, Editing::NewBoard { .. }) {
+            self.commit_edit();
+        }
         // Enter would have made the next blank card ready.
         self.editing = Editing::None;
     }
@@ -694,11 +715,16 @@ impl App {
         let editing = std::mem::take(&mut self.editing);
         let editing = match editing {
             Editing::NewCard { column_id, value, lane } if !value.trim().is_empty() => return self.add_blank(column_id, value, lane),
+            Editing::NewBoard { value, template } => {
+                let name = value.trim();
+                self.make_board(if name.is_empty() { start::first_name(template) } else { name }, template);
+                return;
+            }
             e => e,
         };
         let Some(board) = self.ctx.as_ref().map(|c| &c.board) else { return };
         let op = match editing {
-            Editing::None | Editing::NewCard { .. } => return,
+            Editing::None | Editing::NewCard { .. } | Editing::NewBoard { .. } => return,
             Editing::ColumnName { value, .. }
             | Editing::BoardName { value, .. }
             | Editing::NewColumn { value }
@@ -835,7 +861,12 @@ impl App {
             Modal::Picker { target, color, back, .. } => {
                 // A color still being dragged was only shown, not saved.
                 if color.is_some_and(|c| c.value() != c.saved) {
-                    if target == PickTarget::Accent { self.apply_look() } else { self.reload() }
+                    if target == PickTarget::Accent {
+                        self.apply_look();
+                    } else {
+                        self.reload();
+                        self.refresh_boards();
+                    }
                 }
                 back.map_or(Modal::None, |b| *b)
             }
@@ -848,24 +879,21 @@ impl App {
         let current = match (&target, &self.modal) {
             (PickTarget::Accent, _) => Some((self.prefs.accent.clone(), None)),
             (PickTarget::Card(id), _) => self.card(id).map(|c| (c.color.clone(), None)),
-            (PickTarget::Board(id), _) => self.board_icon(id).map(|i| (None, i)),
+            (PickTarget::Board(id), _) => self.board_look(id),
             (PickTarget::Column(id), _) => b.and_then(|b| b.columns.iter().find(|c| c.id == *id)).map(|c| (Some(c.color.clone()), c.icon.clone())),
             (PickTarget::Entry(kind, id), _) => b.and_then(|b| b.settings.list(*kind).iter().find(|e| e.id == *id)).map(|e| (Some(e.color.clone()), e.icon.clone())),
         };
         let Some((color, icon)) = current else { return };
-        let color = (!matches!(target, PickTarget::Board(_))).then(|| color_picker::State::new(color.as_deref()));
+        let color = Some(color_picker::State::new(color.as_deref()));
         let icon = matches!(target, PickTarget::Board(_) | PickTarget::Column(_) | PickTarget::Entry(..)).then(|| icon_picker::State::new(icons::list_custom(self.store.data_dir()), icon));
         self.menu = None;
         let back = self.take_back();
         self.modal = Modal::Picker { target, color, icon, back };
     }
 
-    /// The icon of board `id`, if there is such a board.
-    fn board_icon(&self, id: &str) -> Option<Option<String>> {
-        if let Some(c) = self.ctx.as_ref().filter(|c| c.board.id == id) {
-            return Some(c.board.icon.clone());
-        }
-        self.store.load_board(id).ok().map(|c| c.board.icon)
+    /// The color and icon chosen for board `id`, if there is such a board.
+    fn board_look(&self, id: &str) -> Option<(Option<String>, Option<String>)> {
+        self.store.load_board(id).ok().map(|c| (c.board.color, c.board.icon))
     }
 
     /// The open dialog, to come back to after a picker.
@@ -974,6 +1002,10 @@ impl App {
                 self.save_prefs();
                 return self.apply_look();
             }
+            (PickTarget::Board(id), color) => {
+                self.run_op_on(&id, Op::SetBoardColor { color });
+                return;
+            }
             (PickTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
             (PickTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
             (PickTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
@@ -984,6 +1016,11 @@ impl App {
 
     /// Shows a color where it will go, without saving it (dragging in the color square).
     fn show_color(&mut self, target: &PickTarget, value: Option<&str>) {
+        if let (PickTarget::Board(id), Some(v)) = (target, value)
+            && let Some(g) = self.glances.get_mut(id)
+        {
+            g.color = v.into();
+        }
         let Some(b) = self.ctx.as_mut().map(|c| &mut c.board) else {
             if *target == PickTarget::Accent {
                 theme::apply(self.prefs.theme, value.map(theme::resolve), self.prefs.text_size);
@@ -1092,22 +1129,24 @@ impl App {
     }
 
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
-        let b = &self.ctx.as_ref()?.board;
+        // Preferences and Connect open without a board too.
+        let b = self.ctx.as_ref().map(|c| &c.board);
         // Scrolls when the window is too low for all of it.
         let low = |e| crate::widgets::scroll::scroll(iced::widget::scrollable(e).id("dialog-scroll").auto_scroll(true));
         let dialog = match &self.modal {
             Modal::None => return None,
-            Modal::CardEditor(s) => container(card_editor::view(self, s, b)).width(card_editor::WIDTH),
+            Modal::CardEditor(s) => container(card_editor::view(self, s, b?)).width(card_editor::WIDTH),
             Modal::Picker { target, color, icon, .. } => {
                 let clear = match target {
                     PickTarget::Card(_) => Some("No color"),
                     PickTarget::Accent => Some("The theme's own"),
+                    PickTarget::Board(_) => Some("Automatic"),
                     _ => None,
                 };
                 let halves = row![].push(color.as_ref().map(|c| color_picker::view(c, &self.prefs.recent_colors, clear))).push(icon.as_ref().map(|i| icon_picker::view(i, self.store.data_dir())));
                 container(low(container(halves.spacing(26).wrap().vertical_spacing(18)).padding(22).into()))
             }
-            Modal::Settings(s) => container(settings::view(self, s, b)).max_height(720.0),
+            Modal::Settings(s) => container(settings::view(self, s, b?)).max_height(720.0),
             Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
             Modal::Preferences(s) => container(low(preferences::view(self, s))),
         };
@@ -1138,6 +1177,7 @@ impl App {
         }
         self.log = self.activity(&ctx.board.id);
         self.log_undoable = activity_panel::undoable_ids(&self.log);
+        self.glances.insert(ctx.board.id.clone(), sidebar::Glance::of(&ctx.board));
         self.ctx = Some(ctx);
         self.drop_stale_menu();
         self.prune_filter();
@@ -1224,6 +1264,9 @@ impl App {
         if self.tab != BoardTab::Board && matches!(action, Action::Select(_) | Action::Move(_) | Action::Edit | Action::New | Action::Delete) {
             return Task::none();
         }
+        if self.ctx.is_none() && action != Action::Escape {
+            return Task::none();
+        }
         match action {
             Action::Select(d) => self.select_dir(d),
             Action::Move(d) => self.move_dir(d),
@@ -1260,8 +1303,11 @@ impl App {
                 } else if self.stop_typing() {
                 } else if !matches!(self.modal, Modal::None) {
                     self.close_modal();
-                } else if self.sidebar_open {
-                    self.sidebar_open = false;
+                } else if self.start.open {
+                    return self.start_msg(start::Msg::Close);
+                } else if matches!(self.editing, Editing::BoardName { .. } | Editing::NewBoard { .. }) {
+                    self.editing = Editing::None;
+                } else if self.close_peek() {
                 } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some() || e.slash.is_some()) {
                     self.docs.rename = None;
                     self.docs.delete_ask = None;
@@ -1293,6 +1339,7 @@ impl App {
             self.disk_reload();
         }
         self.stop_stale_audio();
+        self.settle_panels(false);
         Task::batch([task, self.load_media(), self.flush_alerts()])
     }
 
@@ -1331,15 +1378,9 @@ impl App {
                 self.search_focused = true;
                 self.filter.text = (!v.is_empty()).then_some(v);
             }
-            Message::AddBoard => match self.store.create_board("New board", Preset::Software) {
-                Ok(id) => {
-                    self.refresh_boards();
-                    self.select_board(id.clone());
-                    self.editing = Editing::BoardName { board_id: id, value: "New board".into() };
-                    return iced::widget::operation::focus(board_view::EDIT_ID);
-                }
-                Err(e) => self.error(e),
-            },
+            Message::AddBoard => return self.start_edit(Editing::NewBoard { value: String::new(), template: Template::default() }),
+            Message::Panel(m) => return self.panel_msg(m),
+            Message::Start(m) => return self.start_msg(m),
             Message::DeleteBoard(id) => {
                 match self.store.delete_board(&id) {
                     Ok(entry) => {
@@ -1401,8 +1442,22 @@ impl App {
                 self.card_heights.insert(id, h);
             }
             Message::RawKey(key, mods) => {
-                if !self.drag.is_idle() {
+                if !self.drag.is_idle() || self.panels.busy() {
                     return Task::none();
+                }
+                if self.ctx.is_none()
+                    && matches!(self.modal, Modal::None)
+                    && !self.text_focused()
+                    && let keyboard::Key::Named(key) = key
+                {
+                    use keyboard::key::Named;
+                    return match key {
+                        Named::Enter if self.start.open => self.start_msg(start::Msg::MakeLit),
+                        Named::Enter => self.start_msg(start::Msg::Open),
+                        Named::ArrowLeft | Named::ArrowRight if self.start.open => self.start_msg(start::Msg::Step(key == Named::ArrowRight)),
+                        Named::Escape => self.update(Message::Key(Action::Escape)),
+                        _ => Task::none(),
+                    };
                 }
                 if let Modal::CardEditor(s) = &self.modal
                     && self.menu.is_none()
@@ -1442,10 +1497,8 @@ impl App {
             Message::Window(titlebar::Msg::Maximized(m)) => self.maximized = m,
             Message::Window(m @ titlebar::Msg::Resized(size)) => {
                 self.size = size;
-                self.sidebar_open &= self.narrow();
                 return titlebar::task(m);
             }
-            Message::Sidebar(open) => self.sidebar_open = open,
             Message::Window(titlebar::Msg::Close) => {
                 if self.leave_doc() {
                     return titlebar::task(titlebar::Msg::Close);
@@ -1521,6 +1574,15 @@ impl App {
                 _ => None,
             }));
         }
+        if self.panels.busy() {
+            subs.push(iced::event::listen_with(|event, _, _| match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::Panel(panels::Msg::Move(position))),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::Panel(panels::Msg::Release)),
+                Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. })
+                | Event::Window(window::Event::Unfocused) => Some(Message::Panel(panels::Msg::Cancel)),
+                _ => None,
+            }));
+        }
         // Right-click menus open at the pointer, so track it only while over something right-clickable.
         if self.drag.is_idle() && self.hovered.is_some() {
             subs.push(iced::event::listen_with(|event, _, _| match event {
@@ -1532,26 +1594,20 @@ impl App {
         subs.push(crate::winnotify::clicks().map(|t| Message::Alerts(alerts::Msg::Clicked(t))));
         subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
         subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
-        if self.anims.is_animating(Instant::now()) {
+        let now = Instant::now();
+        if self.anims.is_animating(now) || self.panels.is_animating(now) || self.start.is_animating(now) {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         Subscription::batch(subs)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        // Both sides keep their place in the row when they move over the board: the search box in between keeps its focus.
-        let side = if self.narrow() { Space::new().into() } else { sidebar::view(self) };
-        let (beside, over) = if self.activity_over() { (None, activity_panel::view(self)) } else { (activity_panel::view(self), None) };
-        let main = row![side, container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)].push(beside);
-        let mut layers = stack![column![titlebar::view(self.maximized), main]];
-        let below_title = |e| column![Space::new().height(titlebar::HEIGHT), e];
-        if let Some(panel) = over {
-            layers = layers.push(below_title(container(opaque(panel)).align_right(Fill)));
-        }
-        if self.drawer() {
-            let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::Sidebar(false));
-            layers = layers.push(below_title(container(stack![scrim, opaque(sidebar::view(self))])));
-        }
+        // Another board slides in from the direction it has in the list.
+        let left = self.anims.hop(Instant::now()).1;
+        let board = crate::widgets::live::live(board_view::view(self), |_, _| {}).shift(move |_| Vector::new(0.0, 26.0 * left)).veil(theme::alpha(theme::tok().bg, left.abs()));
+        let mut layers = stack![column![titlebar::view(self.maximized), self.beside(board.into())]];
+        // Always there, like the menu's layer below.
+        layers = layers.push(self.floating_panel().unwrap_or_else(|| Space::new().into()));
         if let Some(modal) = self.modal_layer() {
             layers = layers.push(modal);
         }
@@ -1588,9 +1644,8 @@ impl App {
             }
             Item::Board { id, .. } => {
                 let (id, name) = self.boards.iter().find(|(b, _)| b == id)?;
-                let w = sidebar::WIDTH - 24.0;
-                let content = container(sidebar::row_content(self, id, name, false)).padding([0, 8]).height(sidebar::ROW_H).align_y(Alignment::Center);
-                (container(content).width(w).style(theme::lifted).into(), w)
+                let w = self.open_width(panels::Which::Boards) - 10.0;
+                (container(sidebar::board_row(self, id, name, false, false)).width(w).style(theme::lifted).into(), w)
             }
         };
         let grab = Vector::new(width / 2.0, 18.0);
@@ -1622,8 +1677,14 @@ pub(crate) mod tests {
 
     pub fn test_app() -> (tempfile::TempDir, App) {
         let d = tempfile::tempdir().unwrap();
-        let app = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
+        let mut app = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
+        app.make_board("My board", Template::Simple).unwrap();
         (d, app)
+    }
+    /// Makes another board and opens it.
+    pub fn new_board(app: &mut App) {
+        let _ = app.update(Message::AddBoard);
+        let _ = app.update(Message::CommitEdit);
     }
     pub fn board(app: &App) -> &kanban_core::model::Board {
         &app.ctx.as_ref().unwrap().board
@@ -1710,7 +1771,7 @@ pub(crate) mod tests {
     fn filter_cleared_on_board_switch() {
         let (_d, mut app) = test_app();
         let _ = app.update(Message::SearchChanged("x".into()));
-        let _ = app.update(Message::AddBoard);
+        new_board(&mut app);
         assert!(!app.filter.is_active());
     }
 
@@ -1755,7 +1816,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::ToggleLane(None));
         assert!(app.lane_collapsed(&None));
         assert!(!app.lane_collapsed(&Some("other".into())));
-        let _ = app.update(Message::AddBoard);
+        new_board(&mut app);
         assert!(!app.lane_collapsed(&None), "collapse is per board");
         app.select_board(first);
         assert!(app.lane_collapsed(&None));
@@ -1904,7 +1965,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::SetWip(col, Some(1)));
         add_card(&mut app, 0, "a");
         add_card(&mut app, 0, "b");
-        let _ = app.update(Message::AddBoard);
+        new_board(&mut app);
         let n = app.toasts.items.len();
         app.select_board(first);
         assert_eq!(app.toasts.items.len(), n);
@@ -1936,8 +1997,7 @@ pub(crate) mod tests {
     fn board_drag_reorders_and_undoes() {
         let (_d, mut app) = test_app();
         let first = app.boards[0].0.clone();
-        let _ = app.update(Message::AddBoard);
-        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
+        new_board(&mut app);
         drag(&mut app, drag::Item::Board { id: first.clone(), from_idx: 0 }, drag::Event::HoverBoard { idx: 1, y: 30.0, height: 32.0 });
         assert_eq!(app.boards[1].0, first);
         let toast = app.toasts.items.last().unwrap().id;
@@ -1954,14 +2014,6 @@ pub(crate) mod tests {
         let _ = app.update(Message::CursorMoved(iced::Point::new(30.0, 0.0)));
         let _ = app.update(Message::Drag(drag::Event::Cancel));
         assert!(app.drag.is_idle());
-    }
-
-    #[test]
-    fn boot_creates_first_board() {
-        let (_d, app) = test_app();
-        assert_eq!(app.boards.len(), 1);
-        assert_eq!(app.boards[0].1, "My board");
-        assert!(app.ctx.is_some());
     }
 
     #[test]
@@ -2084,7 +2136,7 @@ pub(crate) mod tests {
     fn deleted_board_falls_back_to_first() {
         let (_d, mut app) = test_app();
         let first = app.current.clone().unwrap();
-        let _ = app.update(Message::AddBoard);
+        new_board(&mut app);
         let second = app.current.clone().unwrap();
         assert_ne!(first, second);
         let _ = app.update(Message::DeleteBoard(second));
@@ -2094,21 +2146,38 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn delete_last_board_creates_my_board() {
+    fn deleting_the_last_board_shows_no_board_and_undo_brings_it_back() {
         let (_d, mut app) = test_app();
         let only = app.current.clone().unwrap();
         let _ = app.update(Message::DeleteBoard(only.clone()));
-        assert_eq!(app.boards.len(), 1);
-        assert_eq!(app.boards[0].1, "My board");
-        assert_ne!(app.current.as_deref(), Some(only.as_str()));
+        assert!(app.boards.is_empty() && app.ctx.is_none() && app.current.is_none());
+        let _ = app.view();
+        let toast = app.toasts.items.last().unwrap().id;
+        let _ = app.update(Message::UndoToast(toast));
+        assert_eq!(app.current, Some(only));
     }
 
     #[test]
-    fn add_board_starts_rename() {
+    fn a_board_gets_a_color_and_goes_back_to_its_own() {
         let (_d, mut app) = test_app();
-        let _ = app.update(Message::AddBoard);
-        assert_eq!(app.boards.len(), 2);
-        assert!(matches!(app.editing, Editing::BoardName { .. }));
+        let id = app.current.clone().unwrap();
+        let own = app.glances[&id].color.clone();
+        let _ = app.update(Message::OpenPicker(PickTarget::Board(id.clone())));
+        let other = *PALETTE.iter().find(|c| **c != own).unwrap();
+        let _ = app.update(Message::Color(color_picker::Msg::Palette(other)));
+        assert_eq!((app.glances[&id].color.as_str(), board(&app).color.as_deref()), (other, Some(other)));
+        let _ = app.update(Message::Color(color_picker::Msg::Clear));
+        assert_eq!((app.glances[&id].color.as_str(), board(&app).color.as_deref()), (own.as_str(), None));
+    }
+
+    #[test]
+    fn the_list_counts_the_cards() {
+        let (_d, mut app) = test_app();
+        let id = app.current.clone().unwrap();
+        assert_eq!(app.glances[&id].note, "No cards yet");
+        add_card(&mut app, 0, "a");
+        add_card(&mut app, 2, "b");
+        assert_eq!(app.glances[&id].note, "1 to do, 1 done");
     }
 
     #[test]
@@ -2228,6 +2297,7 @@ fn seed_demo() {
     use kanban_core::ops::CardPatch;
     let dir = PathBuf::from(std::env::var("KANBAN_SEED_DIR").expect("set KANBAN_SEED_DIR"));
     let (mut app, _) = App::open(dir.clone(), dir);
+    app.make_board("My board", Template::Simple).unwrap();
     let s = app.ctx.as_ref().unwrap().board.settings.clone();
     let titles = [
         ["Set up CI", "Write README", "Pick icon set", "Plan stage 3"],
@@ -2256,22 +2326,20 @@ fn seed_demo() {
     }
     let col = app.ctx.as_ref().unwrap().board.columns[1].id.clone();
     app.run_op(Op::UpdateColumn { column_id: col, patch: ColumnPatch { wip_limit: Some(Some(4)), ..Default::default() } });
-    app.store.create_board("Personal", Preset::Personal).unwrap();
-
+    app.store.create_from("Personal", Template::Week).unwrap();
 }
 
 /// Final review fixes.
 #[cfg(test)]
 mod review_fixes {
-    use super::tests::{add_card, board, test_app};
+    use super::tests::{add_card, board, new_board, test_app};
     use super::*;
 
     #[test]
     fn unreadable_board_is_skipped_not_replaced() {
-        let d = tempfile::tempdir().unwrap();
-        let mut app = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
+        let (d, mut app) = test_app();
         let first = app.current.clone().unwrap();
-        let _ = app.update(Message::AddBoard);
+        new_board(&mut app);
         let second = app.current.clone().unwrap();
         for f in std::fs::read_dir(app.store.board_dir(&first)).unwrap().flatten() {
             if f.file_name().to_string_lossy().starts_with("board.json") {

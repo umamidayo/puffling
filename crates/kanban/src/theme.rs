@@ -191,10 +191,6 @@ fn border(color: Color, width: f32, radius: f32) -> Border {
     Border { color, width, radius: radius.into() }
 }
 
-pub fn sidebar(_: &Theme) -> container::Style {
-    container::Style { background: Some(tok().side.into()), text_color: Some(tok().text), ..Default::default() }
-}
-
 pub fn main_area(_: &Theme) -> container::Style {
     container::Style { background: Some(tok().bg.into()), text_color: Some(tok().text), ..Default::default() }
 }
@@ -286,19 +282,6 @@ pub fn toast(error: bool) -> impl Fn(&Theme) -> container::Style {
         shadow: shadow(0.45, 8.0, 24.0),
         text_color: Some(tok().text),
         snap: true,
-    }
-}
-
-/// A sidebar row: highlighted when it is the open board, faintly when hovered.
-pub fn side_row(selected: bool, hovered: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        let t = tok();
-        let bg = match (selected, hovered) {
-            (true, _) => Some(accent_soft().into()),
-            (false, true) => Some(mix(t.side, t.text, 0.05).into()),
-            _ => None,
-        };
-        container::Style { background: bg, text_color: Some(if selected { t.text } else { SOFT }), border: round(14.0), ..Default::default() }
     }
 }
 

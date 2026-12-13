@@ -1,14 +1,15 @@
 //! The Activity panel: every change by you or Claude, newest first, each with Undo.
+use super::panels::{Which, head};
 use super::{App, BoardTab, Message};
-use crate::theme::{self, tok, SEMIBOLD, SOFT, ts};
+use crate::theme::{self, tok, SEMIBOLD, ts};
+use crate::widgets::controls::{author_badge, round};
 use crate::widgets::scroll::scroll;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text};
-use iced::{Alignment, Element, Fill, mouse};
+use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text};
+use iced::{Alignment, Element, Fill, Padding, mouse};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::model::Author;
 use std::time::Instant;
 
-pub const WIDTH: f32 = 340.0;
 /// shortcut: only the newest entries are listed; page through older ones if someone needs them.
 pub const SHOWN: usize = 300;
 
@@ -43,10 +44,7 @@ pub fn undoable_ids(log: &[ActivityEntry]) -> std::collections::HashSet<String> 
 impl App {
     pub(super) fn activity_msg(&mut self, m: Msg) {
         match m {
-            Msg::Toggle => {
-                self.activity_open = !self.activity_open;
-                self.anims.set_panel(self.activity_open, Instant::now());
-            }
+            Msg::Toggle => self.activity_open = !self.activity_open,
             Msg::Undo(entry) => {
                 if let Some(b) = self.current.clone() {
                     self.undo_entry(b, entry);
@@ -72,22 +70,18 @@ impl App {
     }
 }
 
-/// The panel at its current (sliding) width; `None` when fully closed.
-pub fn view(app: &App) -> Option<Element<'_, Message>> {
-    let w = app.anims.panel_width(WIDTH, Instant::now());
-    if w < 0.5 {
-        return None;
+pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
+    let close = round("x", Some(msg(Msg::Toggle)));
+    let head = column![Space::new().height(6), head(app, Which::Activity, "activity", "Activity", strip, Some(close))];
+    if strip {
+        let latest = rows(app).into_iter().take(24).map(|e| author_badge(e.by).into());
+        return head.push(container(column(latest).spacing(8)).center_x(Fill).padding([8, 0]).height(Fill).clip(true)).into();
     }
     let undo_label = last_undoable(app).map(|e| format!("Undo: {}", e.text));
     let undo = button(text(undo_label.clone().unwrap_or_else(|| "Nothing to undo".into())).size(ts(12.0)))
         .padding([4, 10])
         .style(theme::button_ghost)
         .on_press_maybe(undo_label.map(|_| msg(Msg::UndoLast)));
-    let head = row![
-        text("Activity").size(ts(15.0)).font(SEMIBOLD).width(Fill),
-        button(crate::icons::ui("x", 15.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(Msg::Toggle)),
-    ]
-    .align_y(Alignment::Center);
 
     let mut list = column![].spacing(4);
     for e in rows(app) {
@@ -101,7 +95,7 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
         ]
         .spacing(2)
         .width(Fill);
-        let mut r = row![line].spacing(6).align_y(Alignment::Center);
+        let mut r = row![author_badge(e.by), line].spacing(10).align_y(Alignment::Center);
         if app.log_undoable.contains(&e.id) {
             r = r.push(button(text("Undo").size(ts(11.0))).padding([2, 8]).style(theme::button_ghost).on_press(msg(Msg::Undo(e.id.clone()))));
         }
@@ -114,8 +108,8 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
     if app.log.len() > SHOWN {
         list = list.push(text("Older entries are in activity.jsonl").size(ts(11.0)).color(tok().muted));
     }
-    let body = column![head, undo, scroll(scrollable(list).auto_scroll(true).height(Fill))].spacing(10).padding([16, 14]);
-    Some(container(container(body).width(WIDTH)).width(w).height(Fill).clip(true).style(theme::sidebar).into())
+    let list = scroll(scrollable(container(list).padding(Padding::ZERO.right(10))).auto_scroll(true).height(Fill));
+    head.push(column![undo, list].spacing(8).padding(Padding::new(10.0).top(4))).into()
 }
 
 #[cfg(test)]

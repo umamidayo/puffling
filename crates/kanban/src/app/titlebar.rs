@@ -175,7 +175,7 @@ pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
         control(if maximized { "copy" } else { "square" }, Msg::ToggleMaximize, false),
         control("x", Msg::Close, true),
     ];
-    container(bar).width(Fill).height(HEIGHT).style(theme::sidebar).into()
+    container(bar).width(Fill).height(HEIGHT).style(theme::main_area).into()
 }
 
 #[cfg(test)]

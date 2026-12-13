@@ -197,7 +197,7 @@ mod tests {
                 columns[col].cards.push(c);
             }
         }
-        Board { id: "b".into(), name: "B".into(), icon: None, settings: Preset::Simple.settings(), layout: Layout::default(), columns }
+        Board { id: "b".into(), name: "B".into(), icon: None, color: None, settings: Preset::Simple.settings(), layout: Layout::default(), columns }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! The board's filters: priority, type, tag, due date and "Touched by Claude" (shown as the Filter menu).
-use super::App;
+use super::{App, Message};
+use crate::widgets::controls::action;
+use iced::Element;
 use kanban_core::model::{Entry, Settings};
 use kanban_core::search::{DueFilter, Filter};
 
@@ -12,6 +14,8 @@ pub enum Msg {
     Due(DueFilter),
     Claude,
     Clear,
+    /// The search too.
+    ClearAll,
 }
 
 fn toggle(list: &mut Vec<Option<String>>, v: Option<String>) {
@@ -36,6 +40,11 @@ pub fn prune(f: &mut Filter, settings: &Settings) {
     keep(&mut f.tags, &settings.tags);
 }
 
+/// The button that brings back what the search and the filters hide.
+pub fn clear_search<'a>(app: &App) -> Element<'a, Message> {
+    action("x", if active_count(&app.filter) > 0 { "Clear filters" } else { "Clear search" }).on_press(Message::Filter(Msg::ClearAll)).into()
+}
+
 impl App {
     pub(super) fn filter_msg(&mut self, m: Msg) {
         let f = &mut self.filter;
@@ -46,6 +55,10 @@ impl App {
             Msg::Due(d) => f.due = (f.due != Some(d)).then_some(d),
             Msg::Claude => f.touched_by_claude = !f.touched_by_claude,
             Msg::Clear => *f = Filter { text: f.text.take(), ..Default::default() },
+            Msg::ClearAll => {
+                *f = Filter::default();
+                self.search_focused = false;
+            }
         }
     }
 }

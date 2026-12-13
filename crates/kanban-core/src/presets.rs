@@ -48,9 +48,59 @@ impl Preset {
     }
 }
 
+/// What a new board can start as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Template {
+    Empty,
+    #[default]
+    Simple,
+    Bugs,
+    Week,
+    Ideas,
+}
+
+impl Template {
+    pub const ALL: [Template; 5] = [Template::Empty, Template::Simple, Template::Bugs, Template::Week, Template::Ideas];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Template::Empty => "Empty board",
+            Template::Simple => "Simple board",
+            Template::Bugs => "Bug list",
+            Template::Week => "Week plan",
+            Template::Ideas => "Ideas",
+        }
+    }
+
+    /// What its types and priorities are.
+    pub fn preset(self) -> Preset {
+        match self {
+            Template::Empty | Template::Simple | Template::Bugs => Preset::Software,
+            Template::Week => Preset::Personal,
+            Template::Ideas => Preset::Simple,
+        }
+    }
+
+    /// (name, color); the last column is where finished cards go.
+    pub fn columns(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Template::Empty => &[],
+            Template::Simple => &[("To do", "blue"), ("Doing", "yellow"), ("Done", "green")],
+            Template::Bugs => &[("New", "red"), ("Fixing", "yellow"), ("Fixed", "green")],
+            Template::Week => &[("Mon", "violet"), ("Tue", "blue"), ("Wed", "cyan"), ("Thu", "yellow"), ("Fri", "orange"), ("Done", "green")],
+            Template::Ideas => &[("Maybe", "pink"), ("Next", "violet"), ("Building", "yellow"), ("Done", "green")],
+        }
+    }
+}
+
 /// Columns a new board starts with.
 pub fn default_columns() -> Vec<Column> {
-    [("To Do", "blue"), ("Doing", "yellow"), ("Done", "green")]
+    columns(Template::Simple)
+}
+
+/// Fresh ids on every call.
+pub fn columns(t: Template) -> Vec<Column> {
+    t.columns()
         .iter()
         .map(|(name, color)| Column {
             id: new_id(),
@@ -90,6 +140,6 @@ mod tests {
 
     #[test]
     fn default_columns_are_todo_doing_done() {
-        assert_eq!(default_columns().iter().map(|c| &*c.name).collect::<Vec<_>>(), ["To Do", "Doing", "Done"]);
+        assert_eq!(default_columns().iter().map(|c| &*c.name).collect::<Vec<_>>(), ["To do", "Doing", "Done"]);
     }
 }

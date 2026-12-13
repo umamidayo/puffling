@@ -65,7 +65,7 @@ impl App {
 }
 
 /// The three-dot button with its tools (board tools only on the Board tab).
-fn tools(app: &App) -> Element<'_, Message> {
+pub fn tools(app: &App) -> Element<'_, Message> {
     let open = app.bar_open();
     let count = super::filter_bar::active_count(&app.filter);
     let on_board = app.tab == BoardTab::Board && app.ctx.is_some();
@@ -116,9 +116,6 @@ pub fn view<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
     let dir = app.store.data_dir();
     let d = ts(38.0);
     let mut left = row![].spacing(8).align_y(Alignment::Center).height(d);
-    if app.narrow() {
-        left = left.push(container(crate::widgets::controls::round_in("menu", theme::SOFT, 34.0, Some(Message::Sidebar(true)))).id("menu"));
-    }
     let icon = icons::view(b.icon.as_deref(), dir, 20.0, tok().text).unwrap_or_else(|| icons::ui("image-plus", 18.0, tok().muted));
     left = left.push(button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenPicker(PickTarget::Board(b.id.clone()))));
     let place = |t: BoardTab, icon, name: &str, n: usize| Place { icon, name: if n > 0 { format!("{name} {n}") } else { name.into() }, on: app.tab == t, press: Message::Tab(t) };

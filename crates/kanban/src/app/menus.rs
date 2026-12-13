@@ -177,7 +177,7 @@ impl App {
         let Some((_, name)) = self.boards.iter().find(|(b, _)| b == id) else { return Vec::new() };
         vec![
             item("Rename", "pencil", Message::StartEdit(Editing::BoardName { board_id: id.into(), value: name.clone() })),
-            item("Icon", "image-plus", Message::OpenPicker(super::PickTarget::Board(id.into()))),
+            item("Color and icon", "palette", Message::OpenPicker(super::PickTarget::Board(id.into()))),
             item("Delete board", "trash-2", Message::DeleteBoard(id.into())).danger(),
         ]
     }

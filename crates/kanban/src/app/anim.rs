@@ -12,7 +12,9 @@ const FADE_IN: Duration = Duration::from_millis(180);
 const WASH: Duration = Duration::from_millis(2600);
 /// A card just added pops.
 const POP: Duration = Duration::from_millis(190);
-const PANEL: Duration = Duration::from_millis(180);
+/// Opening another board: the light in the list glides to it, and the board slides in.
+const HOP: Duration = Duration::from_millis(200);
+const SLIDE: Duration = Duration::from_millis(170);
 
 thread_local! {
     static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -36,6 +38,50 @@ pub fn motion(at: bool, ms: u64) -> Animation<bool> {
 pub fn pop(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0) - 1.0;
     1.0 + 2.7 * t * t * t + 1.7 * t * t
+}
+
+/// A number on its way to another, slowing down as it arrives.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Glide {
+    from: f32,
+    to: f32,
+    start: Option<Instant>,
+    ms: u64,
+}
+
+impl Glide {
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    pub fn at(&self, now: Instant) -> f32 {
+        self.from + (self.to - self.from) * self.start.map_or(1.0, |s| out(now, s, Duration::from_millis(self.ms)))
+    }
+
+    /// Sets off to `to` from where it is now; with 0 ms it is there at once.
+    pub fn go(&mut self, to: f32, ms: u64, now: Instant) {
+        if to == self.to && ms > 0 {
+            return;
+        }
+        self.from = self.at(now);
+        (self.to, self.ms) = (to, ms);
+        self.start = (ms > 0 && on()).then_some(now);
+    }
+
+    /// Changes where it is going without starting again.
+    pub fn steer(&mut self, to: f32) {
+        self.to = to;
+    }
+
+    pub fn is_animating(&self, now: Instant) -> bool {
+        self.start.is_some_and(|s| now.saturating_duration_since(s).as_millis() < u128::from(self.ms))
+    }
+}
+
+/// How far something that began at `start` has come, 0 to 1, slowing down.
+fn out(now: Instant, start: Instant, lasts: Duration) -> f32 {
+    let t = (now.saturating_duration_since(start).as_secs_f32() / lasts.as_secs_f32().max(0.001)).min(1.0);
+    1.0 - (1.0 - t).powi(3)
 }
 
 /// Why a card looks different for a moment.
@@ -64,7 +110,8 @@ pub struct Anims {
     closing: Option<(Target, Animation<bool>)>,
     settle: Option<(String, Animation<bool>)>,
     moments: Vec<(String, Moment, Instant)>,
-    panel: Option<Animation<bool>>,
+    /// The distance in the list between the board that was open and the one that is now.
+    hop: Option<(f32, Instant)>,
     /// Off: everything jumps to its end state (Preferences, stage 5).
     pub enabled: bool,
 }
@@ -82,7 +129,7 @@ impl Moment {
 
 impl Default for Anims {
     fn default() -> Self {
-        Anims { slot: None, closing: None, settle: None, moments: Vec::new(), panel: None, enabled: true }
+        Anims { slot: None, closing: None, settle: None, moments: Vec::new(), hop: None, enabled: true }
     }
 }
 
@@ -168,22 +215,19 @@ impl Anims {
         }
     }
 
-    /// Slide the Activity panel in or out.
-    pub fn set_panel(&mut self, open: bool, now: Instant) {
-        let a = match self.panel.take() {
-            Some(a) => a.go(open, now),
-            None => self.anim(PANEL).go(open, now),
-        };
-        self.panel = Some(a);
+    /// Another board was opened, whose row is `down` pixels below (or, negative, above) the last one's.
+    pub fn start_hop(&mut self, down: f32, now: Instant) {
+        self.hop = self.enabled.then_some((down, now));
     }
 
-    /// The panel's current width, sliding between 0 and `full`.
-    pub fn panel_width(&self, full: f32, now: Instant) -> f32 {
-        self.panel.as_ref().map_or(0.0, |a| a.interpolate(0.0, full, now))
+    /// How far the list's light still is from the open board's row, and how much of the board's way in is
+    /// left (1 to 0, negative when it comes from above).
+    pub fn hop(&self, now: Instant) -> (f32, f32) {
+        self.hop.map_or((0.0, 0.0), |(down, at)| (-down * (1.0 - out(now, at, HOP)), down.signum() * (1.0 - out(now, at, SLIDE))))
     }
 
     pub fn is_animating(&self, now: Instant) -> bool {
-        self.panel.as_ref().is_some_and(|a| a.is_animating(now))
+        self.hop.is_some_and(|h| now.saturating_duration_since(h.1) < HOP)
             || self.slot.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.closing.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.settle.as_ref().is_some_and(|s| s.1.is_animating(now))
@@ -266,6 +310,21 @@ mod tests {
         assert!(a.is_animating(t0 + MS(2000)));
         assert_eq!(a.seen("c", t0 + MS(2600)), Seen::default());
         assert!(!a.is_animating(t0 + MS(2600)));
+    }
+
+    #[test]
+    fn a_glide_turns_around_where_it_is() {
+        let t0 = Instant::now();
+        let mut g = Glide::default();
+        g.go(100.0, 190, t0);
+        let mid = g.at(t0 + MS(60));
+        assert!(mid > 10.0 && mid < 100.0 && g.is_animating(t0 + MS(60)), "{mid}");
+        g.go(0.0, 190, t0 + MS(60));
+        assert!((g.at(t0 + MS(60)) - mid).abs() < 0.01);
+        assert_eq!(g.at(t0 + MS(260)), 0.0);
+        assert!(!g.is_animating(t0 + MS(260)));
+        g.go(50.0, 0, t0);
+        assert_eq!(g.at(t0), 50.0);
     }
 
     #[test]
