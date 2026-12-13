@@ -60,7 +60,7 @@ fn live(db: &Connection, board: &str) -> Result<bool, Error> {
 }
 
 pub fn list(db: &Connection) -> Result<Vec<String>, Error> {
-    let mut q = db.prepare("SELECT id FROM boards WHERE ready AND deleted_at IS NULL ORDER BY made_at, id")?;
+    let mut q = db.prepare("SELECT id FROM boards WHERE ready AND deleted_at IS NULL ORDER BY rowid")?;
     Ok(q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
 }
 
