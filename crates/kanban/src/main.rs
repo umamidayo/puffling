@@ -14,6 +14,8 @@ mod prefs;
 mod sound;
 mod theme;
 mod widgets;
+#[allow(dead_code)] // until task 5
+mod winnotify;
 
 use iced::Font;
 
