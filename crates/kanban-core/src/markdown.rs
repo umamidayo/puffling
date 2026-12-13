@@ -631,25 +631,24 @@ pub fn render(kind: &Kind, text: &str, spans: &[Span]) -> String {
 
 /// Untouched blocks are written as they were; edited and new ones are rendered.
 pub fn serialize(page: &Page) -> String {
+    pieces(page).into_iter().flat_map(|(b, gap)| [b, gap]).collect()
+}
+
+/// Each block as it's written, and what comes after it.
+pub fn pieces(page: &Page) -> Vec<(String, String)> {
     let eol = if page.crlf { "\r\n" } else { "\n" };
-    let mut out = String::new();
-    for (i, b) in page.blocks.iter().enumerate() {
-        match &b.source {
-            Some(s) => out.push_str(s),
-            None => out.push_str(&render(&b.kind, &b.text, &b.spans).replace('\n', eol)),
-        }
-        if !b.gap.is_empty() {
-            out.push_str(&b.gap);
-        } else if let Some(next) = page.blocks.get(i + 1) {
-            out.push_str(eol);
-            if !(b.kind == Kind::Bullet && next.kind == Kind::Bullet) {
-                out.push_str(eol);
-            }
-        } else if b.source.is_none() {
-            out.push_str(eol);
-        }
-    }
-    out
+    let piece = |(i, b): (usize, &Block)| {
+        let block = b.source.clone().unwrap_or_else(|| render(&b.kind, &b.text, &b.spans).replace('\n', eol));
+        let gap = match page.blocks.get(i + 1) {
+            _ if !b.gap.is_empty() => b.gap.clone(),
+            Some(next) if b.kind == Kind::Bullet && next.kind == Kind::Bullet => eol.into(),
+            Some(_) => eol.repeat(2),
+            None if b.source.is_none() => eol.into(),
+            None => String::new(),
+        };
+        (block, gap)
+    };
+    page.blocks.iter().enumerate().map(piece).collect()
 }
 
 #[cfg(test)]

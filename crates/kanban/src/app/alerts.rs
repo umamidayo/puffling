@@ -31,8 +31,8 @@ pub struct State {
     pub notes: Vec<Note>,
     /// Whether Kanban is the active window.
     pub focused: bool,
-    /// The newest activity entry looked at, per board.
-    seen: HashMap<String, String>,
+    /// The AI's recent changes that were looked at, per board.
+    seen: HashMap<String, HashSet<String>>,
     /// Claude's changes from before this aren't news.
     started: jiff::Timestamp,
     /// Per board: when Claude last made a pop-up or sound, and how many changes came since.
@@ -243,14 +243,16 @@ impl App {
     /// Announces what Claude changed on `board` since the last look.
     pub(super) fn claude_changed(&mut self, board: &str, now: Instant) {
         // A log that can't be read right now changes nothing; the next event looks again.
-        let log = kanban_core::activity::read(&self.store.activity_path(board)).unwrap_or_default();
-        let Some(last) = log.last() else { return };
-        let seen = self.alerts.seen.insert(board.into(), last.id.clone());
+        let (Ok(log), Ok(me)) = (self.store.activity(board), self.store.me()) else { return };
+        // A log that can't be read right now changes nothing; the next event looks again.
+        if log.is_empty() {
+            return;
+        }
         let since = self.alerts.started.max(jiff::Timestamp::now() - NEWS);
-        let news: Vec<_> = kanban_core::activity::entries_after(&log, seen.as_deref())
-            .iter()
-            .filter(|e| e.by == Author::Claude && e.at >= since)
-            .collect();
+        let mut news: Vec<_> = log.iter().filter(|e| e.by == Author::Claude && e.who == me && e.at >= since).collect();
+        // By id: on a shared board, what others did may come in before what one's own AI did.
+        let seen = self.alerts.seen.insert(board.into(), news.iter().map(|e| e.id.clone()).collect()).unwrap_or_default();
+        news.retain(|e| !seen.contains(&e.id));
         let Some(newest) = news.last() else { return };
         let running = self.alerts.burst.get(board).filter(|(at, _)| now.saturating_duration_since(*at) < BURST).copied();
         let (start, count) = running.map_or((now, news.len()), |(at, n)| (at, n + news.len()));

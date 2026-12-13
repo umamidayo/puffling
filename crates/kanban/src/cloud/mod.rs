@@ -2,11 +2,59 @@
 pub mod key;
 pub mod line;
 
-use line::Handle;
+use iced::Subscription;
+use iced::futures::SinkExt;
+use kanban_core::cloud::share;
+use kanban_core::model::Author;
+use kanban_core::store::Store;
+use line::{Handle, Say};
 use std::ffi::c_void;
+use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{BOOLEAN, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{CancelMibChangeNotify2, NotifyNetworkConnectivityHintChange};
 use windows_sys::Win32::Networking::WinSock::NL_NETWORK_CONNECTIVITY_HINT;
+
+/// Keeps the cloud folder connected for as long as the app runs.
+pub fn subscription(folder: PathBuf, aside: PathBuf) -> Subscription<Say> {
+    Subscription::run_with((folder, aside), |(folder, aside)| {
+        let (folder, aside) = (folder.clone(), aside.clone());
+        iced::stream::channel(16, async move |mut out| {
+            let (handle, orders) = line::handle();
+            let _network = Network::watch(handle);
+            let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
+            let keys = key::Kept::of(&folder);
+            tokio::join!(line::run(folder, aside, keys, orders, say), async {
+                while let Some(s) = said.recv().await {
+                    let _ = out.send(s).await;
+                }
+            });
+        })
+    })
+}
+
+/// `kanban cloud join <link> <name>` and `kanban cloud share <board>`.
+/// shortcut: for trying it out; both go, and `cloud open` too, once the app has screens for this.
+pub fn command(args: &[String]) -> Result<String, String> {
+    let prefs = crate::paths::prefs_dir();
+    let (folder, aside) = (crate::paths::cloud_dir(&prefs), crate::paths::aside_dir(&prefs));
+    let keys = key::Kept::of(&folder);
+    let wait = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
+    match args {
+        [what, link, name] if what == "join" => {
+            let computer = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Computer".into());
+            wait.block_on(line::join(folder, aside, link, name, &computer, &keys))?;
+            Ok("You're in. `kanban cloud open` shows your team's boards".into())
+        }
+        [what, board] if what == "share" => {
+            let store = Store::open(crate::paths::data_dir(), Author::User).map_err(|e| e.to_string())?;
+            let boards = store.list_boards().map_err(|e| e.to_string())?;
+            let (id, _) = boards.iter().find(|(id, name)| id == board || name == board).ok_or("There's no board with that name")?;
+            wait.block_on(line::share(folder, aside, share(&store, id)?, &keys))?;
+            Ok("Your team has a copy of it now".into())
+        }
+        _ => Err("usage: kanban cloud join <link> <name>, kanban cloud share <board>, kanban cloud open".into()),
+    }
+}
 
 /// Tells a line once, and then whenever Windows says that the network changed, until it's dropped.
 pub struct Network {

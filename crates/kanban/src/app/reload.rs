@@ -41,18 +41,23 @@ pub fn left_their_column(old: &Board, new: &Board) -> Vec<String> {
 pub enum Source {
     /// Only this app wrote: already on screen.
     Own,
-    /// Claude's entries among the new ones.
+    /// One's own AI's entries among the new ones.
     Claude(Vec<ActivityEntry>),
+    /// Others on a shared board, or oneself on another computer.
+    Others,
     /// Another app, a sync, a hand edit.
     Outside,
 }
 
-pub fn classify(new_entries: &[ActivityEntry], own_write_id: &str) -> Source {
-    let claude: Vec<ActivityEntry> = new_entries.iter().filter(|e| e.by == Author::Claude).cloned().collect();
+/// `me`: who one is on a shared board.
+pub fn classify(new_entries: &[ActivityEntry], own_write_id: &str, me: Option<&str>) -> Source {
+    let claude: Vec<ActivityEntry> = new_entries.iter().filter(|e| e.by == Author::Claude && e.who.as_deref() == me).cloned().collect();
     if !claude.is_empty() {
         Source::Claude(claude)
     } else if !new_entries.is_empty() && new_entries.iter().all(|e| e.write_id == own_write_id) {
         Source::Own
+    } else if me.is_some() {
+        Source::Others
     } else {
         Source::Outside
     }
@@ -104,9 +109,21 @@ mod tests {
 
     #[test]
     fn classify_own_claude_outside() {
-        assert!(matches!(classify(&[entry(Author::User, "me")], "me"), Source::Own));
-        assert!(matches!(classify(&[entry(Author::User, "me"), entry(Author::Claude, "mcp")], "me"), Source::Claude(e) if e.len() == 1));
-        assert!(matches!(classify(&[entry(Author::User, "other-gui")], "me"), Source::Outside));
-        assert!(matches!(classify(&[], "me"), Source::Outside));
+        assert!(matches!(classify(&[entry(Author::User, "me")], "me", None), Source::Own));
+        assert!(matches!(classify(&[entry(Author::User, "me"), entry(Author::Claude, "mcp")], "me", None), Source::Claude(e) if e.len() == 1));
+        assert!(matches!(classify(&[entry(Author::User, "other-gui")], "me", None), Source::Outside));
+        assert!(matches!(classify(&[], "me", None), Source::Outside));
+    }
+
+    #[test]
+    fn someone_elses_ai_isnt_mine() {
+        let by = |by, who: &str, write| ActivityEntry { who: Some(who.into()), ..entry(by, write) };
+        let of = |e: &[ActivityEntry]| classify(e, "me", Some("robin"));
+        assert!(matches!(of(&[by(Author::Claude, "sam", "x")]), Source::Others));
+        assert!(matches!(of(&[by(Author::Claude, "sam", "x"), by(Author::Claude, "robin", "mcp")]), Source::Claude(e) if e.len() == 1));
+        assert!(matches!(of(&[by(Author::User, "robin", "me")]), Source::Own));
+        assert!(matches!(of(&[by(Author::User, "robin", "me"), by(Author::User, "sam", "x")]), Source::Others));
+        assert!(matches!(of(&[by(Author::User, "robin", "laptop")]), Source::Others));
+        assert!(matches!(of(&[]), Source::Others));
     }
 }

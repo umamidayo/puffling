@@ -1,0 +1,441 @@
+use super::*;
+use crate::app::docs::Msg as D;
+use crate::app::docs::editor::Msg as E;
+use crate::app::watch::DiskEvent;
+use crate::app::{BoardTab, Message, drag, keys};
+use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
+use jiff::Timestamp;
+use kanban_core::cloud::{Session, Stopped};
+use kanban_core::model::{Author, Board, Card};
+use kanban_core::ops::BoardCtx;
+use kanban_core::presets::{Preset, default_columns};
+use kanban_core::shelf::Memory;
+use kanban_core::sync::mirror::Mirror;
+use kanban_core::sync::referee::{Answer, Referee};
+use kanban_core::sync::space::Space;
+use kanban_core::sync::wire::{FromServer, Person, Team, ToServer};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// Robin's app on a shared board, and a server that Sam uses too.
+struct Desk {
+    _dir: tempfile::TempDir,
+    app: App,
+    session: Session,
+    server: Referee<Memory>,
+    records: HashMap<String, (String, Option<Answer>)>,
+    told: usize,
+}
+
+fn write(title: &str, text: &str) -> Op {
+    Op::WriteDoc { title: title.into(), text: Some(text.into()) }
+}
+
+fn named(id: &str, title: &str) -> Op {
+    Op::UpdateCard { card_id: id.into(), patch: CardPatch { title: Some(title.into()), ..Default::default() } }
+}
+
+fn add(id: &str, index: usize) -> Op {
+    Op::AddCard { column_id: "todo".into(), index, card: Card { id: id.into(), ..Card::new(id, Timestamp::now()) } }
+}
+
+const PAGE: &str = "one\n\ntwo\n\nthree\n";
+
+fn desk() -> Desk {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("Kanban");
+    std::fs::create_dir(&prefs).unwrap();
+    let (folder, aside) = (crate::paths::cloud_dir(&prefs), crate::paths::aside_dir(&prefs));
+    let person = |id: &str, name: &str| Person { id: id.into(), name: name.into(), owner: id == "sam", gone: false };
+    let team = Team { people: vec![person("robin", "Robin"), person("sam", "Sam")], ..Default::default() };
+    let hello = FromServer::Welcome { me: "robin".into(), key: None, team };
+    let session = Session::welcomed(folder.clone(), aside, "http://127.0.0.1:1", hello).unwrap().0.unwrap();
+
+    let columns = default_columns();
+    let mut board = Board { id: "b".into(), name: "Team".into(), icon: None, color: None, settings: Preset::Simple.settings(), layout: Default::default(), columns };
+    board.columns[0].id = "todo".into();
+    let ctx = BoardCtx { board, archive: vec![], docs_dir: Default::default() };
+    let mut d = Desk { app: App::open(prefs.clone(), prefs.clone()).0, _dir: dir, session, server: Referee::new(Space::new(ctx, Memory::default()), 0), records: HashMap::new(), told: 0 };
+    for op in [add("a", 0), add("b", 1), add("c", 2), write("Guide", PAGE), write("Plan", "plan\n")] {
+        d.take("sam", op, Author::User);
+    }
+    let pages = [("Guide", PAGE), ("Plan", "plan\n")];
+    let mut all = vec![FromServer::Board { seq: d.server.seq, last: None, space: Box::new(d.server.space.clone()), pages: pages.len(), parted: false }];
+    all.extend(pages.map(|(title, text)| FromServer::Page { board: "b".into(), id: d.id(title), text: text.into() }));
+    all.push(FromServer::Ready);
+    d.session.hear(all).unwrap();
+    d.app = App::open(folder, prefs).0;
+    assert!(d.app.shows_cloud());
+    assert_eq!(d.app.current.as_deref(), Some("b"));
+    d
+}
+
+impl Desk {
+    fn id(&self, title: &str) -> String {
+        self.server.space.id(Shelved::Page, title).unwrap().into()
+    }
+    fn take(&mut self, who: &str, op: Op, by: Author) -> Vec<FromServer> {
+        let mut m = Mirror::open(who, self.server.space.clone(), self.server.seq, vec![]);
+        let change = m.make(op, by, Timestamp::now()).unwrap();
+        self.decide(who, change)
+    }
+    fn decide(&mut self, who: &str, change: Change) -> Vec<FromServer> {
+        let id = change.id.clone();
+        let answer = self.server.take(change, who, Timestamp::now(), &self.records);
+        self.records.insert(id.clone(), (who.into(), Some(answer.clone())));
+        let news = match &answer {
+            Answer::Done { numbered, .. } => Some(FromServer::News { board: "b".into(), numbered: numbered.clone() }),
+            _ => None,
+        };
+        let answer = (who == "robin").then_some(FromServer::Answer { board: "b".into(), id, answer });
+        news.into_iter().chain(answer).collect()
+    }
+    /// Sam does something. The app hasn't noticed yet.
+    fn sam(&mut self, op: Op) {
+        let news = self.take("sam", op, Author::User);
+        self.session.hear(news).unwrap();
+    }
+    /// What waits goes to the server, and its answers come back.
+    fn send(&mut self) {
+        for m in self.session.to_send().unwrap() {
+            let ToServer::Change { change, .. } = m else { panic!() };
+            let heard = self.decide("robin", *change);
+            self.session.hear(heard).unwrap();
+        }
+    }
+    /// The window notices what's new, as the watcher and the line would tell it.
+    fn see(&mut self) {
+        let _ = self.app.update(Message::Disk(vec![DiskEvent::Board("b".into())]));
+        let new = self.session.notices().unwrap().split_off(self.told);
+        self.told += new.len();
+        if !new.is_empty() {
+            let _ = self.app.update(Message::Cloud(Say::Notices(new)));
+        }
+    }
+    fn msg(&mut self, m: D) {
+        let _ = self.app.update(Message::Docs(m));
+    }
+    fn open(&mut self, title: &str) {
+        let _ = self.app.update(Message::Tab(BoardTab::Docs));
+        self.msg(D::Open(title.into()));
+    }
+    fn act(&mut self, block: usize, a: Action) {
+        self.msg(D::Editor(E::Edit(block, a)));
+    }
+    /// Types at the end of a block.
+    fn types(&mut self, block: usize, s: &str) {
+        self.act(block, Action::Move(Motion::DocumentEnd));
+        s.chars().for_each(|c| self.act(block, Action::Edit(Edit::Insert(c))));
+    }
+    fn saves(&mut self) {
+        let _ = self.app.update(Message::Tick(Instant::now() + Duration::from_millis(600)));
+    }
+    /// What the server has.
+    fn page(&self, title: &str) -> &str {
+        &self.server.space.shelf.pages[title]
+    }
+    fn toasts(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.app.toasts.items).into_iter().map(|t| t.text).collect()
+    }
+    fn cards(&self) -> Vec<String> {
+        self.app.ctx.as_ref().unwrap().board.columns[0].cards.iter().map(|c| c.title.clone()).collect()
+    }
+    fn aside(&self) -> Vec<String> {
+        let files = std::fs::read_dir(&self.app.cloud.as_ref().unwrap().aside).into_iter().flatten().flatten();
+        files.map(|f| f.file_name().into_string().unwrap()).collect()
+    }
+}
+
+fn typed(d: &Desk) -> &crate::app::docs::editor::Editor {
+    d.app.docs.open.as_ref().unwrap()
+}
+
+#[test]
+fn others_are_silent() {
+    let mut d = desk();
+    d.app.alerts.focused = false;
+    d.sam(named("a", "A!"));
+    d.sam(add("n", 0));
+    d.sam(Op::UpdateColumn { column_id: "todo".into(), patch: kanban_core::ops::ColumnPatch { wip_limit: Some(Some(2)), ..Default::default() } });
+    let theirs = d.take("sam", named("b", "by Sam's AI"), Author::Claude);
+    d.session.hear(theirs).unwrap();
+    d.see();
+    assert_eq!(d.cards(), ["n", "A!", "by Sam's AI", "c"]);
+    assert_eq!((d.toasts(), d.app.alerts.cues.len(), d.app.alerts.notes.len()), (vec![], 0, 0));
+    // One's own AI is named, also when its change came in behind others'.
+    let ai = Store::open_cloud(d.app.store.data_dir().into(), Author::Claude, d.app.cloud.as_ref().unwrap().aside.clone()).unwrap();
+    ai.execute("b", named("c", "by mine")).unwrap();
+    d.sam(named("a", "A!!"));
+    d.see();
+    assert_eq!(d.cards(), ["n", "A!!", "by Sam's AI", "by mine"]);
+    let t = d.toasts();
+    assert!(t.len() == 1 && t[0].starts_with("AI: "), "{t:?}");
+    let glow = |id: &str| d.app.anims.seen(id, Instant::now()).wash > 0.0;
+    assert_eq!((glow("a"), glow("c")), (false, true));
+    d.send();
+    d.see();
+    assert_eq!(d.toasts(), [""; 0], "once is enough");
+}
+
+#[test]
+fn news_behind_a_waiting_change_is_seen() {
+    let mut d = desk();
+    d.app.run_op(named("a", "mine")).unwrap();
+    d.see();
+    d.sam(named("b", "Sam's"));
+    d.see();
+    assert_eq!(d.cards(), ["mine", "Sam's", "c"]);
+    assert_eq!(d.app.log.last().unwrap().who.as_deref(), Some("robin"), "one's own waits behind");
+    d.send();
+    d.see();
+    assert_eq!(d.cards(), ["mine", "Sam's", "c"]);
+    assert_eq!(d.server.space.card_title("a").as_deref(), Some("mine"));
+}
+
+#[test]
+fn a_drag_lands_where_it_was_dropped() {
+    let mut d = desk();
+    let drag = |d: &mut Desk, e| drop(d.app.update(Message::Drag(e)));
+    drag(&mut d, drag::Event::Press(drag::Item::Card { id: "a".into(), from_col: 0, from_idx: 0 }));
+    for x in [0.0, 30.0] {
+        let _ = d.app.update(Message::CursorMoved(iced::Point::new(x, 0.0)));
+    }
+    d.sam(add("n", 0));
+    d.see();
+    assert_eq!(d.cards(), ["a", "b", "c"], "nothing moves under the pointer");
+    // Between b and c.
+    drag(&mut d, drag::Event::HoverCard { col: 0, idx: 2, y: 1.0, height: 60.0, lane: None });
+    drag(&mut d, drag::Event::Release);
+    assert_eq!(d.cards(), ["n", "b", "a", "c"]);
+    d.send();
+    d.see();
+    assert_eq!(d.cards(), ["n", "b", "a", "c"]);
+}
+
+#[test]
+fn ctrl_z_leaves_others_alone() {
+    let mut d = desk();
+    d.app.run_op(named("a", "mine")).unwrap();
+    d.send();
+    d.sam(named("b", "Sam's"));
+    d.see();
+    let _ = d.app.update(Message::Key(keys::Action::Undo));
+    assert_eq!(d.cards(), ["a", "Sam's", "c"]);
+    d.toasts();
+    let _ = d.app.update(Message::Key(keys::Action::Undo));
+    assert_eq!((d.cards(), d.toasts()), (vec!["a".to_string(), "Sam's".into(), "c".into()], vec!["Nothing to undo".to_string()]));
+}
+
+#[test]
+fn typing_stays_while_others_write() {
+    let mut d = desk();
+    d.open("Guide");
+    d.types(1, "!");
+    let place = Cursor { position: Position { line: 0, column: 2 }, selection: Some(Position { line: 0, column: 1 }) };
+    d.app.docs.open.as_mut().unwrap().contents[1].move_to(place);
+    d.sam(write("Guide", "new\n\nONE\n\ntwo\n\nthree\n"));
+    d.see();
+    let e = typed(&d);
+    assert_eq!((e.focus, e.page.blocks[2].text.as_str(), e.contents[2].cursor()), (Some(2), "two!", place));
+    assert!(e.dirty_at.is_some() && e.conflict.is_none());
+    d.saves();
+    d.send();
+    d.see();
+    assert_eq!(d.page("Guide"), "new\n\nONE\n\ntwo!\n\nthree\n");
+    assert_eq!((typed(&d).contents[2].cursor(), typed(&d).dirty_at), (place, None));
+    // Saved at the very moment someone else did: nothing of either is lost.
+    d.types(2, "?");
+    d.sam(write("Guide", "new\n\nONE\n\ntwo!\n\nTHREE\n"));
+    d.saves();
+    d.send();
+    d.see();
+    assert_eq!(d.page("Guide"), "new\n\nONE\n\ntwo!?\n\nTHREE\n");
+    assert_eq!(typed(&d).page.blocks[3].text, "THREE");
+    assert_eq!(d.toasts(), [""; 0]);
+}
+
+#[test]
+fn the_same_block_asks() {
+    for mine in [true, false] {
+        let mut d = desk();
+        d.open("Guide");
+        d.types(1, " mine");
+        d.types(2, " too");
+        d.sam(write("Guide", "ONE\n\ntwo Sam's\n\nthree\n"));
+        d.see();
+        assert!(typed(&d).conflict.is_some());
+        assert_eq!(typed(&d).page.blocks[1].text, "two mine");
+        d.saves();
+        assert_eq!(d.session.to_send().unwrap().len(), 0, "nothing is written while it asks");
+        d.msg(if mine { D::KeepMine } else { D::ShowTheirs });
+        let want = if mine { "ONE\n\ntwo mine\n\nthree too\n" } else { "ONE\n\ntwo Sam's\n\nthree too\n" };
+        d.send();
+        d.see();
+        assert_eq!(d.page("Guide"), want);
+        assert_eq!(markdown::serialize(&typed(&d).page), want);
+        assert!(typed(&d).conflict.is_none() && typed(&d).dirty_at.is_none());
+        let words = "Sam changed the same part of “Guide”. Your version is kept.";
+        assert_eq!(d.toasts(), if mine { vec![] } else { vec![words.to_string()] });
+    }
+}
+
+#[test]
+fn a_page_renamed_by_someone_is_followed() {
+    for dirty in [true, false] {
+        let mut d = desk();
+        d.open("Guide");
+        d.types(0, "!");
+        if !dirty {
+            d.saves();
+            d.send();
+        }
+        d.sam(Op::RenameDoc { from: "Guide".into(), to: "Handbook".into() });
+        d.sam(write("Guide", "another\n"));
+        // The save can come before the window has noticed.
+        d.saves();
+        d.send();
+        d.see();
+        assert_eq!(typed(&d).title, "Handbook");
+        assert_eq!((d.page("Handbook"), d.page("Guide")), ("one!\n\ntwo\n\nthree\n", "another\n"));
+        assert_eq!(d.app.docs.pages, ["Guide", "Handbook", "Plan"]);
+    }
+}
+
+#[test]
+fn a_page_deleted_by_someone_comes_back_with_typing() {
+    let gone = Op::WriteDoc { title: "Guide".into(), text: None };
+    let mut d = desk();
+    d.open("Guide");
+    d.types(0, "!");
+    d.sam(gone.clone());
+    d.see();
+    d.saves();
+    d.send();
+    d.see();
+    assert_eq!(d.page("Guide"), "one!\n\ntwo\n\nthree\n");
+    d.types(0, "?");
+    d.saves();
+    d.send();
+    d.see();
+    assert_eq!(d.page("Guide"), "one!?\n\ntwo\n\nthree\n");
+    assert_eq!(d.toasts(), [""; 0]);
+    // Without typing it just goes.
+    d.sam(gone);
+    d.see();
+    assert!(d.app.docs.open.is_none());
+}
+
+#[test]
+fn what_cant_be_saved_is_said_once() {
+    let mut d = desk();
+    d.open("Guide");
+    d.act(0, Action::Edit(Edit::Paste("x".repeat(5 << 20).into())));
+    let text = "x".repeat(5 << 20);
+    d.app.docs.open.as_mut().unwrap().page.blocks[0].text = text;
+    for _ in 0..3 {
+        d.saves();
+    }
+    let said = d.toasts();
+    assert!(said.len() == 1 && said[0].contains("5 MB"), "{said:?}");
+    // Undo in the page never drops it.
+    d.msg(D::Undo(false));
+    d.msg(D::Undo(false));
+    assert!(typed(&d).page.blocks[0].text.len() >= 5 << 20);
+    // Leaving asks once.
+    d.toasts();
+    d.msg(D::Open("Plan".into()));
+    assert_eq!(typed(&d).title, "Guide");
+    assert!(d.toasts().last().unwrap().contains("once more"));
+    d.msg(D::Open("Plan".into()));
+    assert_eq!(typed(&d).title, "Plan");
+    assert_eq!(d.page("Guide"), PAGE);
+}
+
+#[test]
+fn nothing_changes_while_the_server_doesnt_know_this_computer() {
+    let mut d = desk();
+    d.session.hear(vec![FromServer::UnknownKey]).unwrap();
+    assert!(d.app.run_op(named("a", "x")).is_none());
+    assert_eq!(d.toasts(), [Stopped::UnknownKey.words()]);
+    assert_eq!(d.cards(), ["a", "b", "c"]);
+}
+
+#[test]
+fn each_notice_has_its_words() {
+    let mut d = desk();
+    // Deleted by Sam while Robin was offline.
+    d.app.run_op(named("a", "x")).unwrap();
+    d.app.run_op(Op::RemoveCard { card_id: "b".into() }).unwrap();
+    d.app.run_op(named("c", "Robin's")).unwrap();
+    for op in [Op::RemoveCard { card_id: "a".into() }, named("b", "B"), named("c", "Sam's")] {
+        d.take("sam", op, Author::User);
+    }
+    let names: Vec<_> = d.session.to_send().unwrap();
+    for m in names {
+        let ToServer::Change { change, .. } = m else { panic!() };
+        let heard = d.decide("robin", *change);
+        // What Sam did comes first on a real line.
+        d.session.hear(heard.into_iter().filter(|m| matches!(m, FromServer::Answer { .. })).collect()).unwrap();
+    }
+    let mut said = Vec::new();
+    for n in d.session.notices().unwrap() {
+        said.push(words(&n, &d.app.store));
+    }
+    assert_eq!(said, [
+        "Sam deleted “a”. Your change wasn't saved.",
+        "Sam changed “B” since, so it wasn't deleted.",
+        "Sam also changed the title of “c”.",
+    ]);
+    let say = |what| words(&Notice { id: "n".into(), at: Timestamp::now(), board: Some("b".into()), what }, &d.app.store);
+    assert_eq!(say(What::Renamed { from: "Plan".into(), to: "Plan (2)".into() }), "“Plan” is now called “Plan (2)”, as there was one already.");
+    assert_eq!(say(What::MovedAside { name: "Plan.md".into(), to: "x".into() }), "“Plan.md” was changed outside Puffling. That version is now in Documents.");
+    let p = |p: CardPatch| parts(&p);
+    assert_eq!(p(CardPatch { title: Some("x".into()), due: Some(None), tags: Some(vec![]), ..Default::default() }), "title, tags and due date");
+}
+
+#[test]
+fn losing_the_team_shows_the_local_boards() {
+    let mut d = desk();
+    d.open("Guide");
+    d.types(0, "!");
+    let home = d.app.prefs_dir.clone();
+    std::fs::remove_dir_all(d.app.store.data_dir()).unwrap();
+    let aside = crate::paths::aside_dir(&home);
+    let _ = d.app.update(Message::Cloud(Say::Gone(None)));
+    assert_eq!((d.app.store.data_dir(), d.app.cloud.is_none()), (home.as_path(), true));
+    assert_eq!(d.toasts(), ["You're no longer in this team. What wasn't sent is in Documents."]);
+    assert_eq!(std::fs::read_to_string(aside.join("Guide.md")).unwrap(), "one!\n\ntwo\n\nthree\n");
+}
+
+#[test]
+fn a_board_deleted_under_typing_leaves_the_typing() {
+    let mut d = desk();
+    d.open("Guide");
+    d.types(0, "!");
+    d.session.hear(vec![FromServer::BoardGone { board: "b".into(), by: Some("sam".into()) }]).unwrap();
+    d.see();
+    assert!(d.app.current.is_none());
+    assert_eq!(d.aside(), ["Guide.md"]);
+}
+
+#[test]
+fn no_cloud_folder_no_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("Kanban");
+    let mut app = App::open(prefs.clone(), prefs).0;
+    app.make_board("Mine", kanban_core::presets::Template::Simple).unwrap();
+    assert!(app.cloud.is_none() && !app.shows_cloud());
+    let board = app.current.clone().unwrap();
+    for i in 0..50 {
+        crate::app::tests::add_card(&mut app, 0, &format!("card {i}"));
+    }
+    let _ = app.update(Message::Disk(vec![DiskEvent::All]));
+    let names = |d: &std::path::Path| {
+        let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(names(dir.path()), ["Kanban"]);
+    assert!(!names(&app.store.board_dir(&board)).contains(&"sync".to_string()));
+    assert!(!names(app.store.data_dir()).iter().any(|n| n.contains("cloud") || n.contains("line") || n.contains("notices")));
+}

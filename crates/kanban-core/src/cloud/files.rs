@@ -72,7 +72,7 @@ pub(super) fn to_lines<'a, T: Serialize + 'a>(all: impl IntoIterator<Item = &'a 
 }
 
 /// `name`, or with " (2)", " (3)"… before its ending, as a new file in `dir`.
-pub(super) fn free_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+pub fn free_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let name = sanitize_title(name);
     let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, "txt"));

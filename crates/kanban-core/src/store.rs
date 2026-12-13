@@ -144,9 +144,9 @@ impl Store {
     pub fn page_id(&self, board: &str, title: &str) -> Option<String> {
         self.cloud.as_ref()?.page_id(board, title)
     }
-    /// The name that page has now.
-    pub fn page_called(&self, board: &str, id: &str) -> Option<String> {
-        self.cloud.as_ref()?.page_called(board, id)
+    /// The name that page has now; `None` when it's gone.
+    pub fn page_called(&self, board: &str, id: &str) -> Result<Option<String>, StoreError> {
+        self.cloud.as_ref().map_or(Ok(None), |c| c.page_called(board, id))
     }
     pub(crate) fn board_lock(&self, id: &str) -> PathBuf {
         self.board_dir(id).join("board.lock")

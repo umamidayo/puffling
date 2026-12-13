@@ -12,8 +12,12 @@ fn env_dir() -> Option<OsString> {
 pub fn prefs_dir() -> PathBuf {
     match env_dir() {
         Some(dir) => PathBuf::from(dir),
-        None => std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Kanban"),
+        None => home(),
     }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Kanban")
 }
 
 /// The data folder: `env` if set, else the folder saved in the prefs if it exists, else `prefs_dir`.
@@ -70,6 +74,14 @@ pub fn cloud_dir(prefs_dir: &Path) -> PathBuf {
     prefs_dir.with_file_name(name)
 }
 
+/// Where files go that a cloud folder can't keep: to one's documents, or beside the preferences in a test run.
+pub fn aside_dir(prefs_dir: &Path) -> PathBuf {
+    match crate::setup::documents() {
+        Ok(d) if prefs_dir == home() => d.join("Puffling"),
+        _ => prefs_dir.join("Set aside"),
+    }
+}
+
 pub fn data_dir() -> PathBuf {
     resolve_data_dir(env_dir(), &prefs_dir()).0
 }
@@ -86,6 +98,13 @@ mod tests {
         assert!(folder_warning_in(Path::new("\\\\server\\share\\kb"), &roots).unwrap().contains("network"));
         assert_eq!(folder_warning_in(Path::new("C:\\Work\\kb"), &roots), None);
         assert_eq!(folder_warning_in(Path::new("C:\\Users\\Me\\OneDriveStuff"), &roots), None);
+    }
+
+    #[test]
+    fn cloud_boards_are_beside_the_local_ones() {
+        assert_eq!(cloud_dir(&home()), home().with_file_name("Kanban Cloud"));
+        assert!(aside_dir(&home()).ends_with("Puffling"));
+        assert_eq!(aside_dir(Path::new("C:/trial")), Path::new("C:/trial/Set aside"));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::theme::{self, MEDIUM, SEMIBOLD, SOFT, resolve, ts};
 use crate::widgets::controls::{action, tile, tile_with};
 use crate::widgets::cut::cut;
 use crate::widgets::{fx, puffling::puffling};
-pub use files::{is_installer, make_installer};
+pub use files::{documents, is_installer, make_installer};
 use files::{NAME, Places};
 use iced::widget::{Space, column, container, row, text};
 use iced::{Alignment, Element, Fill, Font, Size, Subscription, Task, window};

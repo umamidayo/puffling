@@ -7,7 +7,7 @@ use crate::code::{self, CodeHl, Lang, lang_for};
 use crate::media;
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, code_box, mix, tok, ts};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack, text, text_editor, text_input};
-use iced::{Alignment, Border, Color, Element, Fill, Font, Padding, Theme};
+use iced::{Border, Color, Element, Fill, Font, Padding, Theme};
 use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Span, Style};
 use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
 use std::ops::Range;
@@ -20,6 +20,9 @@ pub struct Editor {
     pub contents: Vec<text_editor::Content>,
     /// One per block: long code that was opened, or is being typed in.
     pub expanded: Vec<bool>,
+    /// One per block, for as long as it's there: by it the keyboard stays in a block that moves.
+    keys: Vec<u64>,
+    next_key: u64,
     pub focus: Option<usize>,
     /// When unsaved typing started; autosave runs once it's old enough.
     pub dirty_at: Option<Instant>,
@@ -27,6 +30,10 @@ pub struct Editor {
     pub conflict: Option<String>,
     /// The page text last read from or written to disk; a different file on disk is an outside change.
     pub saved_text: String,
+    /// The page's id for life, on a shared board.
+    pub id: Option<String>,
+    /// The typing that can't be saved as it is, by its `dirty_at`. `true`: leaving the page drops it.
+    pub refused: Option<(Instant, bool)>,
     /// Ctrl+K: (block, selected bytes, url typed so far).
     pub link: Option<(usize, Range<usize>, String)>,
     /// The block whose `/` menu is open.
@@ -123,8 +130,110 @@ impl Editor {
             page.blocks.push(Block::new(Kind::Text, ""));
         }
         let contents = page.blocks.iter().map(|b| text_editor::Content::with_text(&b.text)).collect();
-        let expanded = vec![false; page.blocks.len()];
-        Editor { title: title.into(), page, contents, expanded, focus: None, dirty_at: None, conflict: None, link: None, slash: None, saved_text: text.into() }
+        let (expanded, next_key) = (vec![false; page.blocks.len()], page.blocks.len() as u64);
+        Editor {
+            title: title.into(), page, contents, expanded, keys: (0..next_key).collect(), next_key, focus: None, dirty_at: None, conflict: None,
+            link: None, slash: None, saved_text: text.into(), id: None, refused: None,
+        }
+    }
+
+    /// Shows `text`, which others changed. Blocks that are the same in it stay as they are, with their caret, selection
+    /// and typing. `true`: blocks have other places now.
+    pub fn take(&mut self, text: &str) -> bool {
+        let old = markdown::pieces(&self.page);
+        let ends_line = |s: &str| s.is_empty() || s.ends_with('\n');
+        // What's the same at the start and at the end isn't even read.
+        let (mut from, mut head) = (0, 0);
+        while let Some((b, gap)) = old.get(head)
+            && let Some(rest) = text[from..].strip_prefix(b.as_str()).and_then(|r| r.strip_prefix(gap.as_str()))
+            && (rest.is_empty() || ends_line(gap))
+        {
+            (from, head) = (text.len() - rest.len(), head + 1);
+        }
+        let (mut to, mut tail) = (text.len(), old.len());
+        while tail > head
+            && let Some(rest) = text[from..to].strip_suffix(old[tail - 1].1.as_str()).and_then(|r| r.strip_suffix(old[tail - 1].0.as_str()))
+            && ends_line(rest)
+        {
+            (to, tail) = (from + rest.len(), tail - 1);
+        }
+
+        // Each block now: the old one it was, and whether that's still the same.
+        type Now = (Block, Option<(usize, bool)>);
+        let kept = |i: usize| (Block { gap: old[i].1.clone(), ..self.page.blocks[i].clone() }, Some((i, true)));
+        let (mut at, mut line) = (head, None);
+        let mut middle: Vec<Now> = markdown::parse(&text[from..to]).blocks.into_iter().map(|b| {
+            match (at..tail).find(|i| Some(&old[*i].0) == b.source.as_ref()) {
+                Some(i) => {
+                    at = i + 1;
+                    (Block { gap: b.gap, ..self.page.blocks[i].clone() }, Some((i, true)))
+                }
+                None => (b, None),
+            }
+        }).collect();
+        if let Some(f) = self.focus.filter(|f| (head..tail).contains(f) && !middle.iter().any(|m| m.1.is_some_and(|o| o.0 == *f))) {
+            if old[f].0.trim().is_empty() {
+                // An empty line to type on isn't in any file.
+                let above = middle.iter().rposition(|m| m.1.is_some_and(|o| o.0 < f)).map(|i| i + 1);
+                let place = above.unwrap_or(if f == head { 0 } else { middle.len() });
+                middle.insert(place, kept(f));
+                line = Some(head + place);
+            } else if let Some(j) = (0..middle.len()).filter(|j| middle[*j].1.is_none() && editable(&middle[*j].0.kind)).min_by_key(|j| j.abs_diff(f - head)) {
+                middle[j].1 = Some((f, false));
+            }
+        }
+        let mut now: Vec<Now> = (0..head).map(kept).chain(middle).chain((tail..old.len()).map(kept)).collect();
+        // What's typed there must not join its neighbours.
+        for i in line.into_iter().flat_map(|l| [l.checked_sub(1), Some(l)]).flatten() {
+            if now[i].0.gap.matches('\n').count() < 2 {
+                now[i].0.gap.clear();
+            }
+        }
+
+        let moved = now.len() != old.len() || now.iter().enumerate().any(|(i, n)| n.1.is_some_and(|o| o.0 != i));
+        let place = |i: usize, same: bool| now.iter().position(|n| n.1 == Some((i, true)) || !same && n.1 == Some((i, false)));
+        let (focus, link, slash) = (
+            self.focus.and_then(|f| place(f, false)),
+            self.link.take().and_then(|(i, r, u)| Some((place(i, true)?, r, u))),
+            self.slash.and_then(|i| place(i, true)),
+        );
+        let mut contents: Vec<_> = std::mem::take(&mut self.contents).into_iter().map(Some).collect();
+        let (expanded, keys) = (std::mem::take(&mut self.expanded), std::mem::take(&mut self.keys));
+        self.page.blocks.clear();
+        self.page.crlf = text.contains("\r\n");
+        for (block, was) in now {
+            let content = was.and_then(|(i, _)| contents[i].take());
+            self.contents.push(match (was, content) {
+                (Some((_, true)), Some(c)) => c,
+                (_, c) => {
+                    let mut new = text_editor::Content::with_text(&block.text);
+                    if let Some(c) = c {
+                        let mut caret = spans::offset_of(&c.text(), c.cursor().position).min(block.text.len());
+                        while !block.text.is_char_boundary(caret) {
+                            caret -= 1;
+                        }
+                        new.move_to(Cursor { position: spans::position_of(&block.text, caret), selection: None });
+                    }
+                    new
+                }
+            });
+            self.expanded.push(was.is_some_and(|(i, _)| expanded[i]));
+            self.keys.push(was.map_or_else(
+                || {
+                    self.next_key += 1;
+                    self.next_key - 1
+                },
+                |(i, _)| keys[i],
+            ));
+            self.page.blocks.push(block);
+        }
+        (self.focus, self.link, self.slash) = (focus, link, slash);
+        if !self.page.blocks.iter().any(|b| editable(&b.kind)) {
+            let dirty = self.dirty_at;
+            self.insert_block(self.page.blocks.len(), Block::new(Kind::Text, ""));
+            self.dirty_at = dirty;
+        }
+        moved
     }
 
     /// Where the typing is, to tell later whether it went on.
@@ -203,6 +312,8 @@ impl Editor {
         self.contents.insert(at, text_editor::Content::with_text(&block.text));
         self.page.blocks.insert(at, block);
         self.expanded.insert(at, false);
+        self.keys.insert(at, self.next_key);
+        self.next_key += 1;
         self.dirty_at = Some(Instant::now());
         self.slash = None;
         self.link = None;
@@ -211,6 +322,7 @@ impl Editor {
     fn remove_block(&mut self, i: usize) -> Block {
         self.contents.remove(i);
         self.expanded.remove(i);
+        self.keys.remove(i);
         self.dirty_at = Some(Instant::now());
         self.slash = None;
         self.link = None;
@@ -718,10 +830,10 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
 }
 
 pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
-    let mut col = column![].spacing(6).width(Fill).align_x(Alignment::Start);
+    let mut col = iced::widget::keyed_column([]).spacing(6).width(Fill);
     for (i, b) in e.page.blocks.iter().enumerate() {
         let block = super::toolbar::with_tools(app, e, i, block_view(app, e, i, b));
-        col = col.push(mouse_area(block).on_right_press(Message::Context(Target::Block(i))));
+        col = col.push(e.keys[i], mouse_area(block).on_right_press(Message::Context(Target::Block(i))));
         if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {
             let input = text_input("Paste a link and press Enter (empty removes it)", url)
                 .id(LINK_ID)
@@ -730,11 +842,11 @@ pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
                 .size(ts(13.0))
                 .padding([8, 12])
                 .style(crate::theme::text_input_style);
-            col = col.push(container(crate::widgets::controls::well(input, false)).max_width(480));
+            col = col.push(u64::MAX, container(crate::widgets::controls::well(input, false)).max_width(480));
         }
     }
     // The empty rest of the page is for typing on.
-    col.push(mouse_area(Space::new().width(Fill).height(160)).on_press(emsg(Msg::End)).interaction(iced::mouse::Interaction::Text)).into()
+    col.push(u64::MAX - 1, mouse_area(Space::new().width(Fill).height(160)).on_press(emsg(Msg::End)).interaction(iced::mouse::Interaction::Text)).into()
 }
 
 #[cfg(test)]
@@ -1123,6 +1235,76 @@ mod tests {
             let md = markdown::serialize(&e.page);
             assert_eq!(kinds(&Editor::load("P", &md)), [before[0].clone(), before[2].clone()], "{md:?}");
         }
+    }
+
+    /// The focused block's text, and what's selected in it.
+    fn spot(e: &Editor) -> (String, Cursor) {
+        let f = e.focus.unwrap();
+        (e.page.blocks[f].text.clone(), e.contents[f].cursor())
+    }
+
+    #[test]
+    fn typing_stays_while_others_write() {
+        let mut e = Editor::load("P", "one\n\ntwo and **more**\n\n- three\n- four\n");
+        e.contents[1].move_to(Cursor { position: Position { line: 0, column: 3 }, selection: None });
+        e.update(Msg::Edit(1, Action::Edit(Edit::Insert('!'))));
+        e.update(Msg::Edit(1, Action::Select(Motion::Right)));
+        let (before, key) = (spot(&e), e.keys[1]);
+        assert_eq!(before.0, "two! and more");
+        let mine = markdown::serialize(&e.page);
+        for theirs in [
+            mine.replace("one", "ONE"),
+            format!("new\n\n{mine}"),
+            mine.replace("one\n\n", ""),
+            mine.replace("- four\n", "- 4\n\n```\ncode\n```\n"),
+            mine.replace("one", "new\n\nONE").replace("four", "4\n- five"),
+            mine.replace("one\n", "![[a.png]]\n\n| t |\n"),
+        ] {
+            e.take(&theirs);
+            assert_eq!((spot(&e), e.keys[e.focus.unwrap()]), (before.clone(), key), "{theirs}");
+            assert_eq!(markdown::serialize(&e.page), theirs);
+            assert!(e.dirty_at.is_some());
+            let all = [e.contents.len(), e.expanded.len(), e.keys.len()];
+            assert_eq!(all, [e.page.blocks.len(); 3], "{theirs}");
+            let keys: std::collections::HashSet<_> = e.keys.iter().collect();
+            assert_eq!(keys.len(), e.keys.len());
+            for (b, c) in e.page.blocks.iter().zip(&e.contents) {
+                assert_eq!(b.text, c.text().trim_end_matches('\n').replace("\r\n", "\n"), "{theirs}");
+            }
+            assert_eq!(kinds(&e), kinds(&Editor::load("P", &theirs)));
+            e.take(&mine);
+            assert_eq!(spot(&e), before);
+        }
+    }
+
+    #[test]
+    fn an_empty_line_to_type_on_stays() {
+        for (at, theirs) in [(0, "ONE\n\ntwo\n"), (1, "one\n\nTWO\n"), (1, "new\n\none\n\ntwo\n\nmore\n")] {
+            let mut e = Editor::load("P", "one\n\ntwo\n");
+            e.update(Msg::Edit(at, Action::Move(Motion::DocumentEnd)));
+            e.update(Msg::Enter(at));
+            assert_eq!(spot(&e).0, "");
+            e.take(theirs);
+            assert_eq!(spot(&e).0, "");
+            e.update(Msg::Edit(e.focus.unwrap(), Action::Edit(Edit::Insert('x'))));
+            let text = markdown::serialize(&e.page);
+            let words = |t: &str| t.split_whitespace().map(String::from).collect::<Vec<_>>();
+            let mut without = words(&text);
+            without.retain(|w| w != "x");
+            assert_eq!(without, words(theirs), "{text}");
+            assert!(text.contains("\n\nx"), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_changed_under_the_caret_keeps_it_near() {
+        let mut e = Editor::load("P", "one\n\ntwo é\n\nthree\n");
+        e.update(Msg::Edit(1, Action::Move(Motion::DocumentEnd)));
+        e.take("one\n\n# twenty ü\n\nthree\n");
+        assert_eq!((spot(&e).0.as_str(), spot(&e).1.position.column > 2), ("twenty ü", true));
+        // The whole page is gone: there's still somewhere to type.
+        e.take("");
+        assert_eq!((kinds(&e), e.dirty_at.is_none()), (vec![Kind::Text], true));
     }
 
     #[test]

@@ -143,9 +143,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if e.conflict.is_some() {
                 let bar = row![
                     icons::ui("triangle-alert", 15.0, resolve("yellow")),
-                    text("The AI changed this page.").size(ts(13.0)),
+                    text(if e.id.is_some() { "Someone else changed the same part of this page." } else { "The AI changed this page." }).size(ts(13.0)),
                     Space::new().width(Fill),
-                    action("sparkles", "Show the AI's version").main().on_press(msg(Msg::ShowTheirs)),
+                    if e.id.is_some() { action("users", "Show theirs") } else { action("sparkles", "Show the AI's version") }.main().on_press(msg(Msg::ShowTheirs)),
                     button(text("Keep mine").size(ts(12.0))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::KeepMine)),
                 ]
                 .spacing(10)

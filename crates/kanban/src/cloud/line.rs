@@ -35,7 +35,8 @@ const OFFLINE: &str = "You're offline";
 
 #[derive(Debug, Clone)]
 pub enum Say {
-    State(State),
+    /// For the window's screens, which come later.
+    State(#[allow(dead_code)] State),
     /// New ones.
     Notices(Vec<Notice>),
     /// This computer isn't in the team any more, and the folder is gone. What wasn't sent is in this file.
@@ -60,6 +61,7 @@ pub trait Keys: Send + Sync + 'static {
 }
 
 pub enum Order {
+    #[allow(dead_code)]
     Ask(Ask, oneshot::Sender<Result<Value, String>>),
     Now,
 }
@@ -75,6 +77,8 @@ pub fn handle() -> (Handle, Orders) {
     (Handle(to), from)
 }
 
+// The window's screens will ask for things.
+#[allow(dead_code)]
 impl Handle {
     pub async fn ask(&self, what: Ask) -> Result<Value, String> {
         let (to, answer) = oneshot::channel();
@@ -143,6 +147,31 @@ async fn join_at(dir: &Path, aside: PathBuf, address: &str, first: ToServer, key
         Some(End::Stopped(s)) => Err(s.words().into()),
         _ => Err("That server answered with something odd".into()),
     }
+}
+
+/// Does what `asks` say, in order. It writes nothing, so it can run beside a line on the same folder.
+pub async fn share(dir: PathBuf, aside: PathBuf, asks: Vec<Ask>, keys: &impl Keys) -> Result<(), String> {
+    let mut session = Session::open(dir, aside).map_err(|e| e.to_string())?.ok_or("This computer is in no team yet")?;
+    let at = session.account().map_err(|e| e.to_string())?.address;
+    let hello = session.hello(&keys.get().unwrap_or_default(), &at).map_err(|e| e.to_string())?;
+    let mut ws = connect(&at).await.map_err(|e| format!("Couldn't reach your team's server: {e}"))?;
+    ws.send(text(&hello)).await.map_err(|e| e.to_string())?;
+    for (n, what) in asks.into_iter().enumerate() {
+        let number = n as u64;
+        ws.send(text(&ToServer::Ask { number, what })).await.map_err(|e| e.to_string())?;
+        loop {
+            let Ok(Some(Ok(m))) = timeout(SILENT, ws.next()).await else { return Err("The connection was lost. Try again".into()) };
+            if let Message::Text(t) = m
+                && let Ok(FromServer::Reply { number: to, said }) = serde_json::from_str(&t)
+                && to == number
+            {
+                said?;
+                break;
+            }
+        }
+    }
+    let _ = ws.close(None).await;
+    Ok(())
 }
 
 /// Tells whenever a change waits or there's something to say, whichever program wrote it.

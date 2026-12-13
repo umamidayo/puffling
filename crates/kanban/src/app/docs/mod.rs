@@ -20,6 +20,9 @@ use kanban_core::markdown::{self, Kind, MediaKind, embed_file, media_kind, youtu
 use kanban_core::ops::Op;
 use kanban_core::ops::docs::{list_docs, read_doc};
 use kanban_core::ops::files::{files_dir, list_files};
+use kanban_core::store::StoreError;
+use kanban_core::sync::mirror::Seen;
+use kanban_core::sync::text::merge_text;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -153,12 +156,12 @@ fn msg(m: Msg) -> Message {
 }
 
 /// A page's menus know their block by its place, which an outside change moves.
-fn close_page_menu(menu: &mut Option<super::menus::Open>) {
+pub(super) fn close_page_menu(menu: &mut Option<super::menus::Open>) {
     menu.take_if(|o| matches!(o.id, MenuId::Doc(_) | MenuId::Lang(_) | MenuId::Mention(_) | MenuId::Context(Target::Text { block: Some(_), .. } | Target::Block(_))));
 }
 
 /// `base`, or `base (2)`, `base (3)`… whichever no page uses yet (Windows names ignore case).
-fn free_name(pages: &[String], base: &str) -> String {
+pub(super) fn free_name(pages: &[String], base: &str) -> String {
     let taken = |n: &str| pages.iter().any(|p| p.eq_ignore_ascii_case(n));
     let mut name = base.to_string();
     let mut n = 2;
@@ -183,7 +186,8 @@ impl App {
         let d = &mut self.docs;
         d.media.retain(|p, m| p.parent() != Some(&dir) || !matches!(m, Some(Loaded::Broken(_))) && p.file_name().is_some_and(|n| d.files.iter().any(|f| f.eq_ignore_ascii_case(&n.to_string_lossy()))));
         d.shapes.retain(|p, _| p.parent() != Some(&dir) || p.file_name().is_some_and(|n| d.files.iter().any(|f| f.eq_ignore_ascii_case(&n.to_string_lossy()))));
-        let Some(open) = &mut self.docs.open else { return };
+        self.follow_doc();
+        let (Some(ctx), Some(open)) = (&self.ctx, &mut self.docs.open) else { return };
         let dirty = open.dirty_at.is_some();
         if !self.docs.pages.contains(&open.title) {
             if !dirty {
@@ -191,6 +195,9 @@ impl App {
                 close_page_menu(&mut self.menu);
             }
             return;
+        }
+        if open.id.is_some() {
+            return self.join_doc();
         }
         if let Ok(disk) = read_doc(&ctx.docs_dir, &open.title)
             && disk != open.saved_text
@@ -204,23 +211,66 @@ impl App {
         }
     }
 
+    /// On a shared board: what others did to the open page comes in beside what's being typed. Only where both changed
+    /// the same block, the bar asks.
+    fn join_doc(&mut self) {
+        let (Some(ctx), Some(open)) = (&self.ctx, &mut self.docs.open) else { return };
+        let Ok(now) = read_doc(&ctx.docs_dir, &open.title) else { return };
+        if now == open.saved_text && open.conflict.is_none() {
+            return;
+        }
+        let typed = if open.dirty_at.is_some() { markdown::serialize(&open.page) } else { open.saved_text.clone() };
+        let joined = merge_text(&open.saved_text, &typed, &now);
+        if !joined.clashes.is_empty() {
+            open.conflict = Some(now);
+            return;
+        }
+        open.conflict = None;
+        if joined.text == now {
+            open.dirty_at = None;
+        }
+        open.saved_text = now;
+        if open.take(&joined.text) {
+            close_page_menu(&mut self.menu);
+        }
+    }
+
     /// Writes `text` as the open page without a toast (the activity log still records it, for undo).
     /// On failure nothing on screen changes: the typing stays and is tried again a little later.
     fn save_doc(&mut self, title: &str, text: String) -> bool {
         let Some(id) = self.current.clone() else { return false };
-        match self.store.execute(&id, Op::WriteDoc { title: title.into(), text: Some(text.clone()) }) {
+        let op = Op::WriteDoc { title: title.into(), text: Some(text.clone()) };
+        let result = match (&self.ctx, self.docs.open.as_ref().filter(|e| e.title == title && e.id.is_some())) {
+            (Some(ctx), Some(open)) => self.store.execute_seen(&id, op, Seen { ctx, page: Some(&open.saved_text) }),
+            _ => self.store.execute(&id, op),
+        };
+        match result {
             Ok(_) => {
+                let page = self.store.page_id(&id, title);
+                // On a shared board, what others did a moment ago may have come in with it.
+                let now = page.as_ref().and_then(|_| read_doc(&self.ctx.as_ref()?.docs_dir, title).ok());
                 if let Some(open) = self.docs.open.as_mut().filter(|e| e.title == title) {
+                    if let Some(now) = now.as_ref().filter(|n| **n != text)
+                        && open.take(now)
+                    {
+                        close_page_menu(&mut self.menu);
+                    }
                     // Before the reload, so it doesn't take our own write for an outside change.
-                    open.saved_text = text;
-                    open.dirty_at = None;
+                    open.saved_text = now.unwrap_or(text);
+                    (open.id, open.dirty_at, open.refused) = (page, None, None);
                 }
                 self.reload();
                 true
             }
             Err(e) => {
                 if let Some(open) = self.docs.open.as_mut().filter(|e| e.title == title) {
-                    open.dirty_at = Some(Instant::now() + Duration::from_secs(2));
+                    if matches!(e, StoreError::Refused(_) | StoreError::ReadOnly(_)) {
+                        // Trying again changes nothing until something else is typed.
+                        let asked = open.refused.is_some_and(|r| Some(r.0) == open.dirty_at && r.1);
+                        open.refused = open.dirty_at.map(|at| (at, asked));
+                    } else {
+                        open.dirty_at = Some(Instant::now() + Duration::from_secs(2));
+                    }
                 }
                 self.error(e);
                 false
@@ -231,6 +281,10 @@ impl App {
     /// Saves unsaved typing now. `false` while typing is still unsaved: the write failed, or the
     /// page changed on disk since it was loaded (that raises the conflict bar instead of writing).
     pub(super) fn flush_doc(&mut self) -> bool {
+        self.follow_doc();
+        if self.docs.open.as_ref().is_some_and(|e| e.id.is_some() && e.dirty_at.is_some()) {
+            self.join_doc();
+        }
         let Some(ctx) = &self.ctx else { return true };
         let Some(open) = self.docs.open.as_mut().filter(|e| e.dirty_at.is_some()) else { return true };
         if open.conflict.is_some() {
@@ -269,18 +323,42 @@ impl App {
         self.docs.open = Some(open);
     }
 
-    /// Saves before leaving the open page; `false` (with a toast) when that would drop typing.
-    pub(super) fn leave_doc(&mut self) -> bool {
+    /// Saves the open page; `false` (with a toast) when its typing is still unsaved.
+    fn settle_doc(&mut self) -> bool {
         let ok = self.flush_doc();
-        if !ok && self.docs.open.as_ref().is_some_and(|e| e.conflict.is_some()) {
-            self.error("The AI changed this page: pick a version in the bar first");
+        if let Some(open) = self.docs.open.as_ref().filter(|e| !ok && e.conflict.is_some()) {
+            let who = if open.id.is_some() { "Someone" } else { "The AI" };
+            self.error(format!("{who} changed this page: pick a version in the bar first"));
         }
         ok
     }
 
+    /// Saves before leaving the open page; `false` (with a toast) when that would drop typing. Typing that can't be
+    /// saved as it is holds the page open once.
+    pub(super) fn leave_doc(&mut self) -> bool {
+        if self.settle_doc() {
+            return true;
+        }
+        let Some(open) = &mut self.docs.open else { return true };
+        let Some((at, asked)) = &mut open.refused else { return false };
+        if open.conflict.is_some() || Some(*at) != open.dirty_at {
+            return false;
+        }
+        if std::mem::replace(asked, true) {
+            let title = open.title.clone();
+            self.docs.open = None;
+            if self.docs.pages.contains(&title) {
+                self.open_doc(&title);
+            }
+            return true;
+        }
+        self.error("Leave this page once more to drop what you typed");
+        false
+    }
+
     /// Autosave once typing has paused.
     pub(super) fn docs_tick(&mut self, now: Instant) {
-        if self.docs.open.as_ref().is_some_and(|e| e.conflict.is_none() && e.dirty_at.is_some_and(|t| now.saturating_duration_since(t) >= AUTOSAVE)) {
+        if self.docs.open.as_ref().is_some_and(|e| e.conflict.is_none() && e.refused.is_none_or(|r| Some(r.0) != e.dirty_at) && e.dirty_at.is_some_and(|t| now.saturating_duration_since(t) >= AUTOSAVE)) {
             self.flush_doc();
         }
     }
@@ -289,7 +367,12 @@ impl App {
         let Some(ctx) = &self.ctx else { return };
         self.docs.media.clear();
         match read_doc(&ctx.docs_dir, title) {
-            Ok(text) => self.docs.open = Some(editor::Editor::load(title, &text)),
+            Ok(text) => {
+                let id = self.current.as_ref().and_then(|b| self.store.page_id(b, title));
+                let mut open = editor::Editor::load(title, &text);
+                open.id = id;
+                self.docs.open = Some(open);
+            }
             Err(e) => self.error(e),
         }
     }
@@ -477,7 +560,7 @@ impl App {
                     return Task::none();
                 }
                 // Saved under the old name first; the rename then moves it.
-                if !self.leave_doc() {
+                if !self.settle_doc() {
                     return Task::none();
                 }
                 // Held aside: the reload inside run_op would close a page whose old name is gone.
@@ -565,6 +648,11 @@ impl App {
                 if let Some(open) = &mut self.docs.open
                     && let Some(theirs) = open.conflict.take()
                 {
+                    if open.id.is_some() {
+                        // Only where both changed the same: what else they did comes in.
+                        let joined = merge_text(&open.saved_text, &theirs, &markdown::serialize(&open.page));
+                        open.take(&joined.text);
+                    }
                     // Seen and overruled: mine is written over it (theirs stays in undo).
                     open.saved_text = theirs;
                 }
@@ -573,12 +661,16 @@ impl App {
             Msg::ShowTheirs => {
                 let Some(open) = &mut self.docs.open else { return Task::none() };
                 let Some(theirs) = open.conflict.take() else { return Task::none() };
-                let (title, mine) = (open.title.clone(), markdown::serialize(&open.page));
+                let (title, mine, shared) = (open.title.clone(), markdown::serialize(&open.page), open.id.is_some());
                 // Undo brings mine back, so it has to be saved first.
                 if !self.save_doc(&title, mine) {
                     if let Some(open) = &mut self.docs.open {
                         open.conflict = Some(theirs);
                     }
+                    return Task::none();
+                }
+                if shared {
+                    // Saving joined them: theirs where both changed the same, and mine is kept in the notice.
                     return Task::none();
                 }
                 self.save_doc(&title, theirs.clone());
@@ -587,7 +679,7 @@ impl App {
             Msg::Undo(redo) => {
                 let Some(open) = &self.docs.open else { return Task::none() };
                 let (focus, title) = (open.focus, open.title.clone());
-                if !self.leave_doc() {
+                if !self.settle_doc() {
                     return Task::none();
                 }
                 let Some(board) = self.current.clone() else { return Task::none() };

@@ -705,7 +705,7 @@ fn type_key(k: text_editor::KeyPress, many: bool) -> Option<Binding<Message>> {
 }
 
 /// The box for the piece being typed, with what to do when it was changed elsewhere meanwhile.
-fn typing_box<'a>(t: &'a Typing, empty: &'a str, size: f32) -> Element<'a, Message> {
+fn typing_box<'a>(app: &App, t: &'a Typing, empty: &'a str, size: f32) -> Element<'a, Message> {
     let many = t.piece.many_lines();
     let input = iced::widget::text_editor(&t.text)
         .id(TYPE_ID)
@@ -717,9 +717,10 @@ fn typing_box<'a>(t: &'a Typing, empty: &'a str, size: f32) -> Element<'a, Messa
         .max_height(ts(260.0))
         .style(typed_style);
     let conflict = t.theirs.as_ref().map(|theirs| {
-        let words = if theirs.is_some() { "The AI changed this meanwhile." } else { "The AI removed this meanwhile." };
+        let (who, show) = if app.shows_cloud() { ("Someone", "Show theirs") } else { ("The AI", "Show the AI's version") };
+        let words = format!("{who} {} this meanwhile.", if theirs.is_some() { "changed" } else { "removed" });
         let words = text(words).size(ts(12.0)).color(resolve("yellow"));
-        row![words, small("Show the AI's version", Some(card_msg(Msg::ShowTheirs))), quiet_button("Keep mine", card_msg(Msg::KeepMine))].spacing(8).align_y(Alignment::Center).wrap()
+        row![words, small(show, Some(card_msg(Msg::ShowTheirs))), quiet_button("Keep mine", card_msg(Msg::KeepMine))].spacing(8).align_y(Alignment::Center).wrap()
     });
     let tools = (t.piece == Piece::Comment).then(|| {
         row![
@@ -781,7 +782,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     let lit = |p: Piece| s.lit == Some(Stop::Piece(p));
 
     let title: Element<'a, Message> = match typing(Piece::Title) {
-        Some(t) => typing_box(t, "Card title", 20.0),
+        Some(t) => typing_box(app, t, "Card title", 20.0),
         None => piece(text(&card.title).size(ts(21.0)).font(MEDIUM).line_height(1.3), Piece::Title, lit(Piece::Title)),
     };
     let top = row![container(title).width(Fill), round_in("x", ("Close", "Esc"), tok().text, 32.0, Some(if s.gone { card_msg(Msg::Discard) } else { Message::CloseModal }))].spacing(6);
@@ -803,7 +804,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     });
 
     let description: Element<'a, Message> = match typing(Piece::Description) {
-        Some(t) => typing_box(t, "Notes, links, steps…", 14.0),
+        Some(t) => typing_box(app, t, "Notes, links, steps…", 14.0),
         None if card.description.trim().is_empty() => quiet("Add a description", Piece::Description, lit(Piece::Description)),
         None => piece(text(card.description.trim_end()).size(ts(14.0)).line_height(1.45), Piece::Description, lit(Piece::Description)),
     };
@@ -817,7 +818,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     let mut checks = column![ring].spacing(3);
     for (i, item) in card.checklist.iter().enumerate() {
         let line: Element<'a, Message> = match typing(Piece::Item(i)) {
-            Some(t) => typing_box(t, "Empty removes it", 13.0),
+            Some(t) => typing_box(app, t, "Empty removes it", 13.0),
             None => {
                 let words: text::Span<'a, ()> = span(item.text.as_str()).strikethrough(item.done);
                 let words = rich_text([words]).size(ts(13.0)).color(if item.done { SOFT } else { tok().text });
@@ -833,7 +834,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         checks = checks.push(tick_row(&item.text, item.done, line, card_msg(Msg::Tick(i, item.text.clone()))));
     }
     checks = checks.push(match typing(Piece::NewItem) {
-        Some(t) => typing_box(t, "New item, then Enter", 13.0),
+        Some(t) => typing_box(app, t, "New item, then Enter", 13.0),
         None => quiet(if all > 0 { "Add an item" } else { "Add a checklist" }, Piece::NewItem, lit(Piece::NewItem)),
     });
 
@@ -849,7 +850,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         comments = comments.push(container(row![author_badge(c.author), bubble].spacing(10)).padding(inset));
     }
     comments = comments.push(match typing(Piece::Comment) {
-        Some(t) => typing_box(t, "Write a comment, then Enter", 13.0),
+        Some(t) => typing_box(app, t, "Write a comment, then Enter", 13.0),
         None => quiet(if app.drafts.contains_key(&card.id) { "Finish your comment" } else { "Write a comment" }, Piece::Comment, lit(Piece::Comment)),
     });
 

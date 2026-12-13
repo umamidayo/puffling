@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
+pub use files::free_file;
 pub use session::{End, Heard, Session, address};
 pub use share::share;
 pub use tell::{Notice, What};
@@ -268,9 +269,9 @@ impl Cloud {
         self.look(board, &me, |l| l.mirror.shown.id(Shelved::Page, title).map(String::from)).ok()?
     }
 
-    pub fn page_called(&self, board: &str, id: &str) -> Option<String> {
-        let me = self.account().ok()?.me;
-        self.look(board, &me, |l| l.mirror.shown.known(Shelved::Page, id).filter(|k| !k.gone).map(|k| k.name.clone())).ok()?
+    pub fn page_called(&self, board: &str, id: &str) -> Result<Option<String>, StoreError> {
+        let me = self.account()?.me;
+        self.look(board, &me, |l| l.mirror.shown.known(Shelved::Page, id).filter(|k| !k.gone).map(|k| k.name.clone()))
     }
 
     /// Drops history that's both old and more than anyone looks through.

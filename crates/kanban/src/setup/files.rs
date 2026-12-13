@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW};
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserProgramFiles, IShellLinkW, KF_FLAG_CREATE, SHGetKnownFolderPath, ShellLink};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Programs, FOLDERID_UserProgramFiles, IShellLinkW, KF_FLAG_CREATE, SHGetKnownFolderPath, ShellLink};
 use windows::core::{GUID, HSTRING, Interface};
 
 pub const NAME: &str = "Puffling";
@@ -86,6 +86,10 @@ fn known(id: &GUID) -> Result<PathBuf, String> {
         CoTaskMemFree(Some(p.0 as _));
         Ok(PathBuf::from(path.to_os_string()))
     }
+}
+
+pub fn documents() -> Result<PathBuf, String> {
+    known(&FOLDERID_Documents)
 }
 
 pub fn is_installer() -> bool {

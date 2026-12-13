@@ -7,6 +7,7 @@ pub mod archive_view;
 pub mod details;
 pub mod docs;
 pub mod card_editor;
+pub mod cloud;
 pub mod connect;
 pub mod filter_bar;
 #[cfg(test)]
@@ -46,7 +47,8 @@ use kanban_core::store::{Store, StoreError};
 use anim::Anims;
 use drag::{Drag, Item, Outcome, Target};
 use keys::{Action, Dir};
-use std::collections::HashMap;
+use kanban_core::sync::mirror::Seen;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use toasts::{Toasts, UndoTarget};
@@ -167,8 +169,10 @@ pub struct App {
     /// The open menu: a right-click menu, a dropdown, or one of the top bar's.
     pub menu: Option<menus::Open>,
     pub bar: top_bar::Bar,
-    /// The newest activity entry seen for the current board.
-    pub last_entry: Option<String>,
+    /// The current board's activity entries that were seen.
+    pub known: HashSet<String>,
+    /// `None`: this computer is in no team.
+    pub cloud: Option<cloud::Place>,
     /// A disk change arrived mid-drag or mid-edit; apply it once that ends.
     pub reload_pending: bool,
     /// Cards Claude moved are fading out; the changed board shows from then on.
@@ -279,6 +283,7 @@ pub enum Message {
     ToggleLane(Option<String>),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
+    Cloud(crate::cloud::line::Say),
 }
 
 /// `m`, with the window it happened in.
@@ -292,9 +297,10 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 }
 
 impl App {
-    /// `hidden`: without its window, which the tray icon opens.
-    pub fn boot(hidden: bool) -> (App, Task<Message>) {
-        let (mut app, task) = App::start(std::env::var_os("KANBAN_DATA_DIR"), crate::paths::prefs_dir());
+    /// `hidden`: without its window, which the tray icon opens. `folder`: instead of the one it usually shows.
+    pub fn boot(hidden: bool, folder: Option<PathBuf>) -> (App, Task<Message>) {
+        let env = folder.map(PathBuf::into_os_string).or_else(|| std::env::var_os("KANBAN_DATA_DIR"));
+        let (mut app, task) = App::start(env, crate::paths::prefs_dir());
         app.apply_look();
         let hello = app.greet();
         app.check_due(jiff::ZonedDateTime::now().datetime());
@@ -353,13 +359,17 @@ impl App {
             self.prefs = prefs;
             return Ok(());
         }
+        self.show_folder(dir);
+        Ok(())
+    }
+
+    fn show_folder(&mut self, dir: PathBuf) {
         let (mut app, _) = App::open(dir, self.prefs_dir.clone());
         app.modal = std::mem::take(&mut self.modal);
         (app.size, app.maximized) = (self.size, self.maximized);
         app.settle_panels(true);
         *self = app;
         self.check_due(jiff::ZonedDateTime::now().datetime());
-        Ok(())
     }
 
     /// Makes the saved theme, accent and text size the active look.
@@ -371,7 +381,13 @@ impl App {
 
     pub fn open(dir: PathBuf, prefs_dir: PathBuf) -> (App, Task<Message>) {
         let prefs = Prefs::load(&prefs_dir);
-        let store = Store::open(dir, Author::User).expect("open data folder");
+        let folder = crate::paths::cloud_dir(&prefs_dir);
+        let cloud = folder.join(kanban_core::cloud::ACCOUNT).exists().then(|| cloud::Place { aside: crate::paths::aside_dir(&prefs_dir), folder });
+        let store = match &cloud {
+            Some(c) if c.folder == dir => Store::open_cloud(dir, Author::User, c.aside.clone()),
+            _ => Store::open(dir, Author::User),
+        };
+        let store = store.expect("open data folder");
         let mut app = App {
             store,
             prefs_dir,
@@ -407,7 +423,8 @@ impl App {
             maximized: false,
             menu: None,
             bar: Default::default(),
-            last_entry: None,
+            known: Default::default(),
+            cloud,
             reload_pending: false,
             leaving: None,
             mcp_status: crate::mcp::status::McpStatus::default(),
@@ -492,7 +509,7 @@ impl App {
                     self.anims.start_hop((new as f32 - old as f32) * (sidebar::ROW_H + sidebar::ROW_GAP), Instant::now());
                 }
                 self.set_ctx(ctx);
-                self.last_entry = self.newest_entry(&id);
+                self.known = self.log.iter().map(|e| e.id.clone()).collect();
                 self.current = Some(id);
                 self.selected = None;
                 self.editing = Editing::None;
@@ -507,11 +524,7 @@ impl App {
     }
 
     fn activity(&self, board_id: &str) -> Vec<ActivityEntry> {
-        kanban_core::activity::read(&self.store.activity_path(board_id)).unwrap_or_default()
-    }
-
-    fn newest_entry(&self, board_id: &str) -> Option<String> {
-        self.activity(board_id).last().map(|e| e.id.clone())
+        self.store.activity(board_id).unwrap_or_default()
     }
 
     fn on_disk(&mut self, events: Vec<watch::DiskEvent>) {
@@ -566,6 +579,9 @@ impl App {
         let ctx = match self.store.load_board(&id) {
             Ok(c) => c,
             Err(StoreError::BoardNotFound(_)) => {
+                if self.shows_cloud() && self.put_typing_aside() {
+                    self.error("This board was deleted. What you were typing is in Documents.");
+                }
                 self.refresh_boards();
                 return self.select_fallback();
             }
@@ -573,14 +589,20 @@ impl App {
             Err(_) => return,
         };
         let log = self.activity(&id);
-        let fresh = kanban_core::activity::entries_after(&log, self.last_entry.as_deref());
+        let me = self.store.me().ok().flatten();
+        // By id: on a shared board, what others did can come in before one's own.
+        let fresh: Vec<ActivityEntry> = log.iter().filter(|e| !self.known.contains(&e.id)).cloned().collect();
         let now = Instant::now();
         let old = self.ctx.as_ref().map(|c| c.board.clone());
         let changed = old.as_ref().map_or_else(Vec::new, |o| reload::changed_cards(o, &ctx.board));
         let differs = self.ctx.as_ref() != Some(&ctx);
-        let source = reload::classify(fresh, self.store.write_id());
-        if let (reload::Source::Claude(_), Some(old), true) = (&source, &old, self.anims.enabled) {
-            let left = reload::left_their_column(old, &ctx.board);
+        let source = reload::classify(&fresh, self.store.write_id(), me.as_deref());
+        let others = matches!(source, reload::Source::Others);
+        if let (reload::Source::Claude(entries), Some(old), true) = (&source, &old, self.anims.enabled) {
+            let mut left = reload::left_their_column(old, &ctx.board);
+            if me.is_some() {
+                left.retain(|c| entries.iter().any(|e| e.card_id.as_ref() == Some(c)));
+            }
             match self.leaving {
                 None if !left.is_empty() => {
                     for c in left {
@@ -597,10 +619,11 @@ impl App {
         self.leaving = None;
         match source {
             _ if fresh.is_empty() && !differs => {}
-            reload::Source::Own => {}
+            reload::Source::Own | reload::Source::Others => {}
             reload::Source::Claude(entries) => {
                 let on_board = |c: &String| ctx.board.find_card(c).is_some();
-                let mut cards: Vec<String> = changed;
+                // On a shared board some of it may be someone else's.
+                let mut cards = if me.is_some() { Vec::new() } else { changed };
                 cards.extend(entries.iter().filter_map(|e| e.card_id.clone()).filter(on_board));
                 let column = |b: &kanban_core::model::Board, id: &str| b.find_card(id).map(|(c, _)| b.columns[c].id.clone());
                 for c in cards {
@@ -619,7 +642,7 @@ impl App {
                 }
             }
         }
-        self.last_entry = log.last().map(|e| e.id.clone());
+        self.known = log.into_iter().map(|e| e.id).collect();
         // Pages aren't part of the board, so a page Claude wrote shows up here even when nothing else changed.
         self.refresh_docs();
         if differs {
@@ -627,6 +650,10 @@ impl App {
                 && ctx.board.find_card(sel).is_none()
             {
                 self.selected = None;
+            }
+            if others {
+                // Not compared with what was there: a column that someone else filled isn't news.
+                self.ctx = None;
             }
             self.set_ctx(ctx);
         }
@@ -672,7 +699,10 @@ impl App {
     pub fn run_op_on(&mut self, board_id: &str, op: Op) -> Option<ActivityEntry> {
         let old = self.ctx.as_ref().map(|c| c.board.clone());
         let cue = self.ctx.as_ref().filter(|c| c.board.id == board_id).and_then(|c| alerts::cue(&op, &c.board));
-        let result = self.store.execute(board_id, op);
+        let result = match &self.ctx {
+            Some(ctx) if ctx.board.id == board_id => self.store.execute_seen(board_id, op, Seen { ctx, page: None }),
+            _ => self.store.execute(board_id, op),
+        };
         self.reload();
         if self.current.as_deref() != Some(board_id) {
             self.refresh_boards();
@@ -990,8 +1020,7 @@ impl App {
     /// The newest 20 activity lines about a card.
     fn card_history(&self, card_id: &str) -> Vec<(String, String)> {
         let Some(board) = &self.current else { return Vec::new() };
-        let entries = kanban_core::activity::read(&self.store.activity_path(board)).unwrap_or_default();
-        entries.into_iter().rev().filter(|e| e.card_id.as_deref() == Some(card_id)).take(20).map(|e| (e.text, card_editor::ago(e.at))).collect()
+        self.activity(board).into_iter().rev().filter(|e| e.card_id.as_deref() == Some(card_id)).take(20).map(|e| (e.text, card_editor::ago(e.at))).collect()
     }
 
     pub(crate) fn open_card(&mut self, id: String) {
@@ -1553,6 +1582,7 @@ impl App {
             Message::Docs(m) => return self.docs_msg(m),
             Message::Activity(m) => self.activity_msg(m),
             Message::Alerts(m) => return self.alerts_msg(m),
+            Message::Cloud(say) => self.cloud_msg(say),
             Message::SetLayout(layout) => {
                 self.run_op(Op::SetLayout { layout });
             }
@@ -1838,6 +1868,9 @@ impl App {
         subs.push(iced::time::every(Duration::from_secs(60 * 60)).map(|_| Message::Alerts(alerts::Msg::Hourly)));
         subs.push(crate::winnotify::clicks().map(|t| Message::Alerts(alerts::Msg::Clicked(t))));
         subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
+        if let Some(c) = &self.cloud {
+            subs.push(crate::cloud::subscription(c.folder.clone(), c.aside.clone()).map(Message::Cloud));
+        }
         subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
         if self.prefs.tray {
             subs.push(tray::subscription().map(Message::Tray));
