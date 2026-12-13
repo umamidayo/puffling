@@ -6,6 +6,7 @@ pub mod mirror;
 pub mod referee;
 pub mod space;
 pub mod text;
+pub mod wire;
 #[cfg(test)]
 mod together;
 

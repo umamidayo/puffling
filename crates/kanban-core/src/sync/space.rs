@@ -1,7 +1,8 @@
 //! A shared board with its pages and files, and what is remembered about each thing on it.
 use super::change::{Named, Shelved, id_of, mentions};
-use super::fit::Thing;
+use super::fit::{Refusal, Thing};
 use super::list::give_ids;
+use super::wire::MAX_PAGE;
 use crate::model::Layout;
 use crate::ops::docs::sanitize_title;
 use crate::ops::{BoardCtx, Op, OpError, Stamp, apply_on};
@@ -33,6 +34,46 @@ pub struct Space<S = Memory> {
     cards: BTreeMap<String, Known>,
     pages: BTreeMap<String, Known>,
     files: BTreeMap<String, Known>,
+}
+
+impl Space {
+    /// A board that someone sends to be shared. What it says about people isn't taken over, as the sender could have
+    /// made that up.
+    pub fn received(mut ctx: BoardCtx, pages: Vec<(Named, String)>, files: Vec<Named>) -> Result<Space, Refusal> {
+        let no = |why: String| Err(Refusal::Invalid(why));
+        ctx.board.layout = Layout::default();
+        let (mut ids, mut columns) = (BTreeSet::new(), BTreeSet::new());
+        for card in ctx.board.columns.iter_mut().flat_map(|c| &mut c.cards).chain(ctx.archive.iter_mut().map(|a| &mut a.card)) {
+            if !ids.insert(card.id.clone()) {
+                return no(format!("two cards have the id {}", card.id));
+            }
+            card.comments.iter_mut().for_each(|c| c.who = None);
+            (card.people, card.last_moved_who) = (Vec::new(), None);
+        }
+        if !ctx.board.columns.iter().all(|c| columns.insert(&c.id)) {
+            return no("two columns have the same id".into());
+        }
+        let mut space = Space::new(ctx, Memory::default());
+        let mut names = BTreeSet::new();
+        for (named, text) in pages.iter().map(|(n, t)| (n, Some(t))).chain(files.iter().map(|n| (n, None))) {
+            if sanitize_title(&named.name) != named.name || named.name.starts_with('.') && named.kind == Shelved::File {
+                return no(format!("“{}” can't be a name", named.name));
+            }
+            if (named.kind == Shelved::Page) != text.is_some() || named.id.is_empty() {
+                return no(format!("“{}” has no id", named.name));
+            }
+            if space.known(named.kind, &named.id).is_some() || !names.insert((named.kind, named.name.to_lowercase())) {
+                return no(format!("there are two called “{}”", named.name));
+            }
+            match text {
+                Some(t) if t.len() > MAX_PAGE => return no(format!("the page “{}” is over 5 MB", named.name)),
+                Some(t) => drop(space.shelf.pages.insert(named.name.clone(), t.clone())),
+                None => drop(space.shelf.files.insert(named.name.clone())),
+            }
+            space.name(named);
+        }
+        Ok(space)
+    }
 }
 
 impl<S: Shelf> Space<S> {

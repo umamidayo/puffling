@@ -6,13 +6,38 @@ use super::mirror::{Lost, Mirror};
 use super::referee::{Answer, Numbered, Referee};
 use super::space::Space;
 use super::text::Clash;
+use super::wire::{MAX_PAGE, MAX_PARTS};
 use crate::model::{Author, Card, ChecklistItem, Comment, Entry, EntryKind};
 use crate::ops::test_util::{ctx, now};
 use crate::ops::{CardPatch, ColumnPatch, Op, Stamp};
 use crate::shelf::{Memory, Shelf};
 
+struct Server {
+    referee: Referee<Memory>,
+    records: std::collections::HashMap<String, (String, Option<Answer>)>,
+}
+
+impl Server {
+    fn new(space: Space) -> Server {
+        Server { referee: Referee::new(space, 0), records: Default::default() }
+    }
+    fn take(&mut self, change: Change, who: &str, now: jiff::Timestamp) -> Answer {
+        let id = change.id.clone();
+        let answer = self.referee.take(change, who, now, &self.records);
+        self.records.entry(id).or_insert_with(|| (who.into(), Some(answer.clone())));
+        answer
+    }
+}
+
+impl std::ops::Deref for Server {
+    type Target = Referee<Memory>;
+    fn deref(&self) -> &Referee<Memory> {
+        &self.referee
+    }
+}
+
 struct Room {
-    server: Referee<Memory>,
+    server: Server,
     people: Vec<Mirror>,
 }
 
@@ -28,7 +53,7 @@ fn room() -> Room {
         start.play(&write(title, text), &Stamp { by: Author::User, who: None, now: now() }, &names).unwrap();
     }
     let people = WHO.iter().map(|w| Mirror::open(w, start.clone(), 0, Vec::new())).collect();
-    Room { server: Referee::new(start, 0), people }
+    Room { server: Server::new(start), people }
 }
 
 fn patch(id: &str, p: CardPatch) -> Op {
@@ -628,7 +653,7 @@ fn an_old_checklist_keeps_both_peoples_ticks() {
     board.board.columns[0].cards[0].checklist = ["milk", "eggs", "eggs", "bread"].map(|t| ChecklistItem::new(t.into(), false)).to_vec();
     let start = Space::new(board, Memory::default());
     let people = WHO.iter().map(|w| Mirror::open(w, start.clone(), 0, Vec::new())).collect();
-    let mut r = Room { server: Referee::new(start, 0), people };
+    let mut r = Room { server: Server::new(start), people };
     let tick = |r: &mut Room, who: usize, i: usize| {
         let mut l = r.people[who].shown.ctx.board.columns[0].cards[0].checklist.clone();
         l[i].done = true;
@@ -704,6 +729,61 @@ fn a_change_made_to_be_slow_is_not() {
     r.send(ROBIN);
     assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
     r.alike();
+}
+
+#[test]
+fn an_old_answer_lets_go_of_the_change() {
+    let mut r = room();
+    let c = r.make(ROBIN, title("a", "x"));
+    assert!(r.people[ROBIN].answered(&c.id, &Answer::Old).is_some());
+    assert!(r.people[ROBIN].pending.is_empty());
+    // The server gives that answer for a change whose own answer it has thrown away.
+    r.server.records.insert(c.id.clone(), ("robin".into(), None));
+    assert_eq!(r.server.take(c, "robin", now()), Answer::Old);
+    assert_eq!(r.server.seq, 0);
+}
+
+#[test]
+fn a_comment_from_the_future_gets_todays_time() {
+    let mut r = room();
+    let later = now() + jiff::SignedDuration::from_hours(9000);
+    let comment = Comment { id: "x".into(), author: Author::User, text: "hi".into(), at: later, who: None };
+    let c = r.people[ROBIN].make(Op::AddComment { card_id: "a".into(), comment }, Author::User, later).unwrap();
+    smooth(r.take(ROBIN, c));
+    assert!(r.card("a").comments[0].at <= now());
+    r.alike();
+}
+
+#[test]
+fn a_change_too_large_for_the_cloud_is_refused() {
+    let mut r = room();
+    let parts = |n: usize| Op::Batch { ops: vec![Op::Batch { ops: vec![title("a", "x"); n] }] };
+    assert!(matches!(r.people[ROBIN].make(parts(MAX_PARTS), Author::User, now()), Err(Refusal::Invalid(_))));
+    assert!(r.people[ROBIN].make(parts(MAX_PARTS - 1), Author::User, now()).is_ok());
+    let long = write("Guide", &"x".repeat(MAX_PAGE + 1));
+    assert!(matches!(r.people[ROBIN].make(long, Author::User, now()), Err(Refusal::Invalid(_))));
+}
+
+#[test]
+fn a_board_to_share_is_checked() {
+    let page = |name: &str, id: &str| (Named { kind: Shelved::Page, name: name.into(), id: id.into() }, "text".to_string());
+    let bad = |board: crate::ops::BoardCtx, pages| assert!(matches!(Space::received(board, pages, vec![]), Err(Refusal::Invalid(_))));
+    bad(ctx(), vec![page("Guide", "1"), page("guide", "2")]);
+    bad(ctx(), vec![page("Guide", "1"), page("Plan", "1")]);
+    bad(ctx(), vec![page("../Guide", "1")]);
+    bad(ctx(), vec![(page("Guide", "1").0, "x".repeat(MAX_PAGE + 1))]);
+    let mut twice = ctx();
+    twice.board.columns[1].cards = vec![new_card("a")];
+    bad(twice, vec![]);
+    // Names in it would be made up by the sender.
+    let mut named = ctx();
+    let card = &mut named.board.columns[0].cards[0];
+    card.comments = vec![Comment { id: "x".into(), author: Author::User, text: "hi".into(), at: now(), who: Some("sam".into()) }];
+    (card.people, card.last_moved_who) = (vec!["sam".into()], Some("sam".into()));
+    let s = Space::received(named, vec![page("Guide", "1")], vec![]).unwrap();
+    let card = &s.ctx.board.columns[0].cards[0];
+    assert_eq!((&card.comments[0].who, card.people.len(), &card.last_moved_who), (&None, 0, &None));
+    assert_eq!((s.id(Shelved::Page, "guide"), s.shelf.page("Guide").unwrap().as_str()), (Some("1"), "text"));
 }
 
 #[test]

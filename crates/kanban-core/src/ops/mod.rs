@@ -185,9 +185,10 @@ pub struct Stamp<'a> {
     pub now: Timestamp,
 }
 
-/// Puts the sender's name on everything in `op` that says who wrote or moved something.
+/// Puts the sender's name on everything in `op` that says who wrote or moved something, none of it later than now.
 pub fn sign(op: &mut Op, stamp: &Stamp) {
-    let comment = |c: &mut Comment| (c.author, c.who) = (stamp.by, stamp.who.map(Into::into));
+    // A clock that's ahead must not keep a comment below all later ones.
+    let comment = |c: &mut Comment| (c.author, c.who, c.at) = (stamp.by, stamp.who.map(Into::into), c.at.min(stamp.now));
     match op {
         Op::AddComment { comment: c, .. } => comment(c),
         Op::AddCard { card, .. } => {

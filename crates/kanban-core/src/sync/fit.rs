@@ -3,6 +3,7 @@ use super::change::{Change, Named, Shelved, id_of};
 use super::list::{MAX_MERGED, give_ids, merge_checklist, merge_set, reworded};
 use super::space::Space;
 use super::text::{Clash, Merged, merge_text};
+use super::wire::{MAX_PAGE, MAX_PARTS};
 use crate::model::Card;
 use crate::ops::docs::{free_title, relink_all, sanitize_title};
 use crate::ops::files::free_name;
@@ -58,6 +59,10 @@ fn invalid(why: &str) -> Refusal {
     Refusal::Invalid(why.into())
 }
 
+fn count(op: &Op) -> usize {
+    if let Op::Batch { ops } = op { 1 + ops.iter().map(count).sum::<usize>() } else { 1 }
+}
+
 /// What each part of a batch replaced. A batch is taken back from its last part to its first.
 fn parts(count: usize, was: Option<&Op>) -> Vec<Option<&Op>> {
     match was {
@@ -84,6 +89,10 @@ impl<S: Shelf> Space<S> {
             Some(u) => (u.op, Some(u.was), u.names, u.since.unwrap_or(change.seen)),
             None => (&change.op, change.was.as_ref(), &change.names[..], change.seen),
         };
+        // Each part is tried on a copy of the board.
+        if count(op) > MAX_PARTS + 1 {
+            return Err(invalid("that's too many changes at once"));
+        }
         // One name for each id, whatever was sent.
         let by_id: BTreeMap<_, _> = names.iter().map(|n| ((n.kind, &n.id), &n.name)).collect();
         let renames = by_id
@@ -95,6 +104,9 @@ impl<S: Shelf> Space<S> {
         let out = Fitted { op: op.clone(), names: Vec::new(), replaced: Vec::new(), clashes: Vec::new(), renamed: Vec::new() };
         let mut fit = Fit { space: self, stamp, who, names, renames, since, undo: undone.is_some(), after: change.after.iter(), out };
         let op = fit.one(op, was, &self.ctx)?;
+        if matches!(&op, Op::WriteDoc { text: Some(t), .. } if t.len() > MAX_PAGE) {
+            return Err(invalid("a page can't be over 5 MB"));
+        }
         Ok(Fitted { op, ..fit.out })
     }
 

@@ -36,55 +36,66 @@ pub enum Answer {
         renamed: Vec<(Shelved, String, String)>,
     },
     Refused(Refusal),
+    /// It was settled so long ago that nobody remembers how.
+    Old,
+}
+
+/// Where earlier answers are kept.
+pub trait Records {
+    /// Who sent the change with this id, and its answer, unless that was thrown away.
+    fn answer(&self, id: &str) -> Option<(String, Option<Answer>)>;
+    /// Whether a change that counts has taken this one back.
+    fn undone(&self, id: &str) -> bool;
+}
+
+impl Records for HashMap<String, (String, Option<Answer>)> {
+    fn answer(&self, id: &str) -> Option<(String, Option<Answer>)> {
+        self.get(id).cloned()
+    }
+    fn undone(&self, id: &str) -> bool {
+        self.values().any(|(_, a)| matches!(a, Some(Answer::Done { numbered, .. }) if numbered.entry.undoes.as_deref() == Some(id)))
+    }
 }
 
 pub struct Referee<S> {
     pub space: Space<S>,
     /// The last number given.
     pub seq: u64,
-    /// Whose change it was, and the answer, by the change's id.
-    /// shortcut: all of them in memory, until the server keeps them in its database (part 2).
-    answers: HashMap<String, (String, Answer)>,
 }
 
 impl<S: Shelf> Referee<S> {
     pub fn new(space: Space<S>, seq: u64) -> Referee<S> {
-        Referee { space, seq, answers: HashMap::new() }
+        Referee { space, seq }
     }
 
-    /// `who` comes from the key that was used, never from the message.
-    pub fn take(&mut self, change: Change, who: &str, now: Timestamp) -> Answer {
-        if let Some((sender, answer)) = self.answers.get(&change.id) {
-            let mine = sender == who;
-            return if mine { answer.clone() } else { Answer::Refused(Refusal::Invalid("that id is taken".into())) };
+    /// `who` comes from the key that was used, never from the message. The caller keeps the answer in `records`.
+    pub fn take(&mut self, change: Change, who: &str, now: Timestamp, records: &dyn Records) -> Answer {
+        match records.answer(&change.id) {
+            Some((sender, _)) if sender != who => Answer::Refused(Refusal::Invalid("that id is taken".into())),
+            Some((_, answer)) => answer.unwrap_or(Answer::Old),
+            None => self.decide(change, who, now, records).unwrap_or_else(Answer::Refused),
         }
-        let id = change.id.clone();
-        let answer = self.decide(change, who, now).unwrap_or_else(Answer::Refused);
-        self.answers.insert(id, (who.into(), answer.clone()));
-        answer
     }
 
-    fn decide(&mut self, mut change: Change, who: &str, now: Timestamp) -> Result<Answer, Refusal> {
+    fn decide(&mut self, mut change: Change, who: &str, now: Timestamp, records: &dyn Records) -> Result<Answer, Refusal> {
         let stamp = Stamp { by: change.by, who: Some(who), now: change.at.min(now) };
         sign(&mut change.op, &stamp);
         // What an undo does comes from the server's own log, so nobody can put words in someone's mouth with one.
         let undone = match &change.undoes {
-            Some(id) if self.answers.values().any(|(_, a)| matches!(a, Answer::Done { numbered, .. } if numbered.entry.undoes.as_ref() == Some(id))) => {
-                return Err(Refusal::Invalid("that was already undone".into()));
-            }
-            Some(id) => match self.answers.get(id) {
-                Some((_, Answer::Done { numbered, .. })) => Some(numbered),
+            Some(id) if records.undone(id) => return Err(Refusal::Invalid("that was already undone".into())),
+            Some(id) => match records.answer(id) {
+                Some((_, Some(Answer::Done { numbered, .. }))) => Some(numbered),
                 _ => return Err(Refusal::Invalid("there's nothing to undo".into())),
             },
             None => None,
         };
-        let back = match undone {
+        let back = match &undone {
             Some(n) => Some(n.undone().ok_or_else(|| Refusal::Invalid("that can't be undone".into()))?),
             None => None,
         };
         let fitted = self.space.fit(&change, who, back)?;
         let (text, card_id) = crate::describe::describe_on(&fitted.op, &self.space.ctx, &self.space.shelf);
-        let (text, kind) = match undone {
+        let (text, kind) = match &undone {
             Some(n) => (crate::undo::undo_text(&n.entry.text), "undo".into()),
             None => (text, crate::describe::kind(&fitted.op)),
         };
