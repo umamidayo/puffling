@@ -1,5 +1,6 @@
 //! Doc pages: one Markdown file per page in the board's `docs/` folder.
 use super::{BoardCtx, Op, OpError};
+use crate::shelf::{Shelf, same};
 use std::path::{Path, PathBuf};
 
 const RESERVED: [&str; 22] = [
@@ -64,24 +65,22 @@ pub fn read_doc(docs_dir: &Path, title: &str) -> Result<String, OpError> {
 }
 
 /// Write (`Some`) or delete (`None`) a page. The inverse holds the previous text, byte for byte.
-pub(super) fn write_doc(ctx: &mut BoardCtx, title: &str, text: Option<&str>) -> Result<Option<Op>, OpError> {
-    let path = doc_path(&ctx.docs_dir, title);
-    let previous = match read_doc(&ctx.docs_dir, title) {
+pub(super) fn write_doc(shelf: &mut dyn Shelf, title: &str, text: Option<&str>) -> Result<Option<Op>, OpError> {
+    let previous = match shelf.page(title) {
         Ok(t) => Some(t),
         Err(OpError::DocNotFound(_)) => None,
         Err(e) => return Err(e),
     };
-    match text {
-        Some(t) => crate::storage::atomic_write(&path, t.as_bytes()).map_err(io)?,
-        None if previous.is_none() => return Err(OpError::DocNotFound(title.into())),
-        None => std::fs::remove_file(&path).map_err(io)?,
+    if text.is_none() && previous.is_none() {
+        return Err(OpError::DocNotFound(title.into()));
     }
+    shelf.put_page(title, text)?;
     Ok(Some(Op::WriteDoc { title: title.into(), text: previous }))
 }
 
 /// `text` with its `[[from]]` and `[[from|…]]` pointing at `to`, if it has any.
 /// shortcut: also inside code; skip those once someone's code has a page's name in double brackets.
-fn relink(text: &str, from: &str, to: &str) -> Option<String> {
+pub(crate) fn relink(text: &str, from: &str, to: &str) -> Option<String> {
     let (mut out, mut last) = (String::new(), 0);
     for (i, _) in text.match_indices("[[") {
         let at = i + 2;
@@ -96,27 +95,32 @@ fn relink(text: &str, from: &str, to: &str) -> Option<String> {
     (last > 0).then(|| out + &text[last..])
 }
 
-/// Rename a page. A taken name gets " (2)", " (3)"…; cards and pages that link to the page follow it.
-pub(super) fn rename_doc(ctx: &mut BoardCtx, from: &str, to: &str) -> Result<Option<Op>, OpError> {
-    let src = doc_path(&ctx.docs_dir, from);
-    if !src.is_file() {
-        return Err(OpError::DocNotFound(from.into()));
-    }
-    let base = sanitize_title(to);
+/// `title`, or with " (2)", " (3)"… when another page than `own` has it.
+pub(crate) fn free_title(shelf: &dyn Shelf, title: &str, own: Option<&str>) -> String {
+    let base = sanitize_title(title);
     let mut name = base.clone();
     let mut n = 2;
-    while ctx.docs_dir.join(format!("{name}.md")).exists() && !name.eq_ignore_ascii_case(&sanitize_title(from)) {
+    while shelf.has_page(&name) && !own.is_some_and(|o| same(&name, &sanitize_title(o))) {
         name = format!("{base} ({n})");
         n += 1;
     }
-    std::fs::rename(&src, ctx.docs_dir.join(format!("{name}.md"))).map_err(io)?;
+    name
+}
+
+/// Rename a page. A taken name gets " (2)", " (3)"…; cards and pages that link to the page follow it.
+pub(super) fn rename_doc(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, from: &str, to: &str) -> Result<Option<Op>, OpError> {
+    if !shelf.has_page(from) {
+        return Err(OpError::DocNotFound(from.into()));
+    }
+    let name = free_title(shelf, to, Some(from));
+    shelf.move_page(from, &name)?;
     for card in ctx.board.columns.iter_mut().flat_map(|c| c.cards.iter_mut()) {
         card.links.iter_mut().filter(|l| *l == from).for_each(|l| *l = name.clone());
     }
     // The page has moved by now, so a page that can't be read or written just keeps the old name in it.
-    for title in list_docs(&ctx.docs_dir).unwrap_or_default() {
-        if let Some(text) = read_doc(&ctx.docs_dir, &title).ok().and_then(|t| relink(&t, from, &name)) {
-            let _ = crate::storage::atomic_write(&doc_path(&ctx.docs_dir, &title), text.as_bytes());
+    for title in shelf.titles().unwrap_or_default() {
+        if let Some(text) = shelf.page(&title).ok().and_then(|t| relink(&t, from, &name)) {
+            let _ = shelf.put_page(&title, Some(&text));
         }
     }
     Ok(Some(Op::RenameDoc { from: name, to: from.into() }))

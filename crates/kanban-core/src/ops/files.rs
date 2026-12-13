@@ -1,6 +1,7 @@
 //! The board's media files, in `attachments/` beside `docs/`.
 use super::docs::sanitize_title;
-use super::{BoardCtx, Op, OpError};
+use super::{Op, OpError};
+use crate::shelf::{Shelf, same};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -43,26 +44,27 @@ pub fn create_free(dir: &Path, name: &str) -> std::io::Result<(String, File)> {
     }
 }
 
-/// The file's path, if `name` is a plain file name inside `attachments/`.
-fn path_of(ctx: &BoardCtx, name: &str) -> Result<PathBuf, OpError> {
+/// Only plain file names, which stay inside `attachments/`.
+fn check_name(name: &str) -> Result<(), OpError> {
     if name.starts_with('.') || sanitize_title(name) != name {
         return Err(OpError::Invalid(format!("“{name}” isn't a file name")));
     }
-    Ok(files_dir(&ctx.docs_dir).join(name))
+    Ok(())
 }
 
 /// Moves a file to the Recycle Bin.
-pub(super) fn remove_file(ctx: &BoardCtx, name: &str) -> Result<Option<Op>, OpError> {
-    let path = path_of(ctx, name)?;
-    if !path.is_file() {
+pub(super) fn remove_file(shelf: &mut dyn Shelf, name: &str) -> Result<Option<Op>, OpError> {
+    check_name(name)?;
+    if !shelf.files().iter().any(|f| same(f, name)) {
         return Err(OpError::Invalid(format!("“{name}” isn't in this board's files")));
     }
-    trash::delete(&path).map_err(|e| OpError::Io(e.to_string()))?;
+    shelf.bin_file(name)?;
     Ok(Some(Op::RestoreFile { name: name.into() }))
 }
 
-pub(super) fn restore_file(ctx: &BoardCtx, name: &str) -> Result<Option<Op>, OpError> {
-    crate::storage::restore_from_bin(&path_of(ctx, name)?).map_err(OpError::Io)?;
+pub(super) fn restore_file(shelf: &mut dyn Shelf, name: &str) -> Result<Option<Op>, OpError> {
+    check_name(name)?;
+    shelf.unbin_file(name)?;
     Ok(Some(Op::RemoveFile { name: name.into() }))
 }
 

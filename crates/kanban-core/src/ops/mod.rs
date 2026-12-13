@@ -4,6 +4,7 @@ mod settings;
 pub mod docs;
 pub mod files;
 
+use crate::shelf::{Folder, Shelf};
 use crate::model::{ArchivedCard, Author, Board, ChecklistItem, Comment, Entry, EntryKind, Layout, Settings};
 use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -166,16 +167,32 @@ pub(crate) use swap_fields;
 /// Perform `op` and return its inverse (`None` if it can't be undone).
 /// On error `ctx.board` and `ctx.archive` are left unchanged.
 pub fn apply(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Result<Option<Op>, OpError> {
+    let mut folder = Folder(ctx.docs_dir.clone());
+    apply_on(ctx, &mut folder, op, &Stamp { by, who: None, now })
+}
+
+/// Whose change it is, and when it was made.
+#[derive(Debug, Clone, Copy)]
+pub struct Stamp<'a> {
+    pub by: Author,
+    /// The person's id, on a shared board.
+    pub who: Option<&'a str>,
+    pub now: Timestamp,
+}
+
+/// Like [`apply`], with the pages and files on `shelf`.
+pub fn apply_on(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stamp) -> Result<Option<Op>, OpError> {
     let saved = (ctx.board.clone(), ctx.archive.clone());
-    let result = apply_inner(ctx, op, by, now);
+    let result = apply_inner(ctx, shelf, op, stamp);
     if result.is_err() {
         (ctx.board, ctx.archive) = saved;
     }
     result
 }
 
-fn apply_inner(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Result<Option<Op>, OpError> {
+fn apply_inner(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stamp) -> Result<Option<Op>, OpError> {
     use Op::*;
+    let (by, now) = (stamp.by, stamp.now);
     match op {
         AddColumn { column, index } => cards::add_column(ctx, column, *index),
         RemoveColumn { column_id } => cards::remove_column(ctx, column_id),
@@ -205,23 +222,23 @@ fn apply_inner(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Resul
             let old = std::mem::replace(&mut ctx.board.color, color.clone());
             Ok(Some(Op::SetBoardColor { color: old }))
         }
-        WriteDoc { title, text } => docs::write_doc(ctx, title, text.as_deref()),
-        RenameDoc { from, to } => docs::rename_doc(ctx, from, to),
-        RemoveFile { name } => files::remove_file(ctx, name),
-        RestoreFile { name } => files::restore_file(ctx, name),
-        Batch { ops } => batch(ctx, ops, by, now),
+        WriteDoc { title, text } => docs::write_doc(shelf, title, text.as_deref()),
+        RenameDoc { from, to } => docs::rename_doc(ctx, shelf, from, to),
+        RemoveFile { name } => files::remove_file(shelf, name),
+        RestoreFile { name } => files::restore_file(shelf, name),
+        Batch { ops } => batch(ctx, shelf, ops, stamp),
     }
 }
 
-fn batch(ctx: &mut BoardCtx, ops: &[Op], by: Author, now: Timestamp) -> Result<Option<Op>, OpError> {
+fn batch(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, ops: &[Op], stamp: &Stamp) -> Result<Option<Op>, OpError> {
     let mut inverses = Vec::new();
     for op in ops {
-        match apply_inner(ctx, op, by, now) {
+        match apply_inner(ctx, shelf, op, stamp) {
             Ok(inv) => inverses.push(inv),
             Err(e) => {
                 // Board state is restored by `apply`; reversing also undoes file side effects (docs).
                 for inv in inverses.into_iter().rev().flatten() {
-                    let _ = apply_inner(ctx, &inv, by, now);
+                    let _ = apply_inner(ctx, shelf, &inv, stamp);
                 }
                 return Err(e);
             }

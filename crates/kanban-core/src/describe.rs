@@ -1,6 +1,7 @@
 //! Human-readable activity text for an op, worded from the board as it was before the op.
 use crate::model::EntryKind;
 use crate::ops::{BoardCtx, Op};
+use crate::shelf::{Folder, Shelf};
 
 fn card_title(ctx: &BoardCtx, id: &str) -> String {
     ctx.board.columns.iter().flat_map(|c| &c.cards).chain(ctx.archive.iter().map(|a| &a.card))
@@ -58,6 +59,11 @@ fn edited(p: &crate::ops::CardPatch, card: &str) -> String {
 
 /// Activity text and the card it concerns, if any.
 pub fn describe(op: &Op, before: &BoardCtx) -> (String, Option<String>) {
+    describe_on(op, before, &Folder(before.docs_dir.clone()))
+}
+
+/// Like [`describe`], with the pages on `shelf`.
+pub fn describe_on(op: &Op, before: &BoardCtx, shelf: &dyn Shelf) -> (String, Option<String>) {
     use Op::*;
     let card = |id: &String| Some(id.clone());
     match op {
@@ -90,8 +96,7 @@ pub fn describe(op: &Op, before: &BoardCtx) -> (String, Option<String>) {
         SetBoardColor { .. } => ("Changed board color".into(), None),
         WriteDoc { title, text: None } => (format!("Deleted doc {title}"), None),
         WriteDoc { title, text: Some(_) } => {
-            let exists = crate::ops::docs::doc_path(&before.docs_dir, title).is_file();
-            (format!("{} doc {title}", if exists { "Edited" } else { "Created" }), None)
+            (format!("{} doc {title}", if shelf.has_page(title) { "Edited" } else { "Created" }), None)
         }
         RenameDoc { from, to } => (format!("Renamed doc {from} to {to}"), None),
         RemoveFile { name } => (format!("Removed file {name}"), None),
