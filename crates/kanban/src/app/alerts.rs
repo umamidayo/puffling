@@ -26,7 +26,7 @@ pub struct State {
     /// An uploaded sound that couldn't play, shown in Preferences until it's closed.
     pub sound_error: Option<String>,
     /// Events whose broken sound was already reported.
-    told: HashSet<SoundEvent>,
+    pub told: HashSet<SoundEvent>,
     /// Windows notifications to show after this message.
     pub notes: Vec<Note>,
     /// Whether Kanban is the active window.
@@ -284,22 +284,23 @@ impl App {
             // Failures are shown by the test button in Preferences.
             Task::future(blocking(move || notes.iter().for_each(|n| drop(winnotify::show(n, silent))))).discard()
         };
-        Task::batch([show, sound.map_or_else(Task::none, |e| self.play_sound(e))])
+        Task::batch([show, sound.map_or_else(Task::none, |e| self.play_sound(e, move |r| Message::Alerts(Msg::Played(e, r))))])
     }
 
-    fn play_sound(&self, e: SoundEvent) -> Task<Message> {
+    pub(super) fn play_sound(&self, e: SoundEvent, done: impl FnOnce(Result<Option<String>, String>) -> Message + Send + 'static) -> Task<Message> {
         let (custom, volume) = (self.custom_sound(e), self.prefs.sounds.volume);
-        Task::perform(blocking(move || sound::play(e, custom, volume)), move |r| {
-            Message::Alerts(Msg::Played(e, r.unwrap_or_else(|| Err("the sound player crashed".into()))))
-        })
+        Task::perform(blocking(move || sound::play(e, custom, volume)), move |r| done(r.unwrap_or_else(|| Err("the sound player crashed".into()))))
+    }
+
+    pub(super) fn broken_sound(&self, e: SoundEvent, why: &str) -> String {
+        format!("{}: couldn't play “{}” ({why}), so the built-in sound is used", event_name(e), self.prefs.sounds.choice(e).name)
     }
 
     pub(super) fn alerts_msg(&mut self, m: Msg) -> Task<Message> {
         match m {
             Msg::Played(e, Ok(Some(why))) => {
                 if self.alerts.told.insert(e) {
-                    let name = &self.prefs.sounds.choice(e).name;
-                    self.alerts.sound_error = Some(format!("{}: couldn't play “{name}” ({why}), so the built-in sound is used", event_name(e)));
+                    self.alerts.sound_error = Some(self.broken_sound(e, &why));
                 }
             }
             // Without a sound device there's nothing to hear; the ▶ button in Preferences says so.

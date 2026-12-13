@@ -879,6 +879,12 @@ impl App {
 
     /// Close the top dialog, going back to the card editor if a picker was opened from it.
     fn close_modal(&mut self) {
+        if let Modal::Preferences(s) = &self.modal {
+            if s.volume_unsaved {
+                self.save_prefs();
+            }
+            self.alerts.sound_error = None;
+        }
         self.modal = match std::mem::take(&mut self.modal) {
             Modal::ColorPicker { back: Some(b), .. } | Modal::IconPicker { back: Some(b), .. } => *b,
             _ => Modal::None,

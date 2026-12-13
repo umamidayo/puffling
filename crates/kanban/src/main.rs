@@ -8,13 +8,10 @@ mod icons;
 mod mcp;
 mod media;
 mod paths;
-#[allow(dead_code)] // until task 5
 mod prefs;
-#[allow(dead_code)] // until task 5
 mod sound;
 mod theme;
 mod widgets;
-#[allow(dead_code)] // until task 5
 mod winnotify;
 
 use iced::Font;

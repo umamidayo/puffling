@@ -1,17 +1,34 @@
-//! The Preferences window: theme, accent, text size, animations and the data folder.
-use super::{App, ColorTarget, Message, Modal};
-use crate::icons;
-use crate::prefs::ThemeName;
+//! The Preferences window: the look and the data folder, notifications, and sounds.
+use super::alerts::{self, event_name};
+use super::{App, ColorTarget, Message, Modal, blocking};
+use crate::prefs::{SoundEvent, ThemeName};
 use crate::theme::{self, PALETTE, SEMIBOLD, SOFT, THEMES, tok, ts};
-use iced::widget::{Space, button, checkbox, column, container, row, text};
+use crate::winnotify::{self, Note, Target};
+use crate::{icons, sound};
+use iced::widget::{Space, button, checkbox, column, container, pick_list, row, slider, text};
 use iced::{Alignment, Element, Fill, Task};
+use jiff::civil::{Time, time};
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Tab {
+    #[default]
+    General,
+    Notifications,
+    Sounds,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct State {
     /// A picked folder waiting for "Use it anyway", and why.
     pub ask: Option<(PathBuf, &'static str)>,
+    /// What went wrong on the open tab.
     pub error: Option<String>,
+    pub tab: Tab,
+    /// A test notification went out.
+    pub tested: bool,
+    /// The volume slider moved since the last save.
+    pub volume_unsaved: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +45,26 @@ pub enum Msg {
     CancelFolder,
     ResetFolder,
     Close,
+    Tab(Tab),
+    NotifyDue(bool),
+    NotifyClaude(bool),
+    NotifyWip(bool),
+    Quiet(bool),
+    QuietFrom(Time),
+    QuietTo(Time),
+    TestNotification,
+    Tested(Result<(), String>),
+    SoundsOn(bool),
+    Volume(u8),
+    VolumeDone,
+    SoundOn(SoundEvent, bool),
+    PickSound(SoundEvent),
+    SoundPicked(SoundEvent, Option<PathBuf>),
+    /// The copy's name in `sounds/`, and what the user's file was called.
+    SoundImported(SoundEvent, Result<(String, String), String>),
+    BuiltinSound(SoundEvent),
+    Preview(SoundEvent),
+    Previewed(SoundEvent, Result<Option<String>, String>),
 }
 
 fn msg(m: Msg) -> Message {
@@ -51,7 +88,65 @@ impl App {
                 self.anims.enabled = on;
             }
             Msg::Close => {
-                self.modal = Modal::None;
+                self.close_modal();
+                return Task::none();
+            }
+            Msg::Tab(t) => {
+                self.with_state(|s| (s.tab, s.error, s.tested) = (t, None, false));
+                return Task::none();
+            }
+            Msg::NotifyDue(on) => self.prefs.notify.due = on,
+            Msg::NotifyClaude(on) => self.prefs.notify.claude = on,
+            Msg::NotifyWip(on) => self.prefs.notify.wip = on,
+            Msg::Quiet(on) => self.prefs.notify.quiet = on,
+            Msg::QuietFrom(t) => self.prefs.notify.quiet_from = t,
+            Msg::QuietTo(t) => self.prefs.notify.quiet_to = t,
+            Msg::TestNotification => return self.test_notification(),
+            Msg::Tested(r) => {
+                self.with_state(|s| (s.tested, s.error) = (r.is_ok(), r.err()));
+                return Task::none();
+            }
+            Msg::SoundsOn(on) => self.prefs.sounds.on = on,
+            Msg::Volume(v) => {
+                self.prefs.sounds.volume = v;
+                self.with_state(|s| s.volume_unsaved = true);
+                return Task::none();
+            }
+            Msg::VolumeDone => self.with_state(|s| s.volume_unsaved = false),
+            Msg::SoundOn(e, on) => self.prefs.sounds.choice_mut(e).on = on,
+            Msg::PickSound(e) => {
+                let dialog = rfd::AsyncFileDialog::new().set_title("Choose a sound").add_filter("Sounds", &sound::EXTENSIONS);
+                return Task::perform(dialog.pick_file(), move |f| msg(Msg::SoundPicked(e, f.map(|f| f.path().to_path_buf()))));
+            }
+            Msg::SoundPicked(_, None) => return Task::none(),
+            Msg::SoundPicked(e, Some(path)) => {
+                let dir = self.store.data_dir().to_path_buf();
+                let work = move || sound::import(&path, &dir).map(|file| (file, path.file_name().unwrap_or_default().to_string_lossy().into_owned()));
+                return Task::perform(blocking(work), move |r| msg(Msg::SoundImported(e, r.unwrap_or_else(|| Err("Couldn't read that file".into())))));
+            }
+            Msg::SoundImported(e, Ok((file, name))) => {
+                self.set_sound(e, Some(file), name);
+                return Task::none();
+            }
+            Msg::SoundImported(_, Err(why)) => {
+                match &mut self.modal {
+                    Modal::Preferences(s) => s.error = Some(why),
+                    _ => self.error(why),
+                }
+                return Task::none();
+            }
+            Msg::BuiltinSound(e) => {
+                self.set_sound(e, None, String::new());
+                return Task::none();
+            }
+            Msg::Preview(e) => return self.play_sound(e, move |r| msg(Msg::Previewed(e, r))),
+            Msg::Previewed(e, r) => {
+                let error = match r {
+                    Ok(None) => None,
+                    Ok(Some(why)) => Some(self.broken_sound(e, &why)),
+                    Err(why) => Some(format!("Couldn't play a sound: {why}")),
+                };
+                self.with_state(|s| s.error = error);
                 return Task::none();
             }
             Msg::ChangeFolder => {
@@ -97,6 +192,44 @@ impl App {
         }
     }
 
+    /// Switches `e` to an uploaded sound (`None`: the built-in one); the copy it replaces is deleted once that's saved.
+    fn set_sound(&mut self, e: SoundEvent, file: Option<String>, name: String) {
+        let mut prefs = self.prefs.clone();
+        let choice = prefs.sounds.choice_mut(e);
+        choice.name = name;
+        let old = std::mem::replace(&mut choice.file, file);
+        let dir = self.store.data_dir();
+        let saved = prefs.save(&self.prefs_dir).map_err(|e| format!("Couldn't save the choice: {e}"));
+        // After a failed save, the new copy is the one nothing uses.
+        let unused = if saved.is_ok() { old } else { prefs.sounds.choice(e).file.clone() };
+        if let Some(f) = unused.and_then(|f| sound::file(dir, &f)) {
+            let _ = std::fs::remove_file(f);
+        }
+        if saved.is_ok() {
+            self.prefs = prefs;
+            self.alerts.told.remove(&e);
+            self.alerts.sound_error = None;
+        }
+        self.with_state(|s| s.error = saved.err());
+    }
+
+    /// Shows a notification now, whatever the checkboxes and quiet hours say.
+    fn test_notification(&mut self) -> Task<Message> {
+        let own_sound = alerts::pick(&[SoundEvent::Notification], &self.prefs, false);
+        let note = Note {
+            tag: "test".into(),
+            title: "Notifications work".into(),
+            body: "Click to go to Kanban".into(),
+            target: self.current.clone().map(|board| Target { board, card: None }),
+            quietly: false,
+        };
+        let show = Task::perform(blocking(move || winnotify::show(&note, own_sound.is_some())), |r| {
+            msg(Msg::Tested(r.unwrap_or_else(|| Err("Couldn't show a notification".into()))))
+        });
+        let play = own_sound.map_or_else(Task::none, |e| self.play_sound(e, move |r| Message::Alerts(alerts::Msg::Played(e, r))));
+        Task::batch([show, play])
+    }
+
     fn change_folder(&mut self, folder: Option<PathBuf>) {
         let result = self.switch_data_folder(folder);
         self.with_state(|s| s.error = result.err());
@@ -108,13 +241,96 @@ fn label<'a>(title: &'a str, note: &'a str) -> Element<'a, Message> {
 }
 
 pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
-    let p = &app.prefs;
     let head = row![
         text("Preferences").size(ts(16.0)).font(SEMIBOLD).width(Fill),
         button(icons::ui("x", 16.0, SOFT)).style(theme::button_ghost).padding(6).on_press(msg(Msg::Close)),
     ]
     .align_y(Alignment::Center);
+    let mut tabs = row![].spacing(8);
+    for (t, name) in [(Tab::General, "General"), (Tab::Notifications, "Notifications"), (Tab::Sounds, "Sounds")] {
+        tabs = tabs.push(chip(name, s.tab == t, Msg::Tab(t)));
+    }
+    let body = match s.tab {
+        Tab::General => general(app, s),
+        Tab::Notifications => notifications(app, s),
+        Tab::Sounds => sounds(app),
+    };
+    let broken = app.alerts.sound_error.as_ref().filter(|_| s.tab == Tab::Sounds);
+    let red = |e| text(e).size(ts(12.0)).color(theme::resolve("red"));
+    let body = column![head, tabs, body].push(s.error.as_deref().or(broken.map(String::as_str)).map(red)).spacing(14);
+    container(body).padding(20).width(560).style(theme::panel).into()
+}
 
+fn chip<'a>(name: &'a str, on: bool, m: Msg) -> Element<'a, Message> {
+    button(text(name).size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, on)).on_press(msg(m)).into()
+}
+
+fn check<'a>(title: &'a str, note: &'a str, on: bool, m: fn(bool) -> Msg) -> Element<'a, Message> {
+    row![label(title, note), checkbox(on).on_toggle(move |v| msg(m(v)))].spacing(12).align_y(Alignment::Center).into()
+}
+
+fn notifications<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
+    const AWAY: &str = "When Kanban isn't the active window";
+    let n = &app.prefs.notify;
+    let at = |t: Time, m: fn(Time) -> Msg| {
+        let half_hours: Vec<Clock> = (0..48).map(|i| Clock(time(i / 2, i % 2 * 30, 0, 0))).collect();
+        pick_list(half_hours, Some(Clock(t)), move |c: Clock| msg(m(c.0))).text_size(ts(13.0)).padding([5, 10])
+    };
+    let quiet = n.quiet.then(|| row![text("From").size(ts(13.0)), at(n.quiet_from, Msg::QuietFrom), text("to").size(ts(13.0)), at(n.quiet_to, Msg::QuietTo)].spacing(8).align_y(Alignment::Center));
+    let sent = s.tested.then(|| text("Sent. If you didn't see it, check Focus assist in Windows.").size(ts(12.0)).color(SOFT));
+    column![
+        check("Due cards", "The day before, on the day, and once overdue", n.due, Msg::NotifyDue),
+        check("Claude changed something", AWAY, n.claude, Msg::NotifyClaude),
+        check("Column over its WIP limit", AWAY, n.wip, Msg::NotifyWip),
+        check("Quiet hours", "Kanban stays silent, apart from sounds for your own moves", n.quiet, Msg::Quiet),
+    ]
+    .push(quiet)
+    .push(row![chip("Send a test", false, Msg::TestNotification)].push(sent).spacing(10).align_y(Alignment::Center))
+    .spacing(14)
+    .into()
+}
+
+fn sounds(app: &App) -> Element<'_, Message> {
+    let p = &app.prefs.sounds;
+    let volume = slider(0..=100u8, p.volume, |v| msg(Msg::Volume(v))).step(5u8).on_release(msg(Msg::VolumeDone)).width(180);
+    let mut col = column![
+        check("Sounds", "Short sounds when something happens", p.on, Msg::SoundsOn),
+        row![label("Volume", ""), volume, text(format!("{}%", p.volume)).size(ts(12.0)).color(SOFT).width(36)].spacing(10).align_y(Alignment::Center),
+    ]
+    .spacing(14);
+    for e in SoundEvent::ALL {
+        let c = p.choice(e);
+        let plays = if c.file.is_some() { c.name.as_str() } else { "Built-in" };
+        let plays = text(plays).size(ts(11.0)).color(SOFT).wrapping(text::Wrapping::None);
+        let name = column![text(event_name(e)).size(ts(13.0)), container(plays).width(Fill).clip(true)].spacing(2).width(Fill);
+        let builtin = c.file.is_some().then(|| chip("Use built-in", false, Msg::BuiltinSound(e)));
+        col = col.push(
+            row![
+                checkbox(c.on).on_toggle(move |v| msg(Msg::SoundOn(e, v))),
+                name,
+                button(icons::ui("play", 14.0, tok().text)).padding(6).style(theme::button_ghost).on_press(msg(Msg::Preview(e))),
+                chip("Choose file…", false, Msg::PickSound(e)),
+            ]
+            .push(builtin)
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.into()
+}
+
+/// A time of day in the quiet-hours menus.
+#[derive(Clone, PartialEq)]
+struct Clock(Time);
+
+impl std::fmt::Display for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}", self.0.hour(), self.0.minute())
+    }
+}
+
+fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
+    let p = &app.prefs;
     let mut themes = row![].spacing(10);
     for (name, t) in THEMES {
         let block = |c, w: f32| container(Space::new().width(w).height(26)).style(theme::fill(c, 4.0));
@@ -141,8 +357,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         sizes = sizes.push(button(text(name).size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, p.text_size == n)).on_press(msg(Msg::TextSize(n))));
     }
 
-    let body = column![
-        head,
+    column![
         text("Theme").size(ts(13.0)),
         themes,
         label("Accent color", "Buttons, highlights and selection. The first swatch is the theme's own."),
@@ -155,10 +370,9 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         .align_y(Alignment::Center),
         folder_section(app, s),
     ]
-    .spacing(14);
-    container(body).padding(20).width(520).style(theme::panel).into()
+    .spacing(14)
+    .into()
 }
-
 
 fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let path = text(app.store.data_dir().display().to_string()).size(ts(12.0)).font(theme::MONO).color(SOFT);
@@ -190,22 +404,20 @@ fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
             .style(theme::fill(theme::alpha(theme::resolve("yellow"), 0.12), 8.0)),
         );
     }
-    if let Some(e) = &s.error {
-        col = col.push(text(e.as_str()).size(ts(12.0)).color(theme::resolve("red")));
-    }
     col.into()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Msg;
+    use super::{Msg, Tab};
     use crate::app::tests::test_app;
-    use crate::app::{ColorTarget, Message, Modal};
-    use crate::prefs::{Prefs, ThemeName};
+    use crate::app::{App, ColorTarget, Message, Modal};
+    use crate::prefs::{NotifyPrefs, Prefs, SoundEvent, ThemeName};
     use crate::theme::{self, MIDNIGHT, THEMES};
     use kanban_core::model::Author;
     use kanban_core::presets::Preset;
     use kanban_core::store::Store;
+    use jiff::civil::time;
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
         theme::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -346,5 +558,119 @@ mod tests {
         assert_eq!(theme::tok().accent, theme::resolve("#abcdef"));
         assert!(matches!(app.modal, Modal::Preferences(_)), "back to Preferences");
         reset();
+    }
+
+    /// Opens Preferences and returns the lock every change there needs.
+    fn opened() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir, App) {
+        let g = lock();
+        let (d, mut app) = test_app();
+        let _ = app.update(Message::OpenPrefs);
+        (g, d, app)
+    }
+    fn send(app: &mut App, m: Msg) {
+        let _ = app.update(Message::Prefs(m));
+    }
+    fn error(app: &App) -> Option<&str> {
+        let Modal::Preferences(s) = &app.modal else { panic!("Preferences closed") };
+        s.error.as_deref()
+    }
+
+    #[test]
+    fn notification_choices_save() {
+        let (_g, d, mut app) = opened();
+        let (from, to) = (time(21, 30, 0, 0), time(7, 0, 0, 0));
+        for m in [Msg::NotifyDue(false), Msg::NotifyClaude(false), Msg::NotifyWip(false), Msg::Quiet(true), Msg::QuietFrom(from), Msg::QuietTo(to)] {
+            send(&mut app, m);
+        }
+        let want = NotifyPrefs { due: false, claude: false, wip: false, quiet: true, quiet_from: from, quiet_to: to };
+        assert_eq!(Prefs::load(d.path()).notify, want);
+        send(&mut app, Msg::SoundsOn(false));
+        send(&mut app, Msg::SoundOn(SoundEvent::Done, false));
+        let p = Prefs::load(d.path()).sounds;
+        assert!(!p.on && !p.done.on && p.moved.on);
+    }
+
+    #[test]
+    fn uploaded_sound_is_saved_and_replaced() {
+        let (_g, d, mut app) = opened();
+        let add = |app: &mut App, file: &str, name: &str| {
+            std::fs::create_dir_all(d.path().join("sounds")).unwrap();
+            std::fs::write(d.path().join("sounds").join(file), "x").unwrap();
+            send(app, Msg::SoundImported(SoundEvent::Claude, Ok((file.into(), name.into()))));
+        };
+        add(&mut app, "id1.wav", "Ding.wav");
+        let c = Prefs::load(d.path()).sounds.claude;
+        assert_eq!((c.file.as_deref(), c.name.as_str()), (Some("id1.wav"), "Ding.wav"));
+        add(&mut app, "id2.mp3", "Dong.mp3");
+        assert!(!d.path().join("sounds/id1.wav").exists() && d.path().join("sounds/id2.mp3").exists());
+        assert_eq!(app.prefs.sounds.moved, Default::default());
+        send(&mut app, Msg::BuiltinSound(SoundEvent::Claude));
+        assert!(!d.path().join("sounds/id2.mp3").exists());
+        assert_eq!(Prefs::load(d.path()).sounds.claude, Default::default());
+    }
+
+    #[test]
+    fn old_sound_stays_if_the_choice_cant_be_saved() {
+        let (_g, d, mut app) = opened();
+        std::fs::create_dir_all(d.path().join("sounds")).unwrap();
+        std::fs::write(d.path().join("sounds/id1.wav"), "x").unwrap();
+        send(&mut app, Msg::SoundImported(SoundEvent::Claude, Ok(("id1.wav".into(), "Ding.wav".into()))));
+        app.prefs_dir = d.path().join("boards.json"); // a file: nothing can be saved in it
+        send(&mut app, Msg::BuiltinSound(SoundEvent::Claude));
+        assert!(d.path().join("sounds/id1.wav").exists());
+        assert_eq!(app.prefs.sounds.claude.file.as_deref(), Some("id1.wav"));
+        assert!(error(&app).is_some());
+    }
+
+    #[test]
+    fn refused_sound_changes_nothing() {
+        let (_g, _d, mut app) = opened();
+        let before = app.prefs.sounds.clone();
+        send(&mut app, Msg::SoundImported(SoundEvent::Claude, Err("too big".into())));
+        assert_eq!(error(&app), Some("too big"));
+        assert_eq!(app.prefs.sounds, before);
+        send(&mut app, Msg::Tab(Tab::General));
+        assert_eq!(error(&app), None);
+        // With Preferences closed by now, it's still said.
+        send(&mut app, Msg::Close);
+        send(&mut app, Msg::SoundImported(SoundEvent::Claude, Err("too big".into())));
+        assert_eq!(app.toasts.items.last().unwrap().text, "too big");
+    }
+
+    #[test]
+    fn volume_saves_when_released() {
+        let (_g, d, mut app) = opened();
+        send(&mut app, Msg::Volume(80));
+        assert_eq!((app.prefs.sounds.volume, Prefs::load(d.path()).sounds.volume), (80, 50));
+        send(&mut app, Msg::VolumeDone);
+        assert_eq!(Prefs::load(d.path()).sounds.volume, 80);
+        send(&mut app, Msg::Volume(10));
+        let _ = app.update(Message::CloseModal);
+        assert_eq!(Prefs::load(d.path()).sounds.volume, 10);
+    }
+
+    #[test]
+    fn broken_sound_note_shows_until_closed() {
+        let (_g, _d, mut app) = opened();
+        app.alerts.sound_error = Some("broken".into());
+        send(&mut app, Msg::Tab(Tab::Sounds));
+        assert!(app.alerts.sound_error.is_some());
+        send(&mut app, Msg::Close);
+        assert_eq!(app.alerts.sound_error, None);
+        app.alerts.sound_error = Some("broken".into());
+        let _ = app.update(Message::OpenPrefs);
+        let _ = app.update(Message::CloseModal);
+        assert_eq!(app.alerts.sound_error, None);
+    }
+
+    #[test]
+    fn test_and_preview_report_problems() {
+        let (_g, _d, mut app) = opened();
+        send(&mut app, Msg::Tested(Err("turned off".into())));
+        assert_eq!(error(&app), Some("turned off"));
+        send(&mut app, Msg::Previewed(SoundEvent::Moved, Err("no device".into())));
+        assert!(error(&app).unwrap().contains("no device"));
+        send(&mut app, Msg::Previewed(SoundEvent::Moved, Ok(None)));
+        assert_eq!(error(&app), None);
     }
 }
