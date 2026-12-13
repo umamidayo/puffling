@@ -6,8 +6,12 @@ use std::time::{Duration, Instant};
 
 const SLOT: Duration = Duration::from_millis(150);
 const SETTLE: Duration = Duration::from_millis(180);
-/// Claude's violet glow on a card it changed (spec §5.2).
-const GLOW: Duration = Duration::from_millis(1100);
+/// Claude's changes: the card fades out, in at its new place, and loses its violet wash.
+pub const FADE_OUT: Duration = Duration::from_millis(140);
+const FADE_IN: Duration = Duration::from_millis(180);
+const WASH: Duration = Duration::from_millis(2600);
+/// A card just added pops.
+const POP: Duration = Duration::from_millis(190);
 const PANEL: Duration = Duration::from_millis(180);
 
 thread_local! {
@@ -34,20 +38,51 @@ pub fn pop(t: f32) -> f32 {
     1.0 + 2.7 * t * t * t + 1.7 * t * t
 }
 
+/// Why a card looks different for a moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Moment {
+    /// The user just added it.
+    Added,
+    /// Claude is taking it away from here.
+    Leaving,
+    /// Claude changed it, and (`moved`) put it here.
+    Claude { moved: bool },
+}
+
+/// How a card looks in its moment, each 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Seen {
+    pub hidden: f32,
+    pub wash: f32,
+    /// Still missing from its full size, below 0 while overshooting.
+    pub small: f32,
+}
+
 #[derive(Debug)]
 pub struct Anims {
     slot: Option<(Target, Animation<bool>)>,
     closing: Option<(Target, Animation<bool>)>,
     settle: Option<(String, Animation<bool>)>,
-    glows: Vec<(String, Animation<bool>)>,
+    moments: Vec<(String, Moment, Instant)>,
     panel: Option<Animation<bool>>,
     /// Off: everything jumps to its end state (Preferences, stage 5).
     pub enabled: bool,
 }
 
+impl Moment {
+    fn lasts(self) -> Duration {
+        match self {
+            Moment::Added => POP,
+            // Stays hidden until the board is read again.
+            Moment::Leaving => FADE_OUT * 4,
+            Moment::Claude { .. } => WASH,
+        }
+    }
+}
+
 impl Default for Anims {
     fn default() -> Self {
-        Anims { slot: None, closing: None, settle: None, glows: Vec::new(), panel: None, enabled: true }
+        Anims { slot: None, closing: None, settle: None, moments: Vec::new(), panel: None, enabled: true }
     }
 }
 
@@ -111,18 +146,26 @@ impl Anims {
         }
     }
 
-    /// Start (or restart) a card's glow.
-    pub fn glow(&mut self, card_id: String, now: Instant) {
-        self.glows.retain(|(id, a)| *id != card_id && a.is_animating(now));
-        // Animations off: no glow at all, the toast and the "Claude" tag still say what happened.
+    pub fn moment(&mut self, card_id: String, m: Moment, now: Instant) {
+        self.moments.retain(|(id, m, at)| *id != card_id && now.saturating_duration_since(*at) < m.lasts());
+        // Animations off: the message and the "Claude" tag still say what happened.
         if self.enabled {
-            self.glows.push((card_id, self.anim(GLOW).go(true, now)));
+            self.moments.push((card_id, m, now));
         }
     }
 
-    /// 1.0 when a glow starts, fading to 0.0.
-    pub fn glow_amount(&self, card_id: &str, now: Instant) -> f32 {
-        self.glows.iter().find(|(id, _)| id == card_id).map_or(0.0, |(_, a)| a.interpolate(1.0, 0.0, now))
+    pub fn seen(&self, card_id: &str, now: Instant) -> Seen {
+        let Some((_, m, at)) = self.moments.iter().find(|(id, ..)| id == card_id) else { return Seen::default() };
+        let since = now.saturating_duration_since(*at);
+        if since >= m.lasts() {
+            return Seen::default();
+        }
+        let t = |d: Duration| (since.as_secs_f32() / d.as_secs_f32()).min(1.0);
+        match m {
+            Moment::Added => Seen { small: 1.0 - pop(t(POP)), ..Seen::default() },
+            Moment::Leaving => Seen { hidden: t(FADE_OUT), ..Seen::default() },
+            Moment::Claude { moved } => Seen { hidden: if *moved { 1.0 - t(FADE_IN) } else { 0.0 }, wash: (1.0 - t(WASH)).powi(2), small: 0.0 },
+        }
     }
 
     /// Slide the Activity panel in or out.
@@ -144,7 +187,7 @@ impl Anims {
             || self.slot.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.closing.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.settle.as_ref().is_some_and(|s| s.1.is_animating(now))
-            || self.glows.iter().any(|g| g.1.is_animating(now))
+            || self.moments.iter().any(|(_, m, at)| now.saturating_duration_since(*at) < m.lasts())
     }
 }
 
@@ -208,6 +251,21 @@ mod tests {
         a.set_target(Some(t.clone()), t0);
         assert_eq!(a.slot_size(&t, 30.0, t0), 30.0);
         assert!(!a.is_animating(t0));
+    }
+
+    #[test]
+    fn a_card_claude_moved_fades_in_and_its_wash_clears() {
+        let t0 = Instant::now();
+        let mut a = Anims::default();
+        a.moment("c".into(), Moment::Leaving, t0);
+        assert_eq!(a.seen("c", t0 + MS(150)).hidden, 1.0, "gone from its old place");
+        a.moment("c".into(), Moment::Claude { moved: true }, t0);
+        assert_eq!(a.seen("c", t0).hidden, 1.0);
+        let shown = a.seen("c", t0 + MS(200));
+        assert!(shown.hidden == 0.0 && shown.wash > 0.5, "{shown:?}");
+        assert!(a.is_animating(t0 + MS(2000)));
+        assert_eq!(a.seen("c", t0 + MS(2600)), Seen::default());
+        assert!(!a.is_animating(t0 + MS(2600)));
     }
 
     #[test]

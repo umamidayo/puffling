@@ -206,6 +206,9 @@ pub const MEDIUM: Font = Font { weight: font::Weight::Medium, ..Font::with_name(
 /// Secondary text, a step brighter than `muted`.
 pub const SOFT: Color = rgb(0x989eb3);
 
+/// Claude's violet.
+pub const CLAUDE: Color = rgb(0xa78bfa);
+
 /// A card face: a wash of its color over the base. `hover` and `lift` (0 to 1) deepen the wash and the shadow.
 pub fn card_style(wash: Option<Color>, selected: bool, hover: f32, lift: f32) -> container::Style {
     let t = tok();
@@ -218,16 +221,6 @@ pub fn card_style(wash: Option<Color>, selected: bool, hover: f32, lift: f32) ->
         text_color: Some(t.text),
         snap: true,
     }
-}
-
-/// Claude's violet glow over a card's style; `amount` fades from 1 to 0.
-pub fn with_glow(mut s: container::Style, amount: f32) -> container::Style {
-    if amount > 0.0 {
-        let violet = rgb(0xa78bfa);
-        s.border.color = mix(s.border.color, violet, amount);
-        s.shadow = Shadow { color: alpha(violet, 0.6 * amount), offset: Vector::ZERO, blur_radius: 18.0 * amount };
-    }
-    s
 }
 
 /// A round status dot.
@@ -360,12 +353,7 @@ pub fn dialog(_: &Theme) -> container::Style {
     }
 }
 
-/// A text-only button in the accent color (toast "Undo").
-pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
-    let c = mix(tok().accent, Color::WHITE, if status == button::Status::Hovered { 0.45 } else { 0.3 });
-    button::Style { background: None, text_color: c, ..Default::default() }
-}
-
+/// A text-only button.
 pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
     let t = tok();
     let bg = match status {

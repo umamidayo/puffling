@@ -324,19 +324,17 @@ mod tests {
     }
 
     #[test]
-    fn more_from_card_editor_returns_to_draft() {
+    fn the_cards_window_comes_back_after_its_color() {
         let (_d, mut app) = test_app();
         let id = add_card(&mut app, 0, "a");
         app.open_card(id.clone());
-        let _ = app.update(Message::Card(crate::app::card_editor::Msg::Title("T2".into())));
         let _ = app.update(Message::OpenPicker(PickTarget::Card(id)));
         let _ = app.view();
         send(&mut app, Msg::Hex("#112233".into()));
         send(&mut app, Msg::Commit);
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         let Modal::CardEditor(s) = &app.modal else { panic!("back in the editor") };
-        assert_eq!(s.draft.color.as_deref(), Some("#112233"));
-        assert_eq!(s.draft.title, "T2");
-        assert_eq!(board(&app).columns[0].cards[0].color, None, "not saved until Save");
+        assert_eq!(s.card.color.as_deref(), Some("#112233"));
+        assert_eq!(board(&app).columns[0].cards[0].color.as_deref(), Some("#112233"));
     }
 }

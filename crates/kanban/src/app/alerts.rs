@@ -806,7 +806,7 @@ mod tests {
         assert!(app.docs.rename.is_some() && app.current.as_ref() == Some(&other));
         app.docs.rename = None;
         click(&mut app, &card);
-        assert!(matches!(&app.modal, Modal::CardEditor(s) if s.card_id == card));
+        assert!(matches!(&app.modal, Modal::CardEditor(s) if s.card.id == card));
         assert_eq!(app.current.as_ref(), Some(&first));
         app.modal = Modal::None;
         app.tab = BoardTab::Docs;

@@ -1,0 +1,464 @@
+//! A card's details (type, priority, due date, tags, color, linked page) and their choices, shown as
+//! colored circles. The card window and the blank new card both use them.
+use super::card_editor::new_entry;
+use super::menus::{self, MenuId};
+use super::{App, Editing, Message, Modal, PickTarget, board_view};
+use crate::theme::{self, MEDIUM, SOFT, alpha, mix, resolve, tok, ts};
+use crate::widgets::controls::{Badge, Strip, well};
+use crate::widgets::live::{glyph, live};
+use crate::widgets::popup::At;
+use crate::widgets::roll::roll;
+use crate::widgets::scroll::scroll;
+use iced::widget::{Space, column, container, row, scrollable, text, text_input};
+use iced::{Alignment, Border, Color, Element, Length, Point, Shadow, Task, Vector};
+use jiff::ToSpan;
+use jiff::civil::{Date, Weekday};
+use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE};
+use kanban_core::ops::{CardPatch, Op};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    Type,
+    Priority,
+    Tags,
+    Due,
+    Color,
+    Page,
+}
+
+impl Detail {
+    pub const ALL: [Detail; 6] = [Detail::Type, Detail::Priority, Detail::Tags, Detail::Due, Detail::Page, Detail::Color];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Detail::Type => "Type",
+            Detail::Priority => "Priority",
+            Detail::Tags => "Tags",
+            Detail::Due => "Due",
+            Detail::Color => "Color",
+            Detail::Page => "Linked page",
+        }
+    }
+    fn icon(self) -> &'static str {
+        match self {
+            Detail::Type => "shapes",
+            Detail::Priority => "flag",
+            Detail::Tags => "tag",
+            Detail::Due => "calendar",
+            Detail::Color => "droplet",
+            Detail::Page => "file-text",
+        }
+    }
+    /// The board's list this is picked from.
+    pub fn kind(self) -> Option<EntryKind> {
+        match self {
+            Detail::Type => Some(EntryKind::Type),
+            Detail::Priority => Some(EntryKind::Priority),
+            Detail::Tags => Some(EntryKind::Tag),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Pick {
+    Type(Option<String>),
+    Priority(Option<String>),
+    /// Adds the tag, or takes it off.
+    Tag(String),
+    Due(Option<Date>),
+    Color(Option<String>),
+    Page(Option<String>),
+    /// Any color: opens the color panel.
+    AnyColor,
+    /// "New…": asks for a name.
+    New,
+}
+
+/// Quick due dates from `today` on.
+fn quick_dates(today: Date) -> Vec<(&'static str, Date)> {
+    let after = |d: i32| today.saturating_add(d.days());
+    let next = |w: Weekday| (1..=7).map(after).find(|d| d.weekday() == w).unwrap_or(today);
+    let mut v = vec![("Today", today), ("Tomorrow", after(1))];
+    let friday = next(Weekday::Friday);
+    if friday > after(1) && friday < after(7) {
+        v.push(("Friday", friday));
+    }
+    let monday = next(Weekday::Monday);
+    v.push(("Next week", if monday == after(1) { after(8) } else { monday }));
+    v
+}
+
+fn ids(list: &[Entry], chosen: impl Fn(&str) -> bool) -> Vec<&Entry> {
+    list.iter().filter(|e| chosen(&e.id)).collect()
+}
+
+pub fn is_set(card: &Card, d: Detail) -> bool {
+    match d {
+        Detail::Type => card.card_type.is_some(),
+        Detail::Priority => card.priority.is_some(),
+        Detail::Tags => !card.tags.is_empty(),
+        Detail::Due => card.due.is_some(),
+        Detail::Color => card.color.is_some(),
+        Detail::Page => card.linked_doc.is_some(),
+    }
+}
+
+/// The detail's badge and words; `None` when it isn't set.
+fn shown(b: &Board, card: &Card, d: Detail, dir: &std::path::Path) -> Option<(Badge, String)> {
+    let entries = |list, chosen: &dyn Fn(&str) -> bool| {
+        let on = ids(list, chosen);
+        let mut badge = Badge::entry(on.first()?, dir);
+        if badge.icon.is_none() {
+            badge.icon = glyph(d.icon());
+        }
+        Some((badge, on.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ")))
+    };
+    let s = &b.settings;
+    match d {
+        Detail::Type => entries(&s.types, &|id| card.card_type.as_deref() == Some(id)),
+        Detail::Priority => entries(&s.priorities, &|id| card.priority.as_deref() == Some(id)),
+        Detail::Tags => entries(&s.tags, &|id| card.tags.iter().any(|t| t == id)),
+        Detail::Due => card.due.map(|due| {
+            let today = jiff::ZonedDateTime::now().date();
+            let words = quick_dates(today).into_iter().find(|(_, q)| *q == due && *q <= today.saturating_add(1.day())).map_or_else(|| due.strftime(if due.year() == today.year() { "%b %-d" } else { "%b %-d, %Y" }).to_string(), |(n, _)| n.into());
+            (Badge::new(d.icon(), board_view::due_color(due, today)), words)
+        }),
+        Detail::Color => card.color.as_ref().map(|c| (Badge::new(d.icon(), resolve(c)), named_color(c))),
+        Detail::Page => card.linked_doc.as_ref().map(|p| (Badge::new(d.icon(), resolve("blue")), p.clone())),
+    }
+}
+
+fn named_color(c: &str) -> String {
+    if c.starts_with('#') {
+        return c.to_uppercase();
+    }
+    c.chars().take(1).flat_map(char::to_uppercase).chain(c.chars().skip(1)).collect()
+}
+
+impl App {
+    /// The card whose details are being picked: the open one, or the blank.
+    fn picked_card(&self) -> Option<&Card> {
+        match &self.modal {
+            Modal::CardEditor(s) => self.card(&s.card.id).or(Some(&s.card)),
+            Modal::None if matches!(self.editing, Editing::NewCard { .. }) => Some(&self.blank),
+            _ => None,
+        }
+    }
+
+    /// The choices for one detail; pages are strips, the rest circles.
+    pub(super) fn detail_strips(&self, d: Detail) -> Vec<Strip<Message>> {
+        let (Some(b), Some(card)) = (self.ctx.as_ref().map(|c| &c.board), self.picked_card()) else { return Vec::new() };
+        let dir = self.store.data_dir();
+        let pick = |p: Pick| menus::pick(Message::Detail(p));
+        let none = |label: &str, p: Pick| Strip::new(label, Badge::new("ban", tok().muted), pick(p)).on(!is_set(card, d));
+        let mut v: Vec<Strip<Message>> = Vec::new();
+        if let Some(kind) = d.kind() {
+            v.extend(b.settings.list(kind).iter().map(|e| {
+                let id = || Some(e.id.clone());
+                let (on, p) = match d {
+                    Detail::Type => (card.card_type == id(), Pick::Type(id())),
+                    Detail::Priority => (card.priority == id(), Pick::Priority(id())),
+                    _ => (card.tags.contains(&e.id), Pick::Tag(e.id.clone())),
+                };
+                Strip::new(e.name.clone(), Badge::entry(e, dir), pick(p)).on(on)
+            }));
+        }
+        match d {
+            Detail::Type => v.push(none("None", Pick::Type(None))),
+            Detail::Priority => v.push(none("None", Pick::Priority(None))),
+            Detail::Tags => {}
+            Detail::Due => {
+                let today = jiff::ZonedDateTime::now().date();
+                v.extend(quick_dates(today).into_iter().map(|(n, day)| Strip::new(n, Badge::new("calendar", board_view::due_color(day, today)), pick(Pick::Due(Some(day)))).on(card.due == Some(day))));
+                v.push(none("None", Pick::Due(None)));
+            }
+            Detail::Color => {
+                v.extend(PALETTE.iter().map(|c| {
+                    let badge = Badge { icon: None, color: resolve(c) };
+                    Strip::new(named_color(c), badge, pick(Pick::Color(Some(c.to_string())))).on(card.color.as_deref() == Some(c))
+                }));
+                let own = card.color.as_deref().filter(|c| c.starts_with('#'));
+                v.push(none("None", Pick::Color(None)));
+                v.push(Strip::new("More…", Badge::new("pipette", own.map_or(tok().accent, resolve)), pick(Pick::AnyColor)).on(own.is_some()));
+            }
+            Detail::Page => {
+                v.push(none("No page", Pick::Page(None)));
+                v.extend(self.docs.pages.iter().map(|p| Strip::new(p.clone(), Badge::new("file-text", tok().accent), pick(Pick::Page(Some(p.clone())))).on(card.linked_doc.as_ref() == Some(p))));
+            }
+        }
+        if d.kind().is_some() {
+            v.push(Strip::new("New…", Badge::new("plus", tok().accent), Some(menus::stay(Message::Detail(Pick::New)))));
+        }
+        v
+    }
+
+    pub(super) fn detail_msg(&mut self, p: Pick) -> Task<Message> {
+        match p {
+            Pick::New => {
+                if let Some(o) = &mut self.menu {
+                    o.naming = true;
+                }
+                return iced::widget::operation::focus(menus::SEARCH);
+            }
+            Pick::AnyColor => {
+                if let Modal::CardEditor(s) = &self.modal {
+                    self.open_picker(PickTarget::Card(s.card.id.clone()));
+                }
+            }
+            p => {
+                if let Modal::CardEditor(s) = &self.modal {
+                    let id = s.card.id.clone();
+                    // A tag goes on or off the newest saved list, so Claude's tags aren't lost.
+                    if let Some(card) = self.newest_card(&id) {
+                        let mut to = card.clone();
+                        put(&mut to, p);
+                        if let Some(op) = diff(&card, &to) {
+                            self.run_op(op);
+                        }
+                    }
+                } else {
+                    put(&mut self.blank, p);
+                    return iced::widget::operation::focus(board_view::EDIT_ID);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Enter in the pop-up's text box: a date, or the name of a new type, priority or tag.
+    pub(super) fn detail_typed(&mut self, d: Detail) -> Task<Message> {
+        let Some(o) = &mut self.menu else { return Task::none() };
+        let typed = o.query.trim().to_string();
+        let Some(kind) = d.kind() else {
+            let Ok(date) = typed.parse::<Date>() else {
+                o.bad = true;
+                return Task::none();
+            };
+            self.menu = None;
+            return self.detail_msg(Pick::Due(Some(date)));
+        };
+        if typed.is_empty() {
+            o.naming = false;
+            return Task::none();
+        }
+        let Some(list) = self.ctx.as_ref().map(|c| c.board.settings.list(kind).to_vec()) else { return Task::none() };
+        // An existing name is picked instead of added twice.
+        let found = list.iter().find(|e| e.name.eq_ignore_ascii_case(&typed)).map(|e| e.id.clone());
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let entry = new_entry(&list, &typed);
+                let id = entry.id.clone();
+                if self.run_op(Op::AddEntry { kind, entry, index: list.len(), restore_on: Vec::new() }).is_none() {
+                    return Task::none();
+                }
+                id
+            }
+        };
+        if d == Detail::Tags {
+            if let Some(o) = &mut self.menu {
+                (o.naming, o.query) = (false, String::new());
+            }
+            if self.picked_card().is_some_and(|c| c.tags.contains(&id)) {
+                return Task::none();
+            }
+            return self.detail_msg(Pick::Tag(id));
+        }
+        self.menu = None;
+        self.detail_msg(if d == Detail::Type { Pick::Type(Some(id)) } else { Pick::Priority(Some(id)) })
+    }
+
+    /// The open pop-up: circles with names, and a text box where one is needed.
+    pub(super) fn circles<'a>(&'a self, d: Detail, o: &'a menus::Open) -> Element<'a, Message> {
+        let strips = self.detail_strips(d);
+        let field = match d {
+            Detail::Due => Some("Any date, like 2027-01-31"),
+            _ if o.naming => Some("Name, then Enter"),
+            _ => None,
+        };
+        let find = field.map(|hint| {
+            let input = text_input(hint, &o.query).id(menus::SEARCH).on_input(|q| Message::Menu(menus::Msg::Query(q))).size(ts(13.0)).padding([8, 12]).style(theme::text_input_style);
+            container(well(input, o.bad)).width(ts(220.0))
+        });
+        let per = strips.len().min(6) as f32;
+        let all = row(strips.into_iter().enumerate().map(|(n, s)| circle(s, o.at == Some(n), n))).spacing(ts(4.0));
+        let all = container(all.wrap().vertical_spacing(ts(4.0))).max_width(per * ts(66.0) + (per - 1.0) * ts(4.0) + 1.0);
+        let body = column![all].push(find).spacing(ts(8.0)).align_x(Alignment::Center);
+        let back = container(body).padding([ts(10.0), ts(12.0)]);
+        let back: Element<'a, Message> = live(scroll(scrollable(back)), |p, l| {
+            let t = tok();
+            p.raised(p.bounds, ts(22.0), alpha(mix(t.strip, t.text, 0.06), l.enter), 0.6 * l.enter);
+        })
+        .enter(0, 90)
+        .into();
+        // Room for the shadow.
+        container(back).padding(2).into()
+    }
+
+    /// One detail of `card` as a piece to click: badge, small name and value; a faint outline when not set.
+    pub(super) fn detail<'a>(&'a self, b: &'a Board, card: &Card, d: Detail) -> Element<'a, Message> {
+        let badge = ts(30.0);
+        let pad = ts(7.0);
+        let id = MenuId::Detail(d);
+        let open = self.menu_open(&id);
+        let now = shown(b, card, d, self.store.data_dir());
+        let value = now.as_ref().map_or(String::new(), |n| n.1.clone());
+        let words: Element<'a, Message> = match &now {
+            Some((_, v)) => column![text(d.name()).size(ts(11.0)).color(SOFT), roll(v.clone(), 13.0, MEDIUM, tok().text)].into(),
+            None => text(d.name()).size(ts(13.0)).color(SOFT).into(),
+        };
+        let body = row![Space::new().width(badge).height(badge), container(words).max_width(ts(250.0)).clip(true)].spacing(ts(9.0)).align_y(Alignment::Center);
+        let (color, icon) = now.map_or((None, glyph("plus")), |(b, _)| (Some(b.color), b.icon));
+        let pen = glyph("pencil");
+        let l = live(container(body).padding([pad, ts(11.0)]).style(|_| Default::default()), move |p, l| {
+            let t = tok();
+            let lit = l.hover.max(l.on);
+            p.fill(p.bounds, ts(15.0), alpha(t.text, 0.075 * lit));
+            let at = Point::new(p.bounds.x + ts(11.0) + badge / 2.0, p.bounds.center_y());
+            // A new value makes the badge bounce once.
+            let bump = l.click.map_or(0.0, |s| ((s / 0.21).min(1.0) * std::f32::consts::PI).sin() * 0.22);
+            match color {
+                Some(c) => {
+                    p.circle(at, badge * (1.0 + bump), mix(t.dialog, c, 0.5));
+                    p.icon(&icon, at, badge * 0.52 * (1.0 + bump), Color::WHITE, 0.0);
+                }
+                None => {
+                    let edge = iced::Rectangle::new(Point::new(at.x - badge / 2.0, at.y - badge / 2.0), iced::Size::new(badge, badge));
+                    p.quad(edge, Border { color: mix(t.muted, t.text, 0.3 * lit), width: 1.5, radius: (badge / 2.0).into() }, Shadow::default(), Color::TRANSPARENT.into());
+                    p.icon(&icon, at, badge * 0.5, mix(SOFT, t.text, lit), 0.0);
+                }
+            }
+            if color.is_some() {
+                pencil(p, &pen, l.hover);
+            }
+        })
+        .on(open)
+        .pulse(value, 0.21)
+        .on_press(Message::Menu(menus::Msg::Toggle(id.clone())));
+        self.with_menu(id, At::Below, l)
+    }
+
+    /// A small round button for a detail of the blank card.
+    pub(super) fn detail_dot<'a>(&'a self, b: &'a Board, d: Detail) -> Element<'a, Message> {
+        let across = ts(26.0);
+        let now = shown(b, &self.blank, d, self.store.data_dir());
+        let color = now.as_ref().map(|n| n.0.color);
+        let icon = now.map_or_else(|| glyph(d.icon()), |(b, _)| b.icon);
+        let id = MenuId::Detail(d);
+        let l = live(Space::new().width(across).height(across), move |p, l| {
+            let t = tok();
+            let lit = l.hover.max(l.on);
+            let at = p.bounds.center();
+            p.circle(at, across, color.map_or(mix(t.badge, t.text, 0.15 * lit), |c| mix(mix(t.card, c, 0.6), t.text, 0.12 * lit)));
+            p.icon(&icon, at, across * 0.54, if color.is_some() { Color::WHITE } else { mix(SOFT, t.text, lit) }, 0.0);
+        })
+        .on(self.menu_open(&id))
+        .on_press(Message::Menu(menus::Msg::Toggle(id.clone())));
+        let named = iced::widget::tooltip(l, container(text(d.name()).size(ts(12.0))).padding([4, 8]).style(theme::toast(false)), iced::widget::tooltip::Position::Bottom);
+        self.with_menu(id, At::Below, named)
+    }
+}
+
+/// The sign that a piece can be changed, in its top right corner.
+pub fn pencil(p: &mut crate::widgets::live::Paint<'_>, pen: &Option<crate::icons::IconHandle>, t: f32) {
+    let across = ts(21.0) * crate::app::anim::pop(t);
+    if t > 0.0 {
+        let at = Point::new(p.bounds.x + p.bounds.width - ts(7.0), p.bounds.y + ts(7.0));
+        p.circle(at, across, tok().accent);
+        p.icon(pen, at, across * 0.52, theme::on(tok().accent), 0.0);
+    }
+}
+
+fn put(c: &mut Card, p: Pick) {
+    match p {
+        Pick::Type(t) => c.card_type = t,
+        Pick::Priority(t) => c.priority = t,
+        Pick::Tag(t) => match c.tags.iter().position(|x| *x == t) {
+            Some(i) => {
+                c.tags.remove(i);
+            }
+            None => c.tags.push(t),
+        },
+        Pick::Due(d) => c.due = d,
+        Pick::Color(v) => c.color = v,
+        Pick::Page(v) => c.linked_doc = v,
+        Pick::AnyColor | Pick::New => {}
+    }
+}
+
+/// One `UpdateCard` holding only the fields that differ, so undo refuses only on real conflicts.
+pub fn diff(from: &Card, to: &Card) -> Option<Op> {
+    fn d<T: PartialEq + Clone>(a: &T, b: &T) -> Option<T> {
+        (a != b).then(|| b.clone())
+    }
+    let patch = CardPatch {
+        title: d(&from.title, &to.title),
+        description: d(&from.description, &to.description),
+        card_type: d(&from.card_type, &to.card_type),
+        priority: d(&from.priority, &to.priority),
+        color: d(&from.color, &to.color),
+        linked_doc: d(&from.linked_doc, &to.linked_doc),
+        tags: d(&from.tags, &to.tags),
+        due: d(&from.due, &to.due),
+        checklist: d(&from.checklist, &to.checklist),
+    };
+    (patch != CardPatch::default()).then(|| Op::UpdateCard { card_id: from.id.clone(), patch })
+}
+
+/// One choice: a colored circle with its name under it.
+fn circle<'a>(s: Strip<Message>, lit: bool, nth: usize) -> Element<'a, Message> {
+    let (across, wide) = (ts(36.0), ts(66.0));
+    let body = column![Space::new().height(across + ts(8.0)), text(s.label).size(ts(12.0)).width(Length::Fill).align_x(Alignment::Center)].width(wide).padding(iced::Padding::ZERO.bottom(ts(4.0)));
+    let (on_now, b) = (s.on, s.badge);
+    live(body, move |p, l| {
+        let t = tok();
+        let hover = l.hover.max(if lit { 1.0 } else { 0.0 });
+        p.fill(p.bounds, ts(14.0), alpha(t.text, 0.07 * hover));
+        let at = Point::new(p.bounds.center_x(), p.bounds.y + ts(4.0) + across / 2.0);
+        let d = across * (0.4 + 0.6 * crate::app::anim::pop(l.enter));
+        if on_now {
+            p.circle(at, d + ts(7.0), Color::WHITE);
+            p.circle(at, d + ts(3.0), mix(t.strip, t.text, 0.06));
+        }
+        let d = d * (1.0 + 0.12 * hover * if on_now { 0.0 } else { 1.0 });
+        p.circle(at, d, alpha(b.color, l.enter));
+        p.icon(&b.icon, at, d * 0.5, alpha(theme::on(b.color), l.enter), 0.0);
+    })
+    .ink(|l| alpha(tok().text, l.enter))
+    .shift(|l| Vector::new(0.0, 4.0 * (1.0 - l.enter)))
+    .enter(16 * nth.min(14) as u64, 160)
+    .on_press_maybe(s.press)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    #[test]
+    fn quick_dates_never_repeat_a_day() {
+        // Saturday: Friday is six days off.
+        assert_eq!(quick_dates(date(2026, 12, 12)).iter().map(|d| d.0).collect::<Vec<_>>(), ["Today", "Tomorrow", "Friday", "Next week"]);
+        for d in 0..7 {
+            let days: Vec<_> = quick_dates(date(2026, 12, 7).saturating_add(d.days()));
+            let mut seen: Vec<_> = days.iter().map(|d| d.1).collect();
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), days.len(), "{days:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_holds_only_what_changed() {
+        let a = Card::new("T", jiff::Timestamp::now());
+        let mut b = a.clone();
+        assert!(diff(&a, &b).is_none());
+        put(&mut b, Pick::Tag("x".into()));
+        let Some(Op::UpdateCard { patch, .. }) = diff(&a, &b) else { panic!() };
+        assert_eq!(patch, CardPatch { tags: Some(vec!["x".into()]), ..Default::default() });
+        put(&mut b, Pick::Tag("x".into()));
+        assert!(diff(&a, &b).is_none());
+    }
+}

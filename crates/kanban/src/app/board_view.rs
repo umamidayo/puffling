@@ -3,10 +3,13 @@ use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, BoardTab, Editing, Message};
 use crate::icons;
 use super::menus::MenuId;
+use super::anim::pop;
+use crate::widgets::away::away;
 use crate::widgets::controls::{SHAKE, round_in, shake, well};
-use crate::widgets::live::live;
+use crate::widgets::live::{glyph, live};
 use crate::widgets::popup::At;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, tok, SEMIBOLD, SOFT, mix, resolve, ts};
+use crate::widgets::roll::roll;
 use crate::widgets::scroll::scroll;
 use iced::widget::{Space, button, canvas, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip};
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
@@ -18,6 +21,7 @@ use std::time::Instant;
 
 pub const EDIT_ID: &str = "inline-edit";
 pub const SEARCH_ID: &str = "search";
+pub const BOARD_ID: &str = "board";
 
 /// (cards shown, cards on the board) under the current search and filters.
 pub fn shown_counts(app: &App) -> (usize, usize) {
@@ -65,6 +69,14 @@ pub fn due_state(due: Option<Date>, today: Date) -> DueState {
         DueState::Soon
     } else {
         DueState::Normal
+    }
+}
+
+pub fn due_color(due: Date, today: Date) -> Color {
+    match due_state(Some(due), today) {
+        DueState::Overdue => resolve("red"),
+        DueState::Soon => resolve("yellow"),
+        _ => Color::from_rgb8(0xaa, 0xb0, 0xc2),
     }
 }
 
@@ -160,7 +172,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() }
     };
     let board = scroll(scrollable(container(cols).padding(Padding::ZERO.bottom(12)))
-        .id("board")
+        .id(BOARD_ID)
         .auto_scroll(true)
         .direction(direction)
         .width(Fill)
@@ -224,7 +236,7 @@ fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw:
     }
     cols = cols.push(column_gap(app, b.columns.len(), cw, now));
     let len = b.columns.len();
-    let mut end = mouse_area(add_column(app));
+    let mut end = mouse_area(add_column(app, b));
     if !app.drag.is_idle() {
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
     }
@@ -252,15 +264,31 @@ fn card_gap(app: &App, col: usize, idx: usize, lane: Option<usize>, full: f32, n
     })
 }
 
+fn edit_box<'a>(value: &'a str, placeholder: &'a str) -> iced::widget::TextInput<'a, Message> {
+    text_input(placeholder, value).id(EDIT_ID).on_input(Message::EditChanged).on_submit(Message::CommitEdit).size(ts(13.0)).style(theme::text_input_style)
+}
+
 fn inline_input<'a>(value: &'a str, placeholder: &'a str) -> Element<'a, Message> {
-    let input = text_input(placeholder, value)
-        .id(EDIT_ID)
-        .on_input(Message::EditChanged)
-        .on_submit(Message::CommitEdit)
-        .size(ts(13.0))
-        .padding([6, 10])
-        .style(theme::text_input_style);
-    well(input, false)
+    away(well(edit_box(value, placeholder).padding([6, 10]), false), Message::LeaveEdit)
+}
+
+/// The new card being written, in the place it will have.
+fn blank_card<'a>(app: &'a App, b: &'a Board, value: &'a str) -> Element<'a, Message> {
+    use super::details::Detail;
+    let dots = [Detail::Type, Detail::Priority, Detail::Due].map(|d| app.detail_dot(b, d));
+    let body = column![edit_box(value, "Card title, then Enter").size(ts(14.0)).padding(0), row(dots).spacing(5).wrap()].spacing(9);
+    let card = live(container(body).padding([11, 14]), |p, _| {
+        let s = theme::card_style(None, true, 0.0, 0.3);
+        p.quad(p.bounds, s.border, s.shadow, s.background.unwrap_or(Color::TRANSPARENT.into()));
+    })
+    .enter(0, 150)
+    .zoom(|l| 0.86 + 0.14 * pop(l.enter));
+    away(card, Message::LeaveEdit)
+}
+
+/// A ring that is `share` full, `d` across.
+pub fn ring<'a>(share: f32, color: Color, d: f32) -> Element<'a, Message> {
+    canvas(Ring { share, color }).width(d).height(d).into()
 }
 
 /// The count badge: a ring in the column's color that fills towards the card limit.
@@ -305,14 +333,13 @@ fn count_badge<'a>(n: usize, limit: Option<u32>, color: Color) -> Element<'a, Me
     let over = wip_state(n, limit) == WipState::Over;
     let d = ts(36.0);
     let badge = iced::widget::stack![
-        canvas(Ring { share, color }).width(d).height(d),
-        container(text(n).size(ts(13.0)).font(SEMIBOLD).color(mix(color, Color::WHITE, 0.45))).center(d),
+        ring(share, color, d),
+        container(roll(n.to_string(), 13.0, SEMIBOLD, mix(color, Color::WHITE, 0.45))).center(d),
     ];
     // Going over the limit shakes it once.
-    live(badge, |_, _| {})
-        .pulse(over, SHAKE)
-        .shift(move |l| shake(l.click.filter(|_| over)))
-        .into()
+    let badge = live(badge, |_, _| {}).pulse(over, SHAKE).shift(move |l| shake(l.click.filter(|_| over)));
+    // A card more or less makes it beat once.
+    live(badge, |_, _| {}).pulse(n, 0.24).zoom(|l| 1.0 + l.click.map_or(0.0, |s| ((s / 0.24).min(1.0) * std::f32::consts::PI).sin() * 0.16)).into()
 }
 
 /// A column's header row (also used for the floating copy while dragging).
@@ -471,7 +498,7 @@ fn columns_stack<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: In
     }
     let len = b.columns.len();
     bands = bands.push(band_gap(app, len, now));
-    let mut end = mouse_area(add_column(app));
+    let mut end = mouse_area(add_column(app, b));
     if !app.drag.is_idle() {
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
     }
@@ -521,14 +548,14 @@ fn stack_band<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f3
         let n = col.cards.len();
         body = body.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(ts(12.0)).color(tok().muted));
     }
-    let body = body.push(container(add_card(app, ci, col, None, None)).width(cw));
+    let body = body.push(container(add_card(app, b, ci, col, None, None)).width(cw));
     container(body).padding(COL_PAD).width(Fill).style(theme::column_style(resolve(&col.color), 0.0, dim)).into()
 }
 
 /// "+ Add card" (or its input while typing) at the end of a column or lane cell.
-fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, li: Option<usize>, lane: Option<Option<String>>) -> Element<'a, Message> {
+fn add_card<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, li: Option<usize>, lane: Option<Option<String>>) -> Element<'a, Message> {
     let add: Element<'a, Message> = match &app.editing {
-        Editing::NewCard { column_id, value, lane: l } if *column_id == col.id && *l == lane => inline_input(value, "Card title, then Enter"),
+        Editing::NewCard { column_id, value, lane: l } if *column_id == col.id && *l == lane => blank_card(app, b, value),
         _ => button(text("+ Add card").size(ts(13.0)))
             .style(theme::button_ghost)
             .width(Fill)
@@ -545,7 +572,7 @@ fn add_card<'a>(app: &'a App, ci: usize, col: &'a Column, li: Option<usize>, lan
 
 #[allow(clippy::too_many_arguments)]
 fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
-    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(add_card(app, ci, col, None, None));
+    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(add_card(app, b, ci, col, None, None));
     container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), 0.0, dim)).into()
 }
 
@@ -577,7 +604,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         let mut cells = row![];
         for (ci, col) in b.columns.iter().enumerate() {
             let cards = std::mem::take(&mut buckets[ci][li]);
-            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, cards))), add_card(app, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
+            let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, cards))), add_card(app, b, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
             cells = cells.push(cell(content.into(), col));
         }
         body = body.push(cells);
@@ -585,17 +612,29 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
     body.into()
 }
 
-fn add_column(app: &App) -> Element<'_, Message> {
-    let inner: Element<'_, Message> = match &app.editing {
-        Editing::NewColumn { value } => inline_input(value, "Column name, then Enter"),
-        _ => button(text("+ Add column").size(ts(13.0)).color(tok().muted))
-            .style(theme::button_ghost)
-            .width(Fill)
-            .padding(14)
-            .on_press(Message::StartEdit(Editing::NewColumn { value: String::new() }))
-            .into(),
+/// The narrow strip after the last column, which opens into a new one and takes its name.
+fn add_column<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
+    let (closed, height) = (ts(42.0), ts(150.0));
+    let name = match &app.editing {
+        Editing::NewColumn { value } => Some(value),
+        _ => None,
     };
-    container(inner).width(200).padding(4).into()
+    let open = name.is_some();
+    let inner = name.map(|v| inline_input(v, "Column name, then Enter"));
+    let body = container(column![inner]).padding(COL_PAD).width(card_width(b.layout.card_width)).height(height);
+    let plus = glyph("plus");
+    let strip = live(body, move |p, l| {
+        let t = tok();
+        p.fill(p.bounds, 20.0, theme::alpha(mix(t.panel, t.text, 0.07 * l.hover * (1.0 - l.on)), 0.55 + 0.45 * l.hover.max(l.on)));
+        p.icon(&plus, iced::Point::new(p.bounds.x + closed / 2.0, p.bounds.center_y()), ts(18.0), theme::alpha(mix(SOFT, t.text, l.hover), 1.0 - l.on), 0.0);
+    })
+    .collapsed(closed)
+    .ms(120, 200)
+    .on(open)
+    .on_press_maybe((!open).then(|| Message::StartEdit(Editing::NewColumn { value: String::new() })));
+    // The same parts open or closed, so the strip keeps its place while it opens.
+    let hint = container(text("Add a column").size(ts(12.0))).padding([4, 8]).style(theme::toast(false));
+    tooltip(strip, if open { container(Space::new()) } else { hint }, tooltip::Position::Bottom).into()
 }
 
 /// One card face, `width` px wide. `lift` 0..1 is how picked-up it looks (drag ghost = 1, settling after a drop).
@@ -628,7 +667,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     // Entry names are text in their color behind a dot, light enough to read on any card.
     let named = |name: String, font, color: Color| {
         let ink = mix(color, Color::WHITE, 0.25);
-        row![container(Space::new().width(6).height(6)).style(theme::dot(color)), text(name).size(ts(11.0)).font(font).color(ink).wrapping(text::Wrapping::None)].spacing(5).align_y(Alignment::Center)
+        row![container(Space::new().width(6).height(6)).style(theme::dot(color)), roll(name, 11.0, font, ink)].spacing(5).align_y(Alignment::Center)
     };
     if let Some(p) = pri {
         chips = chips.push(named(p.name.clone(), SEMIBOLD, resolve(&p.color)));
@@ -642,15 +681,10 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
 
     let mut right = row![].spacing(8).align_y(Alignment::Center);
     let today = jiff::ZonedDateTime::now().date();
-    let due_color = match due_state(card.due, today) {
-        DueState::Overdue => Some(resolve("red")),
-        DueState::Soon => Some(resolve("yellow")),
-        DueState::Normal => Some(Color::from_rgb8(0xaa, 0xb0, 0xc2)),
-        DueState::None => None,
-    };
-    if let (Some(due), Some(c)) = (card.due, due_color) {
+    if let Some(due) = card.due {
+        let c = due_color(due, today);
         let label = due.strftime("%b %-d").to_string();
-        right = right.push(container(text(label).size(ts(10.0)).color(c)).padding([1, 7]).style(theme::count_pill(tok().bg, c)));
+        right = right.push(container(roll(label, 10.0, iced::Font::with_name("Segoe UI"), c)).padding([1, 7]).style(theme::count_pill(tok().bg, c)));
     }
     if let Some(doc) = &card.linked_doc {
         let open = button(icons::ui("file-text", 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(super::docs::Msg::Open(doc.clone())));
@@ -665,21 +699,24 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
             .width(38)
             .height(4)
             .style(theme::fill(tok().bg, 2.0));
-        right = right.push(row![text(format!("{done}/{total}")).size(ts(10.0)).color(SOFT), bar].spacing(4).align_y(Alignment::Center));
+        right = right.push(row![roll(format!("{done}/{total}"), 10.0, iced::Font::with_name("Segoe UI"), SOFT), bar].spacing(4).align_y(Alignment::Center));
     }
     if !compact || pri.is_some() || !card.tags.is_empty() || card.due.is_some() {
         body = body.push(row![chips.wrap(), Space::new().width(Fill), right].spacing(6).align_y(Alignment::Center));
     }
 
     let selected = app.selected.as_deref() == Some(card.id.as_str());
-    let glow = app.anims.glow_amount(&card.id, std::time::Instant::now());
+    let seen = app.anims.seen(&card.id, Instant::now());
     let wash = card.color.as_deref().or(ty.map(|e| e.color.as_str())).map(resolve);
     let pad = if compact { Padding::from([7, 12]) } else { Padding::from([11, 14]) };
     live(container(body).padding(pad).width(width), move |p, l| {
-        let s = theme::with_glow(theme::card_style(wash, selected, l.hover, lift), glow);
+        let s = theme::card_style(wash, selected, l.hover, lift);
         p.quad(p.bounds, s.border, s.shadow, s.background.unwrap_or(Color::TRANSPARENT.into()));
+        p.fill(p.bounds, 14.0, theme::alpha(theme::CLAUDE, 0.34 * seen.wash));
     })
     .hoverable()
+    .zoom(move |_| 1.0 - 0.12 * seen.small)
+    .veil(theme::alpha(tok().panel, seen.hidden))
     .shift(move |l| iced::Vector::new(0.0, -2.0 * l.hover * (1.0 - lift)))
     .ink(|_| tok().text)
     .into()

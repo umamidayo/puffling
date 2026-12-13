@@ -126,10 +126,12 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Over<'_, '_, M> {
         }
         self.menu.content.as_widget_mut().update(self.tree, event, layout.child(0), cursor, renderer, clipboard, shell, &layout.bounds());
         if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event
-            && !cursor.is_over(layout.bounds())
             && !shell.is_event_captured()
         {
-            shell.publish(self.menu.close.clone());
+            if !cursor.is_over(layout.bounds()) {
+                shell.publish(self.menu.close.clone());
+            }
+            // Nothing behind an open menu takes the click, also not through its gaps.
             shell.capture_event();
         }
     }

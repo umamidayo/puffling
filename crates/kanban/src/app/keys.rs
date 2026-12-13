@@ -24,6 +24,12 @@ pub enum Action {
     Search,
 }
 
+/// Ctrl+Z and Ctrl+Shift+Z.
+pub fn undo(key: &Key, mods: Modifiers) -> Option<Action> {
+    let Key::Character(c) = key else { return None };
+    (mods.command() && c.eq_ignore_ascii_case("z")).then(|| if mods.shift() { Action::Redo } else { Action::Undo })
+}
+
 /// The action for a key press. While a text field has focus or a dialog is open, only Escape counts.
 pub fn map(key: &Key, mods: Modifiers, text_focused: bool, modal_open: bool) -> Option<Action> {
     if let Key::Named(Named::Escape) = key {
@@ -39,12 +45,14 @@ pub fn map(key: &Key, mods: Modifiers, text_focused: bool, modal_open: bool) -> 
         Named::ArrowRight => Some(Dir::Right),
         _ => None,
     };
+    if let Some(a) = undo(key, mods) {
+        return Some(a);
+    }
     match key {
         Key::Named(_) if mods.command() || mods.alt() => None,
         Key::Named(n) if dir(n).is_some() => Some(if mods.shift() { Action::Move(dir(n)?) } else { Action::Select(dir(n)?) }),
         Key::Named(Named::Enter) => Some(Action::Edit),
         Key::Named(Named::Delete) => Some(Action::Delete),
-        Key::Character(c) if mods.command() && c.eq_ignore_ascii_case("z") => Some(if mods.shift() { Action::Redo } else { Action::Undo }),
         Key::Character(c) if mods.command() && c.eq_ignore_ascii_case("f") => Some(Action::Search),
         Key::Character(c) if !mods.command() && !mods.alt() && c.as_str() == "/" => Some(Action::Search),
         Key::Character(c) if !mods.command() && !mods.alt() && c.eq_ignore_ascii_case("n") => Some(Action::New),
@@ -115,7 +123,8 @@ mod tests {
         let toasts = app.toasts.items.len();
         let _ = app.update(Message::Key(Action::Move(Dir::Right)));
         assert_eq!(card_ids(&app, 1), [c, a.clone()]);
-        assert_eq!(app.toasts.items.len(), toasts + 1);
+        assert_eq!(app.toasts.items.len(), toasts, "takes the place of the card's last message");
+        assert!(app.toasts.items.last().unwrap().text.starts_with("Moved"));
         assert_eq!(app.selected.as_deref(), Some(a.as_str()));
     }
 

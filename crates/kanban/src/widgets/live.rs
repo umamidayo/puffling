@@ -5,7 +5,7 @@ use crate::app::anim;
 use crate::icons::{self, IconHandle};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer};
-use iced::{Animation, Background, Border, Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Renderer, Shadow, Size, Theme, Vector, alignment, window};
+use iced::{Animation, Background, Border, Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Renderer, Shadow, Size, Theme, Transformation, Vector, alignment, window};
 use std::time::{Duration, Instant};
 
 /// How far each change has come, 0 to 1.
@@ -108,6 +108,8 @@ pub struct Live<'a, M> {
     hoverable: bool,
     on_focus: bool,
     shift: Option<Box<dyn Fn(Look) -> Vector + 'a>>,
+    zoom: Option<Box<dyn Fn(Look) -> f32 + 'a>>,
+    veil: Color,
     pulse: Option<u64>,
 }
 
@@ -127,6 +129,8 @@ pub fn live<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, paint: impl F
         hide_on_click: false,
         hoverable: false, on_focus: false,
         shift: None,
+        zoom: None,
+        veil: Color::TRANSPARENT,
         pulse: None,
     }
 }
@@ -188,6 +192,16 @@ impl<'a, M: Clone + 'a> Live<'a, M> {
     /// Draws everything moved by this much. The place that takes the mouse stays put.
     pub fn shift(mut self, f: impl Fn(Look) -> Vector + 'a) -> Self {
         self.shift = Some(Box::new(f));
+        self
+    }
+    /// Draws everything this many times as large, around its middle. The place that takes the mouse stays put.
+    pub fn zoom(mut self, f: impl Fn(Look) -> f32 + 'a) -> Self {
+        self.zoom = Some(Box::new(f));
+        self
+    }
+    /// Covers it with this color, which is how something fades into what is behind it.
+    pub fn veil(mut self, color: Color) -> Self {
+        self.veil = color;
         self
     }
     /// A new `value` counts as a click: `Look::click` for `secs`, and the sparks.
@@ -375,7 +389,18 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
         if by != Vector::ZERO {
             return renderer.with_translation(by, |r| self.draw_at(tree, r, theme, style, layout, cursor, &(*viewport - by), look));
         }
+        let zoom = self.zoom.as_ref().map_or(1.0, |f| f(look));
+        if (zoom - 1.0).abs() > 0.001 {
+            let mid = Vector::new(bounds.center_x(), bounds.center_y());
+            let to = Transformation::translate(mid.x, mid.y) * Transformation::scale(zoom) * Transformation::translate(-mid.x, -mid.y);
+            return renderer.with_layer(*viewport, |r| r.with_transformation(to, |r| self.draw_at(tree, r, theme, style, layout, cursor, &Rectangle::INFINITE, look)));
+        }
         self.draw_at(tree, renderer, theme, style, layout, cursor, viewport, look);
+        if self.veil.a > 0.0 {
+            // Wide enough to hide the shadow too.
+            let over = bounds.expand(9.0);
+            renderer.with_layer(*viewport, |r| r.fill_quad(renderer::Quad { bounds: over, border: iced::border::rounded(14.0), ..Default::default() }, self.veil));
+        }
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout.child(0), renderer, viewport, translation)

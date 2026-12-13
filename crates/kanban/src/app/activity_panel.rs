@@ -168,6 +168,7 @@ mod tests {
     #[test]
     fn undo_last_uses_any_author() {
         let (_d, mut app) = test_app();
+        app.anims.enabled = false;
         let a = add_card(&mut app, 0, "a");
         let id = app.current.clone().unwrap();
         let doing = crate::app::tests::board(&app).columns[1].id.clone();

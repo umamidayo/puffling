@@ -388,7 +388,7 @@ impl App {
                     return Task::none();
                 }
                 let Some(board) = self.current.clone() else { return Task::none() };
-                let found = if redo { self.store.last_redoable(&board, Author::User) } else { self.store.last_undoable(&board, Author::User) };
+                let found = if redo { self.store.last_redoable(&board, Author::User, None) } else { self.store.last_undoable(&board, Author::User, None) };
                 // Only this page's own saves: a card move or another page is the board's Ctrl+Z.
                 match found {
                     Ok(Some(e)) if matches!(&e.op, Op::WriteDoc { title: t, .. } if *t == title) => self.undo_entry(board, e.id),

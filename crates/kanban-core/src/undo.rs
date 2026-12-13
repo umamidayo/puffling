@@ -2,6 +2,7 @@
 //! so undoing an undo is a redo, and the history survives restarts.
 use crate::activity::{self, ActivityEntry};
 use crate::model::Author;
+use crate::ops::Op;
 use crate::storage::Lock;
 use crate::store::{RootEntry, RootOp, Store, StoreError, UndoMeta};
 use std::collections::{HashMap, HashSet};
@@ -83,22 +84,36 @@ pub fn can_undo<O>(entries: &[ActivityEntry<O>], entry_id: &str) -> bool {
     check(entries, entry_id).is_ok()
 }
 
-fn last_undoable_in<O: Clone>(entries: &[ActivityEntry<O>], by: Author) -> Option<ActivityEntry<O>> {
+fn last_undoable_in<O: Clone>(entries: &[ActivityEntry<O>], mine: impl Fn(&ActivityEntry<O>) -> bool) -> Option<ActivityEntry<O>> {
     let (undone, flags) = (undone_ids(entries), do_flags(entries));
     entries.iter().rev()
-        .find(|e| e.by == by && e.inverse.is_some() && flags[&e.id] && !undone.contains(&e.id))
+        .find(|e| mine(e) && e.inverse.is_some() && flags[&e.id] && !undone.contains(&e.id))
         .cloned()
 }
 
-fn last_redoable_in<O: Clone>(entries: &[ActivityEntry<O>], by: Author) -> Option<ActivityEntry<O>> {
+fn last_redoable_in<O: Clone>(entries: &[ActivityEntry<O>], mine: impl Fn(&ActivityEntry<O>) -> bool) -> Option<ActivityEntry<O>> {
     let (undone, flags) = (undone_ids(entries), do_flags(entries));
-    for e in entries.iter().rev().filter(|e| e.by == by) {
+    for e in entries.iter().rev().filter(|e| mine(e)) {
         e.undoes.as_ref()?; // a fresh change since the last undo clears redo
         if !flags[&e.id] && !undone.contains(&e.id) {
             return Some(e.clone());
         }
     }
     None
+}
+
+/// Whether `op` brings a card onto the board: undoing that isn't a change to the card, it removes it.
+fn adds_card(op: &Op) -> bool {
+    match op {
+        Op::AddCard { .. } | Op::RestoreCard { .. } => true,
+        Op::Batch { ops } => ops.iter().any(adds_card),
+        _ => false,
+    }
+}
+
+/// `by`'s changes, on one card only when given.
+fn mine<'a>(by: Author, card: Option<&'a str>) -> impl Fn(&ActivityEntry) -> bool + 'a {
+    move |e| e.by == by && card.is_none_or(|c| e.card_id.as_deref() == Some(c) && !adds_card(&e.op))
 }
 
 impl Store {
@@ -115,14 +130,14 @@ impl Store {
         self.commit(board_id, inverse, Some(UndoMeta { undoes: target.id.clone(), text }))
     }
 
-    /// The change Ctrl+Z would undo: `by`'s newest change (or redo) that isn't undone.
-    pub fn last_undoable(&self, board_id: &str, by: Author) -> Result<Option<ActivityEntry>, StoreError> {
-        Ok(last_undoable_in(&activity::read(&self.activity_path(board_id))?, by))
+    /// The change Ctrl+Z would undo: `by`'s newest change (or redo) that isn't undone. With `card`, only changes to that card.
+    pub fn last_undoable(&self, board_id: &str, by: Author, card: Option<&str>) -> Result<Option<ActivityEntry>, StoreError> {
+        Ok(last_undoable_in(&activity::read(&self.activity_path(board_id))?, mine(by, card)))
     }
 
     /// The undo Ctrl+Shift+Z would redo, unless `by` made a new change since.
-    pub fn last_redoable(&self, board_id: &str, by: Author) -> Result<Option<ActivityEntry>, StoreError> {
-        Ok(last_redoable_in(&activity::read(&self.activity_path(board_id))?, by))
+    pub fn last_redoable(&self, board_id: &str, by: Author, card: Option<&str>) -> Result<Option<ActivityEntry>, StoreError> {
+        Ok(last_redoable_in(&activity::read(&self.activity_path(board_id))?, mine(by, card)))
     }
 
     /// Undo a board-list change (create, delete, move).
@@ -252,16 +267,16 @@ mod tests {
     fn ctrl_z_then_ctrl_shift_z() {
         let (_d, s, b, cols) = setup();
         s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
-        let last = s.last_undoable(&b, Author::User).unwrap().unwrap();
+        let last = s.last_undoable(&b, Author::User, None).unwrap().unwrap();
         let u = s.undo(&b, &last.id).unwrap();
         assert!(u.text.starts_with("Undid: Moved"), "{}", u.text);
-        let r = s.last_redoable(&b, Author::User).unwrap().unwrap();
+        let r = s.last_redoable(&b, Author::User, None).unwrap().unwrap();
         assert_eq!(r.id, u.id);
         let rr = s.undo(&b, &r.id).unwrap();
         assert!(rr.text.starts_with("Redid: Moved"), "{}", rr.text);
         assert_eq!(s.load_board(&b).unwrap().board.find_card("a").unwrap().0, 1);
         // after a redo, Ctrl+Z again undoes the same move
-        let again = s.last_undoable(&b, Author::User).unwrap().unwrap();
+        let again = s.last_undoable(&b, Author::User, None).unwrap().unwrap();
         assert_eq!(again.id, rr.id);
     }
 
@@ -271,7 +286,25 @@ mod tests {
         let mine = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
         let claude = Store::open(d.path().into(), Author::Claude).unwrap();
         claude.execute(&b, Op::MoveCard { card_id: "b".into(), to_column: cols[2].clone(), to_index: 0 }).unwrap();
-        assert_eq!(s.last_undoable(&b, Author::User).unwrap().unwrap().id, mine.id);
+        assert_eq!(s.last_undoable(&b, Author::User, None).unwrap().unwrap().id, mine.id);
+    }
+
+    #[test]
+    fn one_card_goes_back_through_its_own_changes_and_stops_there() {
+        let (d, s, b, _) = setup();
+        let rename = |s: &Store, id: &str, t: &str| s.execute(&b, Op::UpdateCard { card_id: id.into(), patch: CardPatch { title: Some(t.into()), ..Default::default() } }).unwrap();
+        let first = rename(&s, "a", "a1");
+        let second = rename(&s, "a", "a2");
+        rename(&s, "b", "b1");
+        rename(&Store::open(d.path().into(), Author::Claude).unwrap(), "b", "b2");
+        let last = || s.last_undoable(&b, Author::User, Some("a")).unwrap().map(|e| e.id);
+        assert_eq!(last(), Some(second.id.clone()));
+        let undone = s.undo(&b, &second.id).unwrap();
+        assert_eq!(s.last_redoable(&b, Author::User, Some("a")).unwrap().map(|e| e.id), Some(undone.id));
+        assert_eq!(last(), Some(first.id.clone()));
+        s.undo(&b, &first.id).unwrap();
+        assert_eq!(last(), None, "adding the card isn't undone from inside it");
+        assert!(s.last_undoable(&b, Author::User, None).unwrap().is_some());
     }
 
     #[test]
@@ -280,21 +313,21 @@ mod tests {
         let e = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
         s.undo(&b, &e.id).unwrap();
         s.execute(&b, Op::RenameBoard { name: "New".into() }).unwrap();
-        assert!(s.last_redoable(&b, Author::User).unwrap().is_none());
+        assert!(s.last_redoable(&b, Author::User, None).unwrap().is_none());
     }
 
     #[test]
     fn activity_undo_of_redone_entry_keeps_ctrl_z_working() {
         let (_d, s, b, cols) = setup();
         let a = s.execute(&b, Op::MoveCard { card_id: "a".into(), to_column: cols[1].clone(), to_index: 0 }).unwrap();
-        let u1 = s.undo(&b, &s.last_undoable(&b, Author::User).unwrap().unwrap().id).unwrap();
+        let u1 = s.undo(&b, &s.last_undoable(&b, Author::User, None).unwrap().unwrap().id).unwrap();
         assert_eq!(u1.undoes.as_deref(), Some(&*a.id));
-        s.undo(&b, &s.last_redoable(&b, Author::User).unwrap().unwrap().id).unwrap(); // redo
+        s.undo(&b, &s.last_redoable(&b, Author::User, None).unwrap().unwrap().id).unwrap(); // redo
         s.undo(&b, &a.id).unwrap(); // Activity panel: undo the original entry
         assert_eq!(s.load_board(&b).unwrap().board.find_card("a").unwrap().0, 0);
         assert!(matches!(s.undo(&b, &a.id), Err(StoreError::AlreadyUndone(_))));
         // Ctrl+Z now targets the change before A (adding card b), not the stale redo
-        let next = s.last_undoable(&b, Author::User).unwrap().unwrap();
+        let next = s.last_undoable(&b, Author::User, None).unwrap().unwrap();
         assert_eq!(next.kind, "add_card");
         s.undo(&b, &next.id).unwrap();
     }

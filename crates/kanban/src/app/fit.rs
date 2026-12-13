@@ -199,6 +199,7 @@ mod tests {
         let dir = std::path::PathBuf::from(std::env::var_os("FIT_DIR").expect("set FIT_DIR"));
         let (_d, mut app) = test_app();
         app.prefs.animations = false;
+        app.anims.enabled = false;
         app.apply_look();
         let mut card = String::new();
         for (n, (c, t)) in [(0, "Book the flights"), (0, "Renew passport before March"), (1, "Compare hotels near the station"), (2, "Pick dates"), (0, "Plain card")].into_iter().enumerate() {
@@ -235,8 +236,37 @@ mod tests {
         let _ = app.update(Message::Activity(activity_panel::Msg::Toggle));
         std::thread::sleep(std::time::Duration::from_millis(600));
         app.open_card(card.clone());
+        shot(&mut app, "card-plain");
+        let first = board(&app).columns[0].cards[0].id.clone();
+        use kanban_core::model::{Author, ChecklistItem, Comment};
+        let items = [("Compare three airlines", true), ("Ask Sam about the dates", true), ("Book the seats", false)].map(|(t, done)| ChecklistItem { text: t.into(), done });
+        let patch = kanban_core::ops::CardPatch {
+            description: Some("Leave on a weekday if it saves more than 50 euros.\nNo stops longer than three hours.".into()),
+            due: Some(Some(jiff::civil::date(2027, 3, 4))),
+            checklist: Some(items.to_vec()),
+            ..Default::default()
+        };
+        app.run_op(kanban_core::ops::Op::UpdateCard { card_id: first.clone(), patch }).unwrap();
+        for (author, text) in [(Author::Claude, "The morning flight is the cheapest:\n```\nLX 1234  08:15\n```"), (Author::User, "Take it.")] {
+            let comment = Comment { id: kanban_core::ids::new_id(), author, text: text.into(), at: jiff::Timestamp::now() };
+            app.run_op(kanban_core::ops::Op::AddComment { card_id: first.clone(), comment }).unwrap();
+        }
+        app.open_card(first);
         shot(&mut app, "card");
+        for d in crate::app::details::Detail::ALL {
+            let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Detail(d))));
+            shot(&mut app, &format!("detail-{d:?}"));
+            app.menu = None;
+        }
+        let _ = app.update(Message::Card(crate::app::card_editor::Msg::Start(crate::app::card_editor::Piece::Comment)));
+        shot(&mut app, "card-typing");
         app.modal = Modal::None;
+        let col = board(&app).columns[1].id.clone();
+        let _ = app.update(Message::StartEdit(crate::app::Editing::NewCard { column_id: col, value: "A new card".into(), lane: None }));
+        shot(&mut app, "new-card");
+        let _ = app.update(Message::StartEdit(crate::app::Editing::NewColumn { value: String::new() }));
+        shot(&mut app, "new-column");
+        app.editing = Default::default();
         for m in [Message::OpenSettings, Message::OpenConnect, Message::OpenPrefs] {
             let name = format!("{m:?}");
             let _ = app.update(m);

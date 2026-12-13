@@ -1,9 +1,12 @@
+pub mod away;
 pub mod color_picker;
 pub mod controls;
 pub mod fx;
 pub mod hold_scroll;
 pub mod icon_picker;
 pub mod live;
+pub mod pile;
 pub mod popup;
+pub mod roll;
 pub mod scroll;
 pub mod split;

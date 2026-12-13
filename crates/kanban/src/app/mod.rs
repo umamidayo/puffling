@@ -4,6 +4,7 @@ pub mod anim;
 pub mod board_view;
 pub mod activity_panel;
 pub mod archive_view;
+pub mod details;
 pub mod docs;
 pub mod card_editor;
 pub mod connect;
@@ -23,7 +24,7 @@ pub mod toasts;
 
 use crate::theme;
 use crate::icons;
-use iced::widget::{Space, button, center, column, container, float, mouse_area, opaque, pin, row, stack, text};
+use iced::widget::{Space, center, column, container, float, mouse_area, opaque, pin, row, stack, text};
 use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
@@ -114,6 +115,12 @@ pub struct App {
     pub ctx: Option<BoardCtx>,
     pub selected: Option<String>,
     pub editing: Editing,
+    /// The details picked for the blank new card (its title is in `editing`).
+    pub blank: Card,
+    /// Comments begun but not posted, by card; forgotten when the app closes.
+    pub drafts: HashMap<String, String>,
+    /// How often typing in a card's window has begun.
+    pub typings: u64,
     pub toasts: Toasts,
     pub drag: Drag,
     pub anims: Anims,
@@ -137,6 +144,8 @@ pub struct App {
     pub last_entry: Option<String>,
     /// A disk change arrived mid-drag or mid-edit; apply it once that ends.
     pub reload_pending: bool,
+    /// Cards Claude moved are fading out; the changed board shows from then on.
+    pub leaving: Option<Instant>,
     pub mcp_status: crate::mcp::status::McpStatus,
     /// `%APPDATA%` and `%LOCALAPPDATA%` (replaced in tests).
     pub claude_dirs: (PathBuf, PathBuf),
@@ -173,9 +182,13 @@ pub enum Message {
     StartEdit(Editing),
     EditChanged(String),
     CommitEdit,
+    /// A click outside the open inline field.
+    LeaveEdit,
     DeleteCard(String),
     UndoToast(u64),
     DismissToast(u64),
+    /// The pointer is on the messages.
+    HoldToasts(bool),
     Tick(Instant),
     Drag(drag::Event),
     CursorMoved(Point),
@@ -187,6 +200,8 @@ pub enum Message {
     RawKey(keyboard::Key, keyboard::Modifiers),
     Key(keys::Action),
     Card(card_editor::Msg),
+    /// A type, priority, tag, date, color or page picked for a card.
+    Detail(details::Pick),
     OpenPicker(PickTarget),
     Color(color_picker::Msg),
     Icon(icon_picker::Msg),
@@ -295,6 +310,9 @@ impl App {
             ctx: None,
             selected: None,
             editing: Editing::None,
+            blank: Card::new("", jiff::Timestamp::now()),
+            drafts: HashMap::new(),
+            typings: 0,
             toasts: Toasts::default(),
             drag: Drag::default(),
             anims: Anims::with_enabled(prefs.animations),
@@ -310,6 +328,7 @@ impl App {
             bar: Default::default(),
             last_entry: None,
             reload_pending: false,
+            leaving: None,
             mcp_status: crate::mcp::status::McpStatus::default(),
             claude_dirs: connect::claude_dirs(),
             filter: Default::default(),
@@ -451,7 +470,7 @@ impl App {
     }
 
     /// Reload the open board from disk and say who changed it: silent for our own writes, a violet
-    /// glow and "Claude: …" toasts with Undo for Claude's, one grey toast for anything else.
+    /// wash and "Claude: …" toasts with Undo for Claude's, one grey toast for anything else.
     fn disk_reload(&mut self) {
         self.reload_pending = false;
         let Some(id) = self.current.clone() else { return };
@@ -470,15 +489,34 @@ impl App {
         let old = self.ctx.as_ref().map(|c| c.board.clone());
         let changed = old.as_ref().map_or_else(Vec::new, |o| reload::changed_cards(o, &ctx.board));
         let differs = self.ctx.as_ref() != Some(&ctx);
-        match reload::classify(fresh, self.store.write_id()) {
+        let source = reload::classify(fresh, self.store.write_id());
+        if let (reload::Source::Claude(_), Some(old), true) = (&source, &old, self.anims.enabled) {
+            let left = reload::left_their_column(old, &ctx.board);
+            match self.leaving {
+                None if !left.is_empty() => {
+                    for c in left {
+                        self.anims.moment(c, anim::Moment::Leaving, now);
+                    }
+                    self.leaving = Some(now + anim::FADE_OUT);
+                    return;
+                }
+                // Still fading; the frame that ends it reads the board again.
+                Some(until) if until > now => return,
+                _ => {}
+            }
+        }
+        self.leaving = None;
+        match source {
             _ if fresh.is_empty() && !differs => {}
             reload::Source::Own => {}
             reload::Source::Claude(entries) => {
                 let on_board = |c: &String| ctx.board.find_card(c).is_some();
-                let mut glow: Vec<String> = changed;
-                glow.extend(entries.iter().filter_map(|e| e.card_id.clone()).filter(on_board));
-                for c in glow {
-                    self.anims.glow(c, now);
+                let mut cards: Vec<String> = changed;
+                cards.extend(entries.iter().filter_map(|e| e.card_id.clone()).filter(on_board));
+                let column = |b: &kanban_core::model::Board, id: &str| b.find_card(id).map(|(c, _)| b.columns[c].id.clone());
+                for c in cards {
+                    let moved = old.as_ref().is_some_and(|o| column(o, &c) != column(&ctx.board, &c));
+                    self.anims.moment(c, anim::Moment::Claude { moved }, now);
                 }
                 let skip = entries.len().saturating_sub(3);
                 for e in entries.into_iter().skip(skip) {
@@ -548,7 +586,7 @@ impl App {
                 self.alerts.cues.extend(cue);
                 // No Undo button for a change that can't be undone (Delete forever).
                 let undo = entry.inverse.is_some().then(|| UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() });
-                self.toasts.push(entry.text.clone(), undo, false, Instant::now());
+                self.toasts.push_for(entry.card_id.clone(), entry.text.clone(), undo, Instant::now());
                 Some(entry)
             }
             Err(e) => {
@@ -564,7 +602,7 @@ impl App {
         match result {
             Ok(e) => {
                 let undo = UndoTarget::Board { board_id, entry_id: e.id.clone() };
-                self.toasts.push(e.text, Some(undo), false, Instant::now());
+                self.toasts.push_for(e.card_id, e.text, Some(undo), Instant::now());
             }
             Err(e) => self.error(e),
         }
@@ -584,12 +622,17 @@ impl App {
         }
     }
 
+    /// Undoes or redoes the user's last change; inside a card's window, the last one to that card.
     fn undo_last(&mut self, redo: bool) {
         let Some(board) = self.current.clone() else { return };
+        let card = match &self.modal {
+            Modal::CardEditor(s) => Some(s.card.id.clone()),
+            _ => None,
+        };
         let found = if redo {
-            self.store.last_redoable(&board, Author::User)
+            self.store.last_redoable(&board, Author::User, card.as_deref())
         } else {
-            self.store.last_undoable(&board, Author::User)
+            self.store.last_undoable(&board, Author::User, card.as_deref())
         };
         match found {
             Ok(Some(e)) => self.undo_entry(board, e.id),
@@ -598,14 +641,66 @@ impl App {
         }
     }
 
+    /// Opens an inline field, finishing the one that was open.
+    fn start_edit(&mut self, e: Editing) -> Task<Message> {
+        self.leave_edit();
+        if let Editing::NewCard { lane, .. } = &e {
+            self.new_blank(lane.clone());
+        }
+        let row = self.ctx.as_ref().is_some_and(|c| c.board.layout.mode == kanban_core::model::LayoutMode::Row);
+        let column = row && matches!(e, Editing::NewColumn { .. });
+        self.editing = e;
+        let focus = iced::widget::operation::focus(board_view::EDIT_ID);
+        if column {
+            // The new column opens past the right edge: keep the end in sight while it does.
+            return Task::batch([focus, iced::widget::operation::snap_to(board_view::BOARD_ID, iced::widget::operation::RelativeOffset { x: Some(1.0), y: None })]);
+        }
+        focus
+    }
+
+    /// A fresh blank card, with the value of the swimlane it is added in.
+    fn new_blank(&mut self, lane: Option<Option<String>>) {
+        self.blank = Card::new("", jiff::Timestamp::now());
+        if let Some((key, by)) = lane.zip(self.ctx.as_ref().and_then(|c| c.board.layout.swimlanes)) {
+            let p = kanban_core::lanes::lane_patch(&self.blank, by, key.as_deref());
+            self.blank.card_type = p.card_type.flatten();
+            self.blank.priority = p.priority.flatten();
+            self.blank.tags = p.tags.unwrap_or_default();
+        }
+    }
+
+    /// Clicked away: keeps what was typed.
+    fn leave_edit(&mut self) {
+        self.commit_edit();
+        // Enter would have made the next blank card ready.
+        self.editing = Editing::None;
+    }
+
+    /// Adds the blank card; the next one is ready when that worked.
+    fn add_blank(&mut self, column_id: String, value: String, lane: Option<Option<String>>) {
+        let Some(index) = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == column_id)).map(|c| c.cards.len()) else { return };
+        let card = Card { title: value.trim().into(), ..self.blank.clone() };
+        let id = card.id.clone();
+        if self.run_op(Op::AddCard { column_id: column_id.clone(), index, card }).is_some() {
+            self.anims.moment(id, anim::Moment::Added, Instant::now());
+            self.new_blank(lane.clone());
+            self.editing = Editing::NewCard { column_id, value: String::new(), lane };
+        } else {
+            self.editing = Editing::NewCard { column_id, value, lane };
+        }
+    }
+
     fn commit_edit(&mut self) {
         let editing = std::mem::take(&mut self.editing);
+        let editing = match editing {
+            Editing::NewCard { column_id, value, lane } if !value.trim().is_empty() => return self.add_blank(column_id, value, lane),
+            e => e,
+        };
         let Some(board) = self.ctx.as_ref().map(|c| &c.board) else { return };
         let op = match editing {
-            Editing::None => return,
+            Editing::None | Editing::NewCard { .. } => return,
             Editing::ColumnName { value, .. }
             | Editing::BoardName { value, .. }
-            | Editing::NewCard { value, .. }
             | Editing::NewColumn { value }
                 if value.trim().is_empty() =>
             {
@@ -626,17 +721,6 @@ impl App {
                 self.run_op_on(&board_id, Op::RenameBoard { name });
                 self.refresh_boards();
                 return;
-            }
-            Editing::NewCard { column_id, value, lane } => {
-                let Some(col) = board.columns.iter().find(|c| c.id == column_id) else { return };
-                let card = Card::new(value.trim(), jiff::Timestamp::now());
-                let patch = lane.zip(board.layout.swimlanes).map(|(key, by)| kanban_core::lanes::lane_patch(&card, by, key.as_deref()));
-                let card_id = card.id.clone();
-                let add = Op::AddCard { column_id, index: col.cards.len(), card };
-                match patch {
-                    Some(patch) => Op::Batch { ops: vec![add, Op::UpdateCard { card_id, patch }] },
-                    None => add,
-                }
             }
             Editing::NewColumn { value } => {
                 let color = PALETTE[board.columns.len() % PALETTE.len()].to_string();
@@ -731,143 +815,11 @@ impl App {
     }
 
     pub(crate) fn open_card(&mut self, id: String) {
+        self.leave_edit();
         if let Some(card) = self.card(&id).cloned() {
             self.selected = Some(id.clone());
-            self.editing = Editing::None;
-            let mut state = card_editor::State::new(&card, self.card_history(&id));
-            state.pages = self.docs.pages.clone();
-            self.modal = Modal::CardEditor(state);
-        }
-    }
-
-    fn card_msg(&mut self, msg: card_editor::Msg) {
-        use card_editor::Msg;
-        let Modal::CardEditor(s) = &mut self.modal else { return };
-        let id = s.card_id.clone();
-        match msg {
-            Msg::Title(v) => s.draft.title = v,
-            Msg::Description(a) => s.description.perform(a),
-            Msg::SetType(t) => s.draft.card_type = t,
-            Msg::SetPriority(p) => s.draft.priority = p,
-            Msg::ToggleTag(t) => match s.draft.tags.iter().position(|x| *x == t) {
-                Some(i) => {
-                    s.draft.tags.remove(i);
-                }
-                None => s.draft.tags.push(t),
-            },
-            Msg::SetColor(c) => s.draft.color = c,
-            Msg::SetLinkedDoc(d) => s.draft.linked_doc = d,
-            Msg::Due(v) => s.due_text = v,
-            Msg::CheckToggle(i) => {
-                if let Some(item) = s.draft.checklist.get_mut(i) {
-                    item.done = !item.done;
-                }
-            }
-            Msg::CheckText(i, v) => {
-                if let Some(item) = s.draft.checklist.get_mut(i) {
-                    item.text = v;
-                }
-            }
-            Msg::CheckAdd => {
-                let t = std::mem::take(&mut s.new_check);
-                if !t.trim().is_empty() {
-                    s.draft.checklist.push(kanban_core::model::ChecklistItem { text: t.trim().to_string(), done: false });
-                }
-            }
-            Msg::CheckRemove(i) => {
-                if i < s.draft.checklist.len() {
-                    s.draft.checklist.remove(i);
-                }
-            }
-            Msg::NewCheck(v) => s.new_check = v,
-            Msg::NewComment(a) => s.comment_action(a),
-            Msg::CommentEnter => {
-                let (text, caret, _) = s.comment();
-                if kanban_core::markdown::fence_open(&text[..caret]) {
-                    s.new_comment.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Enter));
-                } else {
-                    self.card_msg(Msg::PostComment);
-                }
-            }
-            Msg::CommentFence => s.comment_fence(),
-            Msg::CopyCode(_) => {}
-            Msg::ShowCode(id, n) => {
-                if !s.open_code.remove(&(id.clone(), n)) {
-                    s.open_code.insert((id, n));
-                }
-            }
-            Msg::PostComment => {
-                let t = s.comment().0;
-                if t.trim().is_empty() {
-                    return;
-                }
-                let comment = kanban_core::model::Comment { id: new_id(), author: Author::User, text: t.trim().to_string(), at: jiff::Timestamp::now() };
-                // A failed post keeps the text.
-                if self.run_op(Op::AddComment { card_id: id.clone(), comment }).is_none() {
-                    return;
-                }
-                let history = self.card_history(&id);
-                if let Modal::CardEditor(s) = &mut self.modal {
-                    s.history = history;
-                    s.new_comment = iced::widget::text_editor::Content::new();
-                }
-            }
-            Msg::StartNewEntry(kind) => s.inline_new = Some((kind, String::new())),
-            Msg::NewEntryName(v) => {
-                if let Some((_, value)) = &mut s.inline_new {
-                    *value = v;
-                }
-            }
-            Msg::CommitNewEntry => {
-                let Some((kind, name)) = s.inline_new.take() else { return };
-                let name = name.trim().to_string();
-                let Some(list) = self.ctx.as_ref().map(|c| c.board.settings.list(kind).to_vec()) else { return };
-                if name.is_empty() {
-                    return;
-                }
-                // An existing name is picked instead of duplicated.
-                let entry_id = match list.iter().find(|e| e.name.eq_ignore_ascii_case(&name)) {
-                    Some(e) => e.id.clone(),
-                    None => {
-                        let entry = card_editor::new_entry(&list, &name);
-                        let entry_id = entry.id.clone();
-                        if self.run_op(Op::AddEntry { kind, entry, index: list.len(), restore_on: Vec::new() }).is_none() {
-                            return;
-                        }
-                        entry_id
-                    }
-                };
-                if let Modal::CardEditor(s) = &mut self.modal {
-                    match kind {
-                        EntryKind::Type => s.draft.card_type = Some(entry_id),
-                        EntryKind::Priority => s.draft.priority = Some(entry_id),
-                        EntryKind::Tag => {
-                            if !s.draft.tags.contains(&entry_id) {
-                                s.draft.tags.push(entry_id);
-                            }
-                        }
-                    }
-                }
-            }
-            Msg::Save => {
-                if !s.can_save() {
-                    return;
-                }
-                let op = card_editor::save_ops(&s.original, &s.finished());
-                // If the save fails (say Claude archived the card meanwhile), keep the editor and its text open.
-                if op.is_none_or(|op| self.run_op(op).is_some()) {
-                    self.modal = Modal::None;
-                }
-            }
-            Msg::Cancel => self.close_modal(),
-            Msg::Archive => {
-                self.modal = Modal::None;
-                self.run_op(Op::ArchiveCard { card_id: id });
-            }
-            Msg::Delete => {
-                self.modal = Modal::None;
-                self.run_op(Op::RemoveCard { card_id: id });
-            }
+            self.menu = None;
+            self.modal = Modal::CardEditor(card_editor::State::new(card, self.card_history(&id)));
         }
     }
 
@@ -895,7 +847,6 @@ impl App {
         let b = self.ctx.as_ref().map(|c| &c.board);
         let current = match (&target, &self.modal) {
             (PickTarget::Accent, _) => Some((self.prefs.accent.clone(), None)),
-            (PickTarget::Card(id), Modal::CardEditor(e)) if e.card_id == *id => Some((e.draft.color.clone(), None)),
             (PickTarget::Card(id), _) => self.card(id).map(|c| (c.color.clone(), None)),
             (PickTarget::Board(id), _) => self.board_icon(id).map(|i| (None, i)),
             (PickTarget::Column(id), _) => b.and_then(|b| b.columns.iter().find(|c| c.id == *id)).map(|c| (Some(c.color.clone()), c.icon.clone())),
@@ -1023,17 +974,7 @@ impl App {
                 self.save_prefs();
                 return self.apply_look();
             }
-            (PickTarget::Card(card_id), color) => {
-                // From the card editor: the color goes into the draft, saved with the rest.
-                if let Modal::Picker { back: Some(back), .. } = &mut self.modal
-                    && let Modal::CardEditor(editor) = &mut **back
-                    && editor.card_id == card_id
-                {
-                    editor.draft.color = color;
-                    return;
-                }
-                Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } }
-            }
+            (PickTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
             (PickTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
             (PickTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
             (_, _) => return,
@@ -1054,8 +995,8 @@ impl App {
             PickTarget::Accent => theme::apply(self.prefs.theme, Some(theme::resolve(v)), self.prefs.text_size),
             PickTarget::Column(id) => b.columns.iter_mut().filter(|c| c.id == *id).for_each(|c| c.color = v.into()),
             PickTarget::Entry(kind, id) => b.settings.list_mut(*kind).iter_mut().filter(|e| e.id == *id).for_each(|e| e.color = v.into()),
-            // The card is behind its editor, whose draft takes the color once it's picked.
-            PickTarget::Card(_) | PickTarget::Board(_) => {}
+            PickTarget::Card(id) => b.columns.iter_mut().flat_map(|c| &mut c.cards).filter(|c| c.id == *id).for_each(|c| c.color = Some(v.into())),
+            PickTarget::Board(_) => {}
         }
     }
 
@@ -1156,7 +1097,7 @@ impl App {
         let low = |e| crate::widgets::scroll::scroll(iced::widget::scrollable(e).id("dialog-scroll").auto_scroll(true));
         let dialog = match &self.modal {
             Modal::None => return None,
-            Modal::CardEditor(s) => container(card_editor::view(self, s, b, self.card(&s.card_id))).width(760).height(Fill).max_height(760.0),
+            Modal::CardEditor(s) => container(card_editor::view(self, s, b)).width(card_editor::WIDTH),
             Modal::Picker { target, color, icon, .. } => {
                 let clear = match target {
                     PickTarget::Card(_) => Some("No color"),
@@ -1201,6 +1142,7 @@ impl App {
         self.drop_stale_menu();
         self.prune_filter();
         self.refresh_docs();
+        self.sync_sheet();
     }
 
     /// Whether the open board's lane `key` is collapsed.
@@ -1315,6 +1257,7 @@ impl App {
             Action::Escape => {
                 if self.menu.is_some() {
                     self.menu = None;
+                } else if self.stop_typing() {
                 } else if !matches!(self.modal, Modal::None) {
                     self.close_modal();
                 } else if self.sidebar_open {
@@ -1410,15 +1353,20 @@ impl App {
                 }
             }
             Message::StartEdit(e) => {
-                self.editing = e;
-                return iced::widget::operation::focus(board_view::EDIT_ID);
+                return self.start_edit(e);
             }
             Message::EditChanged(v) => {
                 if let Some(value) = self.editing.value_mut() {
                     *value = v;
                 }
             }
-            Message::CommitEdit => self.commit_edit(),
+            Message::CommitEdit => {
+                self.commit_edit();
+                if self.editing != Editing::None {
+                    return iced::widget::operation::focus(board_view::EDIT_ID);
+                }
+            }
+            Message::LeaveEdit => self.leave_edit(),
             Message::DeleteCard(card_id) => {
                 if self.selected.as_ref() == Some(&card_id) {
                     self.selected = None;
@@ -1433,6 +1381,7 @@ impl App {
             Message::DismissToast(id) => {
                 self.toasts.take(id);
             }
+            Message::HoldToasts(on) => self.toasts.hold(on, Instant::now()),
             Message::Tick(now) => {
                 self.toasts.expire(now);
                 self.docs_tick(now);
@@ -1442,7 +1391,12 @@ impl App {
                 self.cursor = p;
                 self.drag_event(drag::Event::Move(p));
             }
-            Message::Frame => {}
+            Message::Frame => {
+                // Claude's moved cards have faded out: now show the board as it is.
+                if self.leaving.is_some_and(|t| t <= Instant::now()) {
+                    self.reload_pending = true;
+                }
+            }
             Message::CardSize(id, h) => {
                 self.card_heights.insert(id, h);
             }
@@ -1450,17 +1404,20 @@ impl App {
                 if !self.drag.is_idle() {
                     return Task::none();
                 }
+                if let Modal::CardEditor(s) = &self.modal
+                    && self.menu.is_none()
+                    && let Some(action) = keys::undo(&key, mods)
+                {
+                    // While typing it only takes back typing.
+                    return self.update(if s.typing.is_some() { Message::Card(card_editor::Msg::TypeBack) } else { Message::Key(action) });
+                }
                 if let Some(action) = keys::map(&key, mods, self.text_focused(), !matches!(self.modal, Modal::None)) {
                     return self.update(Message::Key(action));
                 }
             }
             Message::Key(action) => return self.key_action(action),
-            Message::Card(card_editor::Msg::CopyCode(t)) => return iced::clipboard::write(t),
-            Message::Card(card_editor::Msg::CommentFence) => {
-                self.card_msg(card_editor::Msg::CommentFence);
-                return iced::widget::operation::focus(card_editor::COMMENT_ID);
-            }
-            Message::Card(m) => self.card_msg(m),
+            Message::Card(m) => return self.card_msg(m),
+            Message::Detail(p) => return self.detail_msg(p),
             Message::OpenPicker(t) => self.open_picker(t),
             Message::Color(m) => self.color_msg(m),
             Message::Icon(m) => return self.icon_msg(m),
@@ -1519,9 +1476,8 @@ impl App {
             }
             Message::Disk(events) => self.on_disk(events),
             Message::CloseModal => {
-                // A stray click outside the card editor must not throw away unsaved edits.
-                let dirty = matches!(&self.modal, Modal::CardEditor(s) if card_editor::save_ops(&s.original, &s.finished()).is_some() || !s.new_comment.text().trim().is_empty());
-                if !dirty {
+                // Saves what was being typed in a card; stays open when that has to be sorted out first.
+                if !matches!(self.modal, Modal::CardEditor(_)) || self.finish_typing() {
                     self.close_modal();
                 }
             }
@@ -1642,16 +1598,18 @@ impl App {
     }
 
     fn toast_layer(&self) -> Element<'_, Message> {
-        let mut list = column![].spacing(8).align_x(Alignment::Center);
-        for t in self.toasts.visible() {
-            let mut r = row![text(&t.text).size(theme::ts(13.0))].spacing(14).align_y(Alignment::Center);
-            if t.undo.is_some() {
-                r = r.push(button(text("Undo").size(theme::ts(13.0)).font(theme::SEMIBOLD)).style(theme::button_link).padding(0).on_press(Message::UndoToast(t.id)));
-            }
-            r = r.push(button(icons::ui("x", 13.0, theme::tok().muted)).style(theme::button_ghost).padding(2).on_press(Message::DismissToast(t.id)));
-            list = list.push(container(r).padding([8, 14]).max_width(560).style(theme::toast(t.error)));
-        }
-        container(list).width(Fill).height(Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(20).into()
+        let items = self.toasts.visible().iter().map(|t| {
+            let claude = t.text.starts_with("Claude: ");
+            let (icon, color) = match () {
+                _ if t.error => ("triangle-alert", theme::resolve("red")),
+                _ if claude => ("sparkles", theme::CLAUDE),
+                _ if t.undo.is_some() => ("check", theme::tok().accent),
+                _ => ("bell", theme::tok().accent),
+            };
+            let undo = t.undo.is_some().then(|| crate::widgets::controls::small("Undo", Some(Message::UndoToast(t.id))));
+            (t.id, crate::widgets::controls::message(icon, color, &t.text, undo, t.error, Message::DismissToast(t.id)))
+        });
+        crate::widgets::pile::pile(items.collect(), Message::HoldToasts, Message::DismissToast)
     }
 }
 
@@ -2015,7 +1973,36 @@ pub(crate) mod tests {
         let _ = app.update(Message::CommitEdit);
         assert_eq!(board(&app).columns[0].cards[0].title, "Write tests");
         assert!(app.toasts.items.last().unwrap().undo.is_some());
+        assert!(matches!(&app.editing, Editing::NewCard { value, .. } if value.is_empty()), "the next card is ready");
+        let _ = app.update(Message::CommitEdit);
+        assert_eq!(app.editing, Editing::None, "Enter on an empty one ends it");
+        assert_eq!(card_ids(&app, 0).len(), 1);
+    }
+
+    #[test]
+    fn a_new_card_takes_its_details_and_is_kept_when_clicking_away() {
+        let (_d, mut app) = test_app();
+        let col = first_col(&app);
+        let edit = || Message::StartEdit(Editing::NewCard { column_id: col.clone(), value: String::new(), lane: None });
+        let p = board(&app).settings.priorities[0].id.clone();
+        let _ = app.update(edit());
+        let _ = app.update(Message::Detail(details::Pick::Priority(Some(p.clone()))));
+        let _ = app.update(Message::EditChanged("a".into()));
+        let _ = app.view();
+        let _ = app.update(Message::LeaveEdit);
         assert_eq!(app.editing, Editing::None);
+        let a = board(&app).columns[0].cards[0].clone();
+        assert_eq!((a.title.as_str(), a.priority), ("a", Some(p)));
+        assert_eq!(app.toasts.items.len(), 1, "one change, one message");
+        let _ = app.update(edit());
+        assert_eq!(app.blank.priority, None, "the next one starts empty");
+        let _ = app.update(Message::EditChanged("b".into()));
+        app.open_card(a.id);
+        assert_eq!(card_ids(&app, 0).len(), 2, "opening a card keeps it too");
+        app.modal = Modal::None;
+        let _ = app.update(edit());
+        let _ = app.update(Message::LeaveEdit);
+        assert_eq!(card_ids(&app, 0).len(), 2);
     }
 
     #[test]
@@ -2157,11 +2144,11 @@ mod disk_reload {
         let toasts = app.toasts.items.len();
         disk(&mut app);
         assert_eq!(app.toasts.items.len(), toasts);
-        assert_eq!(app.anims.glow_amount(&a, Instant::now()), 0.0);
+        assert_eq!(app.anims.seen(&a, Instant::now()).wash, 0.0);
     }
 
     #[test]
-    fn claude_change_glows_and_toasts_with_undo() {
+    fn claude_change_fades_over_and_toasts_with_undo() {
         let (_d, mut app) = test_app();
         let a = add_card(&mut app, 0, "a");
         disk(&mut app);
@@ -2169,8 +2156,12 @@ mod disk_reload {
         let to = board(&app).columns[1].id.clone();
         claude(&app).execute(&id, Op::MoveCard { card_id: a.clone(), to_column: to, to_index: 0 }).unwrap();
         disk(&mut app);
+        assert_eq!(card_ids(&app, 0), std::slice::from_ref(&a), "fading out first");
+        std::thread::sleep(anim::FADE_OUT);
+        let _ = app.update(Message::Frame);
         assert_eq!(card_ids(&app, 1), std::slice::from_ref(&a));
-        assert!(app.anims.glow_amount(&a, Instant::now()) > 0.0);
+        let seen = app.anims.seen(&a, Instant::now());
+        assert!(seen.hidden > 0.0 && seen.wash > 0.0, "{seen:?}");
         let t = app.toasts.items.last().unwrap().clone();
         assert!(t.text.starts_with("Claude: "), "{}", t.text);
         let _ = app.update(Message::UndoToast(t.id));
@@ -2188,20 +2179,6 @@ mod disk_reload {
         std::fs::remove_file(dir.join("prefs.json.bak")).ok();
         let _ = app.update(Message::Disk(vec![DiskEvent::Prefs]));
         assert_eq!(app.prefs.mcp.hidden_boards, vec![id]);
-    }
-
-    #[test]
-    fn editor_stays_open_when_claude_archives_its_card() {
-        let (_d, mut app) = test_app();
-        let a = add_card(&mut app, 0, "a");
-        app.open_card(a.clone());
-        let _ = app.update(Message::Card(card_editor::Msg::Title("typed text".into())));
-        let id = app.current.clone().unwrap();
-        claude(&app).execute(&id, Op::ArchiveCard { card_id: a }).unwrap();
-        disk(&mut app);
-        let _ = app.update(Message::Card(card_editor::Msg::Save));
-        let Modal::CardEditor(s) = &app.modal else { panic!("editor closed, typed text lost") };
-        assert_eq!(s.draft.title, "typed text");
     }
 
     #[test]
@@ -2307,19 +2284,6 @@ mod review_fixes {
         assert!(app.toasts.items.iter().any(|t| t.error));
         let again = App::open(d.path().to_path_buf(), d.path().to_path_buf()).0;
         assert_eq!(again.boards.len(), 1, "no extra My board on relaunch");
-    }
-
-    #[test]
-    fn scrim_click_keeps_a_changed_draft() {
-        let (_d, mut app) = test_app();
-        let id = add_card(&mut app, 0, "a");
-        app.open_card(id.clone());
-        let _ = app.update(Message::Card(card_editor::Msg::Title("Changed".into())));
-        let _ = app.update(Message::CloseModal);
-        assert!(matches!(app.modal, Modal::CardEditor(_)));
-        let _ = app.update(Message::Card(card_editor::Msg::Title("a".into())));
-        let _ = app.update(Message::CloseModal);
-        assert!(matches!(app.modal, Modal::None));
     }
 
     #[test]

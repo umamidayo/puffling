@@ -1,6 +1,7 @@
 //! Every menu of the app: at most one is open, shown as floating strips (right-click menus, the column
 //! menu, View, Filter, Settings and all dropdowns).
-use super::{App, Editing, Message, card_editor, docs, filter_bar, preferences};
+use super::details::Detail;
+use super::{App, Editing, Message, docs, filter_bar, preferences};
 use crate::code::Lang;
 use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
 use crate::widgets::controls::{self, Badge, Strip, strip, strip_height, well};
@@ -11,7 +12,7 @@ use iced::{Color, Element, Length, Point, Task};
 use kanban_core::model::{CardHeight, CardWidth, Entry, LaneBy, Layout, LayoutMode};
 use kanban_core::search::DueFilter;
 
-const SEARCH: &str = "menu-search";
+pub const SEARCH: &str = "menu-search";
 const LIST: &str = "menu-list";
 /// More choices than this get a search box, and a list that scrolls.
 const MANY: usize = 8;
@@ -33,7 +34,8 @@ pub enum MenuId {
     View,
     Filter,
     Settings,
-    LinkedDoc,
+    /// The choices for one of a card's details.
+    Detail(Detail),
     QuietFrom,
     QuietTo,
     DocStyle,
@@ -50,6 +52,10 @@ pub struct Open {
     pub at: Option<usize>,
     /// Where a right-click menu opened.
     pub point: Point,
+    /// A card detail's "New…" was clicked, so a name is being typed.
+    pub naming: bool,
+    /// What was typed isn't a date.
+    pub bad: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -70,11 +76,11 @@ pub struct Group {
     pub strips: Vec<Strip<Message>>,
 }
 
-fn pick(m: Message) -> Option<Message> {
+pub(super) fn pick(m: Message) -> Option<Message> {
     Some(Message::Menu(Msg::Pick(Box::new(m))))
 }
 
-fn stay(m: Message) -> Message {
+pub(super) fn stay(m: Message) -> Message {
     Message::Menu(Msg::Stay(Box::new(m)))
 }
 
@@ -89,7 +95,14 @@ fn one(strips: Vec<Strip<Message>>) -> Vec<Group> {
 impl MenuId {
     /// Settings you go through, so the menu stays open while you pick.
     fn stays(&self) -> bool {
-        matches!(self, MenuId::View | MenuId::Filter)
+        matches!(self, MenuId::View | MenuId::Filter | MenuId::Detail(Detail::Tags))
+    }
+    /// Shown as circles instead of strips.
+    fn circles(&self) -> Option<Detail> {
+        match self {
+            MenuId::Detail(d) if *d != Detail::Page => Some(*d),
+            _ => None,
+        }
     }
 }
 
@@ -113,7 +126,7 @@ impl App {
                 }
                 one(s)
             }
-            MenuId::LinkedDoc => one(self.page_strips()),
+            MenuId::Detail(d) => one(self.detail_strips(*d)),
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
             MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),
             MenuId::DocStyle | MenuId::DocInsert => one(self.docs.open.as_ref().map_or_else(Vec::new, |e| docs::toolbar::strips(e, *id == MenuId::DocInsert).into_iter().map(|(l, i, c, on, m)| Strip::new(l, Badge::new(i, c), pick(m)).on(on)).collect())),
@@ -169,15 +182,6 @@ impl App {
         ]
     }
 
-    fn page_strips(&self) -> Vec<Strip<Message>> {
-        let super::Modal::CardEditor(s) = &self.modal else { return Vec::new() };
-        let set = |p: Option<String>| Message::Card(card_editor::Msg::SetLinkedDoc(p));
-        let now = s.draft.linked_doc.as_deref();
-        std::iter::once(item("No page", "ban", set(None)).on(now.is_none()))
-            .chain(s.pages.iter().map(|p| item(p.clone(), "file-text", set(Some(p.clone()))).on(now == Some(p))))
-            .collect()
-    }
-
     fn filter_groups(&self) -> Vec<Group> {
         use filter_bar::Msg as F;
         let Some(ctx) = &self.ctx else { return Vec::new() };
@@ -216,7 +220,7 @@ impl App {
         let Some(open) = &self.menu else { return Vec::new() };
         let mut groups = self.menu_groups(&open.id);
         let q = open.query.trim().to_lowercase();
-        if !q.is_empty() {
+        if !q.is_empty() && open.id.circles().is_none() {
             for g in &mut groups {
                 g.strips.retain(|s| s.label.to_lowercase().contains(&q));
             }
@@ -231,8 +235,8 @@ impl App {
             return Task::none();
         }
         let now = strips.iter().position(|s| s.on).unwrap_or(0);
-        let many = !id.stays() && strips.len() > MANY;
-        self.menu = Some(Open { id, query: String::new(), at: None, point: self.cursor });
+        let many = id.circles().is_none() && has_search(&id, strips.len());
+        self.menu = Some(Open { id, query: String::new(), at: None, point: self.cursor, naming: false, bad: false });
         if !many {
             return Task::none();
         }
@@ -251,7 +255,8 @@ impl App {
             Msg::Query(q) => {
                 if let Some(o) = &mut self.menu {
                     o.query = q;
-                    o.at = Some(0);
+                    o.bad = false;
+                    o.at = o.id.circles().is_none().then_some(0);
                 }
             }
             Msg::Key(k) => {
@@ -269,9 +274,14 @@ impl App {
                         if let Some(m) = at.and_then(|a| strips.into_iter().nth(a)).and_then(|s| s.press) {
                             return self.update(m);
                         }
+                        if let Some(d) = o.id.circles()
+                            && (o.naming || !o.query.trim().is_empty())
+                        {
+                            return self.detail_typed(d);
+                        }
                     }
                 }
-                let many = n > MANY && !o.id.stays();
+                let many = o.id.circles().is_none() && has_search(&o.id, n);
                 if let (true, Some(a)) = (many, o.at) {
                     let y = (a as f32 - 2.0).max(0.0) * (strip_height() + GAP);
                     return iced::widget::operation::scroll_to(LIST, iced::widget::operation::AbsoluteOffset { x: 0.0, y });
@@ -310,6 +320,9 @@ impl App {
     }
 
     fn menu_view<'a>(&'a self, o: &'a Open) -> Element<'a, Message> {
+        if let Some(d) = o.id.circles() {
+            return self.circles(d, o);
+        }
         let groups = self.menu_shown();
         let all = self.menu_groups(&o.id).iter().map(|g| g.strips.len()).sum::<usize>();
         let mut i = 0;
@@ -334,7 +347,7 @@ impl App {
             return scroll(scrollable(container(row(lists).spacing(12).wrap().vertical_spacing(14)).padding(padding)).id(LIST));
         }
         let list = lists.pop().unwrap_or_else(|| column![].into());
-        if all <= MANY || o.id.stays() {
+        if !has_search(&o.id, all) {
             return scroll(scrollable(container(list).padding(padding)).id(LIST));
         }
         let none = (i == 0).then(|| container(text("Nothing matches").size(ts(13.0)).color(SOFT)).padding([8, 12]).style(theme::fill(tok().strip, 14.0)));
@@ -344,6 +357,11 @@ impl App {
 }
 
 const GAP: f32 = 6.0;
+
+/// Long lists get a search box; a card's linked page always does.
+fn has_search(id: &MenuId, strips: usize) -> bool {
+    *id == MenuId::Detail(Detail::Page) || (strips > MANY && !id.stays())
+}
 
 fn time_strip(t: jiff::civil::Time, on: bool, m: preferences::Msg) -> Strip<Message> {
     item(preferences::clock(t), "clock", Message::Prefs(m)).on(on)

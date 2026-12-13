@@ -33,6 +33,29 @@ pub fn kind(op: &Op) -> String {
     serde_json::to_value(op).ok().and_then(|v| v["op"].as_str().map(String::from)).unwrap_or_default()
 }
 
+/// Names the one thing that changed; "Edited" when it's several.
+fn edited(p: &crate::ops::CardPatch, card: &str) -> String {
+    if let (Some(to), true) = (&p.title, *p == (crate::ops::CardPatch { title: p.title.clone(), ..Default::default() })) {
+        return format!("Renamed “{card}” to “{to}”");
+    }
+    let parts = [
+        (p.title.is_some(), "title"),
+        (p.description.is_some(), "description"),
+        (p.card_type.is_some(), "type"),
+        (p.priority.is_some(), "priority"),
+        (p.color.is_some(), "color"),
+        (p.linked_doc.is_some(), "linked page"),
+        (p.tags.is_some(), "tags"),
+        (p.due.is_some(), "due date"),
+        (p.checklist.is_some(), "checklist"),
+    ];
+    let changed: Vec<&str> = parts.iter().filter(|(c, _)| *c).map(|(_, n)| *n).collect();
+    match changed[..] {
+        [one] => format!("Changed the {one} of “{card}”"),
+        _ => format!("Edited “{card}”"),
+    }
+}
+
 /// Activity text and the card it concerns, if any.
 pub fn describe(op: &Op, before: &BoardCtx) -> (String, Option<String>) {
     use Op::*;
@@ -46,7 +69,7 @@ pub fn describe(op: &Op, before: &BoardCtx) -> (String, Option<String>) {
         }
         AddCard { column_id, card: c, .. } => (format!("Created “{}” in {}", c.title, column_name(before, column_id)), Some(c.id.clone())),
         RemoveCard { card_id } => (format!("Deleted “{}”", card_title(before, card_id)), card(card_id)),
-        UpdateCard { card_id, .. } => (format!("Edited “{}”", card_title(before, card_id)), card(card_id)),
+        UpdateCard { card_id, patch } => (edited(patch, &card_title(before, card_id)), card(card_id)),
         AddComment { card_id, .. } => (format!("Commented on “{}”", card_title(before, card_id)), card(card_id)),
         RemoveComment { card_id, .. } => (format!("Removed a comment on “{}”", card_title(before, card_id)), card(card_id)),
         ArchiveCard { card_id } => (format!("Archived “{}”", card_title(before, card_id)), card(card_id)),
@@ -91,6 +114,16 @@ mod tests {
         assert_eq!(card.as_deref(), Some("a"));
         let todo = c.board.columns[0].id.clone();
         assert_eq!(describe(&Op::MoveCard { card_id: "a".into(), to_column: todo, to_index: 1 }, &c).0, "Reordered “a” in To Do");
+    }
+
+    #[test]
+    fn a_card_change_names_what_changed() {
+        use crate::ops::CardPatch;
+        let c = ctx();
+        let text = |patch| describe(&Op::UpdateCard { card_id: "a".into(), patch }, &c).0;
+        assert_eq!(text(CardPatch { title: Some("b".into()), ..Default::default() }), "Renamed “a” to “b”");
+        assert_eq!(text(CardPatch { due: Some(None), ..Default::default() }), "Changed the due date of “a”");
+        assert_eq!(text(CardPatch { title: Some("b".into()), priority: Some(None), ..Default::default() }), "Edited “a”");
     }
 
     #[test]

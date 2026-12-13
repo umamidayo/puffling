@@ -32,6 +32,12 @@ pub fn changed_cards(old: &Board, new: &Board) -> Vec<String> {
     out
 }
 
+/// Cards of `old` that are in another column in `new`, or gone.
+pub fn left_their_column(old: &Board, new: &Board) -> Vec<String> {
+    let column = |b: &Board, id: &str| b.find_card(id).map(|(c, _)| b.columns[c].id.clone());
+    old.columns.iter().flat_map(|c| c.cards.iter().map(move |k| (c, k))).filter(|(c, k)| column(new, &k.id).as_ref() != Some(&c.id)).map(|(_, k)| k.id.clone()).collect()
+}
+
 pub enum Source {
     /// Only this app wrote: already on screen.
     Own,
@@ -93,6 +99,7 @@ mod tests {
         got.sort();
         // "b" shifted up a slot only because "a" left: not highlighted.
         assert_eq!(got, ["a", "c", "d"]);
+        assert_eq!(left_their_column(&old, &new), ["a"]);
     }
 
     #[test]

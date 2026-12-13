@@ -180,6 +180,40 @@ pub fn strip<'a, M: Clone + 'a>(s: Strip<M>, lit: bool, nth: usize) -> Element<'
     .into()
 }
 
+/// A small filled button inside something bigger (a message's Undo).
+pub fn small<'a, M: Clone + 'a>(word: &'a str, press: Option<M>) -> Element<'a, M> {
+    live(container(text(word).size(ts(13.0)).font(MEDIUM).wrapping(text::Wrapping::None)).padding([0.0, ts(12.0)]).center_y(ts(30.0)), |p, l| {
+        p.fill(p.bounds, ts(11.0), mix(tok().accent, Color::WHITE, 0.15 * l.hover));
+    })
+    .ink(|_| on(tok().accent))
+    .on_press_maybe(press)
+    .into()
+}
+
+/// One message of the pile; a long text makes it taller.
+pub fn message<'a, M: Clone + 'a>(icon: &str, color: Color, words: &'a str, button: Option<Element<'a, M>>, bad: bool, close: M) -> Element<'a, M> {
+    let (badge, pad) = (ts(30.0), ts(10.0));
+    let body = row![
+        Space::new().width(badge).height(ts(50.0)),
+        container(text(words).size(ts(13.0)).line_height(1.25)).padding([ts(7.0), 0.0]).width(Fill),
+        button,
+        round("x", Some(close)),
+    ]
+    .spacing(pad)
+    .padding([0.0, pad])
+    .align_y(Alignment::Center);
+    let g = glyph(icon);
+    live(container(body).width(ts(300.0)), move |p, _| {
+        let t = tok();
+        p.raised(p.bounds, ts(17.0), if bad { mix(t.dialog, resolve("red"), 0.28) } else { mix(t.strip, t.text, 0.04) }, 0.5);
+        let at = Point::new(p.bounds.x + pad + badge / 2.0, p.bounds.center_y());
+        p.circle(at, badge, color);
+        p.icon(&g, at, badge * 0.56, on(color), 0.0);
+    })
+    .ink(|_| tok().text)
+    .into()
+}
+
 /// A small icon-only button with a round hover.
 pub fn round<'a, M: Clone + 'a>(icon: &str, press: Option<M>) -> Element<'a, M> {
     round_in(icon, SOFT, 26.0, press)
