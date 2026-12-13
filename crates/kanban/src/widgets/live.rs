@@ -426,9 +426,9 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
 impl<M> Live<'_, M> {
     fn draw_veil(&self, renderer: &mut Renderer, bounds: Rectangle, viewport: &Rectangle) {
         if self.veil.a > 0.0 {
-            // Wide enough to hide the shadow too.
-            let over = bounds.expand(9.0);
-            renderer.with_layer(*viewport, |r| r.fill_quad(renderer::Quad { bounds: over, border: iced::border::rounded(14.0), ..Default::default() }, self.veil));
+            // Wide enough to hide a card's shadow too; the board under a panel has none.
+            let (over, round) = if self.push != 0.0 { (bounds, 0.0) } else { (bounds.expand(9.0), 14.0) };
+            renderer.with_layer(*viewport, |r| r.fill_quad(renderer::Quad { bounds: over, border: iced::border::rounded(round), ..Default::default() }, self.veil));
         }
     }
 
