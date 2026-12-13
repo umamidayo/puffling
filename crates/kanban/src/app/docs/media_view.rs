@@ -32,7 +32,7 @@ fn card<'a>(i: usize, art: Element<'a, Message>, title: &'a str, note: &'a str, 
     let line = row![
         art,
         column![text(title).font(SEMIBOLD).size(ts(14.0)), muted(note)].spacing(3).width(Fill),
-        button(text("Open").size(ts(12.0))).padding([4, 10]).style(theme::chip(tok().accent, true)).on_press(msg(open.clone())),
+        button(text("Open").size(ts(12.0))).padding([4, 10]).style(theme::choice(tok().accent, true)).on_press(msg(open.clone())),
         remove(i),
     ]
     .spacing(12)
@@ -77,7 +77,7 @@ fn player<'a>(app: &'a App, i: usize, name: &'a str, path: PathBuf, length: Opti
     let dragged = app.docs.scrub.as_ref().filter(|s| s.0 == path).map(|s| s.1);
     let at = dragged.unwrap_or_else(|| clip.map_or(0.0, |a| a.position().as_secs_f32()));
     let shown = clock(Duration::try_from_secs_f32(at).unwrap_or_default());
-    let toggle = button(icons::ui(if playing { "pause" } else { "play" }, 16.0, tok().text)).padding(8).style(theme::chip(tok().accent, true)).on_press(msg(Msg::Play(path.clone())));
+    let toggle = button(icons::ui(if playing { "pause" } else { "play" }, 16.0, tok().text)).padding(8).style(theme::choice(tok().accent, true)).on_press(msg(Msg::Play(path.clone())));
     // An MP3 can play on past the length it states.
     let bar = length.map(|t| slider(0.0..=t.as_secs_f32(), at.min(t.as_secs_f32()), move |v| msg(Msg::Scrub(path.clone(), v))).step(0.1_f32).on_release(msg(Msg::ScrubDone)));
     let time = muted(length.map_or(shown.clone(), |t| format!("{shown} / {}", clock(t))));
@@ -96,8 +96,9 @@ fn youtube_input<'a>(i: usize, typed: &'a str) -> Element<'a, Message> {
         .id(block_id(i))
         .on_input(move |v| msg(Msg::Editor(editor::Msg::YouTube(i, v))))
         .size(ts(13.0))
-        .padding([5, 8])
+        .padding([8, 12])
         .style(theme::text_input_style);
-    let hint = (!typed.trim().is_empty()).then(|| muted("That isn't a link to a YouTube video"));
-    strip(i, "circle-play", column![input, hint].spacing(4))
+    let bad = !typed.trim().is_empty();
+    let hint = bad.then(|| muted("That isn't a link to a YouTube video"));
+    strip(i, "circle-play", column![crate::widgets::controls::well(input, bad), hint].spacing(4))
 }

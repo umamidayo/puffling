@@ -9,7 +9,8 @@ pub mod card_editor;
 pub mod connect;
 pub mod filter_bar;
 pub mod fit;
-pub mod context_menu;
+pub mod menus;
+pub mod top_bar;
 pub mod drag;
 pub mod keys;
 pub mod preferences;
@@ -26,7 +27,7 @@ use iced::widget::{Space, button, center, column, container, float, mouse_area, 
 use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
-use kanban_core::model::{Author, Card, Column, EntryKind, LaneBy, PALETTE};
+use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
 use crate::prefs::Prefs;
 use crate::widgets::{color_picker, icon_picker};
 use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
@@ -64,14 +65,15 @@ impl Editing {
     }
 }
 
-/// What a color picker will recolor.
+/// What the color and icon panel changes. Cards and the accent only have a color, boards only an icon.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ColorTarget {
+pub enum PickTarget {
     /// The app-wide accent (Preferences).
     Accent,
+    Board(String),
     Column(String),
     Card(String),
-    Entry(kanban_core::model::EntryKind, String),
+    Entry(EntryKind, String),
 }
 
 /// Boards, columns and entries (on any board, readable ones) that show this icon.
@@ -89,14 +91,6 @@ fn icon_uses(store: &Store, icon_ref: &str) -> usize {
         .sum()
 }
 
-/// What an icon picker will change.
-#[derive(Debug, Clone, PartialEq)]
-pub enum IconTarget {
-    Board(String),
-    Column(String),
-    Entry(kanban_core::model::EntryKind, String),
-}
-
 #[allow(clippy::large_enum_variant)] // one modal at a time; boxing buys nothing
 /// The dialog on top of the board (at most one; pickers remember the dialog they were opened from).
 #[derive(Default)]
@@ -104,8 +98,7 @@ pub enum Modal {
     #[default]
     None,
     CardEditor(card_editor::State),
-    ColorPicker { target: ColorTarget, picker: color_picker::State, back: Option<Box<Modal>> },
-    IconPicker { target: IconTarget, picker: icon_picker::State, back: Option<Box<Modal>> },
+    Picker { target: PickTarget, color: Option<color_picker::State>, icon: Option<icon_picker::State>, back: Option<Box<Modal>> },
     Settings(settings::State),
     Connect(connect::State),
     Preferences(preferences::State),
@@ -131,17 +124,15 @@ pub struct App {
     pub hovered: Option<String>,
     pub modal: Modal,
     pub prefs: Prefs,
-    /// The column whose ⋯ menu is open, and its WIP limit text.
-    pub column_menu: Option<String>,
-    pub wip_text: String,
     /// The window's size; the layout follows it (`fit`).
     pub size: iced::Size,
     /// The sidebar is open over the board (narrow windows only).
     pub sidebar_open: bool,
     /// The window is maximized (title bar shows "restore", resize edges hide).
     pub maximized: bool,
-    /// The open right-click menu and where it opened.
-    pub context: Option<(context_menu::Target, Point)>,
+    /// The open menu: a right-click menu, a dropdown, or one of the top bar's.
+    pub menu: Option<menus::Open>,
+    pub bar: top_bar::Bar,
     /// The newest activity entry seen for the current board.
     pub last_entry: Option<String>,
     /// A disk change arrived mid-drag or mid-edit; apply it once that ends.
@@ -153,8 +144,6 @@ pub struct App {
     pub filter: kanban_core::search::Filter,
     /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
     pub search_focused: bool,
-    pub filter_open: bool,
-    pub layout_open: bool,
     pub tab: BoardTab,
     /// The archived card whose "Delete forever?" confirmation is showing.
     pub purge_ask: Option<String>,
@@ -198,21 +187,19 @@ pub enum Message {
     RawKey(keyboard::Key, keyboard::Modifiers),
     Key(keys::Action),
     Card(card_editor::Msg),
-    OpenColorPicker(ColorTarget),
+    OpenPicker(PickTarget),
     Color(color_picker::Msg),
-    OpenIconPicker(IconTarget),
     Icon(icon_picker::Msg),
     OpenSettings,
     Settings(settings::Msg),
-    ColumnMenu(Option<String>),
-    WipText(String),
     SetWip(String, Option<u32>),
     ArchiveColumn(String),
     DeleteColumn(String),
     Window(titlebar::Msg),
-    Context(Option<context_menu::Target>),
-    /// A menu item: close the menu, then run it.
-    ContextAction(Box<Message>),
+    /// A right-click.
+    Context(menus::Target),
+    Menu(menus::Msg),
+    Bar(top_bar::Msg),
     /// Pointer position, tracked only while over something right-clickable.
     Pointer(Point),
     OpenCard(String),
@@ -230,10 +217,8 @@ pub enum Message {
     Docs(docs::Msg),
     Activity(activity_panel::Msg),
     Alerts(alerts::Msg),
-    SetLanes(Option<LaneBy>),
-    /// A Layout menu choice (undoable, saved with the board).
+    /// A View menu choice (undoable, saved with the board).
     SetLayout(kanban_core::model::Layout),
-    LayoutMenu(bool),
     /// Shows or hides the sidebar in a narrow window.
     Sidebar(bool),
     ToggleLane(Option<String>),
@@ -296,6 +281,7 @@ impl App {
     pub fn apply_look(&self) {
         let accent = self.prefs.accent.as_deref().map(theme::resolve);
         theme::apply(self.prefs.theme, accent, self.prefs.text_size);
+        anim::set_on(self.prefs.animations);
     }
 
     pub fn open(dir: PathBuf, prefs_dir: PathBuf) -> (App, Task<Message>) {
@@ -317,20 +303,17 @@ impl App {
             hovered: None,
             modal: Modal::None,
             prefs,
-            column_menu: None,
-            wip_text: String::new(),
             size: fit::DEFAULT,
             sidebar_open: false,
             maximized: false,
-            context: None,
+            menu: None,
+            bar: Default::default(),
             last_entry: None,
             reload_pending: false,
             mcp_status: crate::mcp::status::McpStatus::default(),
             claude_dirs: connect::claude_dirs(),
             filter: Default::default(),
             search_focused: false,
-            filter_open: false,
-            layout_open: false,
             tab: BoardTab::Board,
             docs: Default::default(),
             alerts: Default::default(),
@@ -546,6 +529,7 @@ impl App {
     }
 
     fn error(&mut self, e: impl std::fmt::Display) {
+        crate::widgets::fx::failed();
         self.toasts.push(e.to_string(), None, true, Instant::now());
     }
 
@@ -896,29 +880,41 @@ impl App {
             self.alerts.sound_error = None;
         }
         self.modal = match std::mem::take(&mut self.modal) {
-            Modal::ColorPicker { back: Some(b), .. } | Modal::IconPicker { back: Some(b), .. } => *b,
+            Modal::Picker { target, color, back, .. } => {
+                // A color still being dragged was only shown, not saved.
+                if color.is_some_and(|c| c.value() != c.saved) {
+                    if target == PickTarget::Accent { self.apply_look() } else { self.reload() }
+                }
+                back.map_or(Modal::None, |b| *b)
+            }
             _ => Modal::None,
         };
     }
 
-    fn open_color_picker(&mut self, target: ColorTarget) {
-        if target == ColorTarget::Accent {
-            let picker = color_picker::State::new(self.prefs.accent.as_deref());
-            let back = self.take_back();
-            self.modal = Modal::ColorPicker { target, picker, back };
-            return;
-        }
-        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return };
+    fn open_picker(&mut self, target: PickTarget) {
+        let b = self.ctx.as_ref().map(|c| &c.board);
         let current = match (&target, &self.modal) {
-            (ColorTarget::Accent, _) => None,
-            (ColorTarget::Card(id), Modal::CardEditor(e)) if e.card_id == *id => e.draft.color.clone(),
-            (ColorTarget::Card(id), _) => self.card(id).and_then(|c| c.color.clone()),
-            (ColorTarget::Column(id), _) => b.columns.iter().find(|c| c.id == *id).map(|c| c.color.clone()),
-            (ColorTarget::Entry(kind, id), _) => b.settings.list(*kind).iter().find(|e| e.id == *id).map(|e| e.color.clone()),
+            (PickTarget::Accent, _) => Some((self.prefs.accent.clone(), None)),
+            (PickTarget::Card(id), Modal::CardEditor(e)) if e.card_id == *id => Some((e.draft.color.clone(), None)),
+            (PickTarget::Card(id), _) => self.card(id).map(|c| (c.color.clone(), None)),
+            (PickTarget::Board(id), _) => self.board_icon(id).map(|i| (None, i)),
+            (PickTarget::Column(id), _) => b.and_then(|b| b.columns.iter().find(|c| c.id == *id)).map(|c| (Some(c.color.clone()), c.icon.clone())),
+            (PickTarget::Entry(kind, id), _) => b.and_then(|b| b.settings.list(*kind).iter().find(|e| e.id == *id)).map(|e| (Some(e.color.clone()), e.icon.clone())),
         };
-        let picker = color_picker::State::new(current.as_deref());
+        let Some((color, icon)) = current else { return };
+        let color = (!matches!(target, PickTarget::Board(_))).then(|| color_picker::State::new(color.as_deref()));
+        let icon = matches!(target, PickTarget::Board(_) | PickTarget::Column(_) | PickTarget::Entry(..)).then(|| icon_picker::State::new(icons::list_custom(self.store.data_dir()), icon));
+        self.menu = None;
         let back = self.take_back();
-        self.modal = Modal::ColorPicker { target, picker, back };
+        self.modal = Modal::Picker { target, color, icon, back };
+    }
+
+    /// The icon of board `id`, if there is such a board.
+    fn board_icon(&self, id: &str) -> Option<Option<String>> {
+        if let Some(c) = self.ctx.as_ref().filter(|c| c.board.id == id) {
+            return Some(c.board.icon.clone());
+        }
+        self.store.load_board(id).ok().map(|c| c.board.icon)
     }
 
     /// The open dialog, to come back to after a picker.
@@ -929,20 +925,10 @@ impl App {
         }
     }
 
-    fn open_icon_picker(&mut self, target: IconTarget) {
-        let picker = icon_picker::State::new(icons::list_custom(self.store.data_dir()));
-        let back = self.take_back();
-        self.modal = Modal::IconPicker { target, picker, back };
-    }
-
     fn icon_msg(&mut self, m: icon_picker::Msg) -> Task<Message> {
         use icon_picker::Msg;
-        let Modal::IconPicker { picker, .. } = &mut self.modal else { return Task::none() };
+        let Modal::Picker { target, icon: Some(picker), .. } = &mut self.modal else { return Task::none() };
         let icon = match m {
-            Msg::Cancel => {
-                self.close_modal();
-                return Task::none();
-            }
             Msg::Upload => {
                 let dialog = rfd::AsyncFileDialog::new().set_title("Choose an icon").add_filter("Icons", &["png", "jpg", "jpeg", "ico", "svg"]);
                 return Task::perform(dialog.pick_file(), |f| Message::Icon(Msg::Chosen(f.map(|f| f.path().to_path_buf()))));
@@ -977,64 +963,100 @@ impl App {
                 return Task::none();
             }
         };
-        let Modal::IconPicker { target, back, .. } = std::mem::take(&mut self.modal) else { return Task::none() };
-        self.modal = back.map_or(Modal::None, |b| *b);
-        match target {
-            IconTarget::Board(board_id) => {
-                self.run_op_on(&board_id, Op::SetBoardIcon { icon });
-            }
-            IconTarget::Column(column_id) => {
-                self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { icon: Some(icon), ..Default::default() } });
-            }
-            IconTarget::Entry(kind, entry_id) => {
-                self.run_op(Op::UpdateEntry { kind, entry_id, name: None, color: None, icon: Some(icon) });
-            }
+        if picker.current == icon {
+            return Task::none();
+        }
+        let target = target.clone();
+        let done = match target {
+            PickTarget::Board(board_id) => self.run_op_on(&board_id, Op::SetBoardIcon { icon: icon.clone() }),
+            PickTarget::Column(column_id) => self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { icon: Some(icon.clone()), ..Default::default() } }),
+            PickTarget::Entry(kind, entry_id) => self.run_op(Op::UpdateEntry { kind, entry_id, name: None, color: None, icon: Some(icon.clone()) }),
+            PickTarget::Accent | PickTarget::Card(_) => None,
+        };
+        if let (Some(_), Modal::Picker { icon: Some(picker), .. }) = (done, &mut self.modal) {
+            picker.current = icon;
         }
         Task::none()
     }
 
     fn color_msg(&mut self, m: color_picker::Msg) {
         use color_picker::Msg;
-        let Modal::ColorPicker { picker, .. } = &mut self.modal else { return };
-        let value = match m {
-            Msg::Cancel => return self.close_modal(),
-            Msg::Apply => match picker.value() {
+        let Modal::Picker { target, color: Some(picker), .. } = &mut self.modal else { return };
+        let target = target.clone();
+        let save = match &m {
+            Msg::Palette(_) | Msg::Recent(_) | Msg::Commit | Msg::Clear => true,
+            Msg::SvDrag(..) | Msg::Hue(_) => false,
+            // A whole code applies as soon as it's typed.
+            Msg::Hex(h) => h.starts_with('#') && h.len() == 7 && crate::color::parse_hex(h).is_some(),
+            Msg::Own => return picker.update(m),
+        };
+        let value = if matches!(m, Msg::Clear) {
+            None
+        } else {
+            picker.update(m);
+            match picker.value() {
                 Some(v) => Some(v),
                 None => return,
-            },
-            Msg::Clear => None,
-            other => return picker.update(other),
+            }
         };
-        let Modal::ColorPicker { target, back, .. } = std::mem::take(&mut self.modal) else { return };
+        if !save {
+            return self.show_color(&target, value.as_deref());
+        }
+        if picker.saved == value {
+            // Back to what is saved: undo what was only shown.
+            return self.show_color(&target, value.as_deref());
+        }
+        picker.saved = value.clone();
+        if value.is_none() {
+            *picker = color_picker::State::new(None);
+        }
         if let Some(hex) = value.as_deref().filter(|v| v.starts_with('#')) {
             self.prefs.push_recent(hex);
             if let Err(e) = self.prefs.save(&self.prefs_dir) {
                 self.error(e);
             }
         }
-        match (back.map(|b| *b), &target) {
-            // From the card editor: the color goes into the draft, saved with the rest.
-            (Some(Modal::CardEditor(mut editor)), ColorTarget::Card(id)) if editor.card_id == *id => {
-                editor.draft.color = value;
-                self.modal = Modal::CardEditor(editor);
-                return;
-            }
-            (Some(other), _) => self.modal = other,
-            (None, _) => {}
-        }
         let op = match (target, value) {
-            // Clear means the theme's own accent.
-            (ColorTarget::Accent, accent) => {
+            // None means the theme's own accent.
+            (PickTarget::Accent, accent) => {
                 self.prefs.accent = accent;
                 self.save_prefs();
                 return self.apply_look();
             }
-            (ColorTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
-            (ColorTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
-            (ColorTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
-            (_, None) => return,
+            (PickTarget::Card(card_id), color) => {
+                // From the card editor: the color goes into the draft, saved with the rest.
+                if let Modal::Picker { back: Some(back), .. } = &mut self.modal
+                    && let Modal::CardEditor(editor) = &mut **back
+                    && editor.card_id == card_id
+                {
+                    editor.draft.color = color;
+                    return;
+                }
+                Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } }
+            }
+            (PickTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
+            (PickTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
+            (_, _) => return,
         };
         self.run_op(op);
+    }
+
+    /// Shows a color where it will go, without saving it (dragging in the color square).
+    fn show_color(&mut self, target: &PickTarget, value: Option<&str>) {
+        let Some(b) = self.ctx.as_mut().map(|c| &mut c.board) else {
+            if *target == PickTarget::Accent {
+                theme::apply(self.prefs.theme, value.map(theme::resolve), self.prefs.text_size);
+            }
+            return;
+        };
+        let Some(v) = value else { return };
+        match target {
+            PickTarget::Accent => theme::apply(self.prefs.theme, Some(theme::resolve(v)), self.prefs.text_size),
+            PickTarget::Column(id) => b.columns.iter_mut().filter(|c| c.id == *id).for_each(|c| c.color = v.into()),
+            PickTarget::Entry(kind, id) => b.settings.list_mut(*kind).iter_mut().filter(|e| e.id == *id).for_each(|e| e.color = v.into()),
+            // The card is behind its editor, whose draft takes the color once it's picked.
+            PickTarget::Card(_) | PickTarget::Board(_) => {}
+        }
     }
 
     fn settings_msg(&mut self, m: settings::Msg) -> Task<Message> {
@@ -1131,12 +1153,19 @@ impl App {
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
         let b = &self.ctx.as_ref()?.board;
         // Scrolls when the window is too low for all of it.
-        let low = |e| iced::widget::scrollable(e).id("dialog-scroll").auto_scroll(true);
+        let low = |e| crate::widgets::scroll::scroll(iced::widget::scrollable(e).id("dialog-scroll").auto_scroll(true));
         let dialog = match &self.modal {
             Modal::None => return None,
-            Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).height(Fill).max_height(760.0),
-            Modal::ColorPicker { target, picker, .. } => container(low(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_))))),
-            Modal::IconPicker { picker, .. } => container(low(icon_picker::view(picker, self.store.data_dir()))),
+            Modal::CardEditor(s) => container(card_editor::view(self, s, b, self.card(&s.card_id))).width(760).height(Fill).max_height(760.0),
+            Modal::Picker { target, color, icon, .. } => {
+                let clear = match target {
+                    PickTarget::Card(_) => Some("No color"),
+                    PickTarget::Accent => Some("The theme's own"),
+                    _ => None,
+                };
+                let halves = row![].push(color.as_ref().map(|c| color_picker::view(c, &self.prefs.recent_colors, clear))).push(icon.as_ref().map(|i| icon_picker::view(i, self.store.data_dir())));
+                container(low(container(halves.spacing(26).wrap().vertical_spacing(18)).padding(22).into()))
+            }
             Modal::Settings(s) => container(settings::view(self, s, b)).max_height(720.0),
             Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
             Modal::Preferences(s) => container(low(preferences::view(self, s))),
@@ -1149,7 +1178,7 @@ impl App {
     /// (text inputs don't capture arrows or Ctrl+Z, so shortcuts would leak through).
     pub fn text_focused(&self) -> bool {
         self.editing != Editing::None
-            || self.column_menu.is_some()
+            || self.menu.is_some()
             || self.search_focused
             || (self.tab == BoardTab::Docs && self.docs.open.as_ref().is_some_and(|e| e.focus.is_some()))
     }
@@ -1169,6 +1198,7 @@ impl App {
         self.log = self.activity(&ctx.board.id);
         self.log_undoable = activity_panel::undoable_ids(&self.log);
         self.ctx = Some(ctx);
+        self.drop_stale_menu();
         self.prune_filter();
         self.refresh_docs();
     }
@@ -1283,14 +1313,12 @@ impl App {
             Action::Undo => self.undo_last(false),
             Action::Redo => self.undo_last(true),
             Action::Escape => {
-                if self.context.is_some() {
-                    self.context = None;
+                if self.menu.is_some() {
+                    self.menu = None;
                 } else if !matches!(self.modal, Modal::None) {
                     self.close_modal();
                 } else if self.sidebar_open {
                     self.sidebar_open = false;
-                } else if self.column_menu.is_some() {
-                    self.column_menu = None;
                 } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some() || e.slash.is_some()) {
                     self.docs.rename = None;
                     self.docs.delete_ask = None;
@@ -1298,10 +1326,6 @@ impl App {
                         open.link = None;
                         open.slash = None;
                     }
-                } else if self.filter_open {
-                    self.filter_open = false;
-                } else if self.layout_open {
-                    self.layout_open = false;
                 } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
                     self.filter.text = None;
                     self.search_focused = false;
@@ -1341,8 +1365,7 @@ impl App {
                 self.flush_doc();
                 self.tab = t;
                 self.purge_ask = None;
-                self.filter_open = false;
-                self.layout_open = false;
+                self.menu = None;
                 self.docs.rename = None;
                 self.docs.delete_ask = None;
             }
@@ -1350,21 +1373,8 @@ impl App {
             Message::Docs(m) => return self.docs_msg(m),
             Message::Activity(m) => self.activity_msg(m),
             Message::Alerts(m) => return self.alerts_msg(m),
-            Message::SetLanes(by) => {
-                if let Some(ctx) = &self.ctx {
-                    let mut layout = ctx.board.layout;
-                    layout.swimlanes = by;
-                    self.run_op(Op::SetLayout { layout });
-                }
-            }
             Message::SetLayout(layout) => {
                 self.run_op(Op::SetLayout { layout });
-            }
-            Message::LayoutMenu(open) => {
-                self.layout_open = open;
-                if open {
-                    self.filter_open = false;
-                }
             }
             Message::ToggleLane(key) => {
                 if let Some(b) = self.current.clone() {
@@ -1451,23 +1461,16 @@ impl App {
                 return iced::widget::operation::focus(card_editor::COMMENT_ID);
             }
             Message::Card(m) => self.card_msg(m),
-            Message::OpenColorPicker(t) => self.open_color_picker(t),
+            Message::OpenPicker(t) => self.open_picker(t),
             Message::Color(m) => self.color_msg(m),
-            Message::OpenIconPicker(t) => self.open_icon_picker(t),
             Message::Icon(m) => return self.icon_msg(m),
             Message::Context(t) => {
-                self.context = match (&self.modal, t) {
-                    (Modal::None, Some(t)) if self.drag.is_idle() => {
-                        self.column_menu = None;
-                        Some((t, self.cursor))
-                    }
-                    _ => None,
-                };
+                if matches!(self.modal, Modal::None) && self.drag.is_idle() {
+                    return self.open_menu(menus::MenuId::Context(t));
+                }
             }
-            Message::ContextAction(m) => {
-                self.context = None;
-                return self.update(*m);
-            }
+            Message::Menu(m) => return self.menu_msg(m),
+            Message::Bar(m) => return self.bar_msg(m),
             Message::Pointer(p) => self.cursor = p,
             Message::OpenCard(id) => self.open_card(id),
             Message::MoveCardTo(card_id, to_column) => {
@@ -1493,40 +1496,25 @@ impl App {
             }
             Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {
-                self.column_menu = None;
                 self.modal = Modal::Settings(settings::State::new(EntryKind::Priority));
             }
             Message::Settings(m) => return self.settings_msg(m),
             Message::OpenConnect => {
-                self.column_menu = None;
-                self.context = None;
                 self.modal = Modal::Connect(connect::State::default());
             }
             Message::Connect(m) => return self.connect_msg(m),
             Message::OpenPrefs => self.modal = Modal::Preferences(preferences::State::default()),
             Message::Prefs(m) => return self.prefs_msg(m),
-            Message::ColumnMenu(id) => {
-                self.wip_text = id
-                    .as_ref()
-                    .and_then(|id| self.ctx.as_ref()?.board.columns.iter().find(|c| c.id == *id)?.wip_limit)
-                    .map(|n| n.to_string())
-                    .unwrap_or_default();
-                self.column_menu = id;
-            }
-            Message::WipText(v) => self.wip_text = v,
             Message::SetWip(column_id, limit) => {
-                self.column_menu = None;
                 self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { wip_limit: Some(limit), ..Default::default() } });
             }
             Message::ArchiveColumn(id) => {
-                self.column_menu = None;
                 let ids: Vec<String> = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == id)).map(|c| c.cards.iter().map(|k| k.id.clone()).collect()).unwrap_or_default();
                 if !ids.is_empty() {
                     self.run_op(Op::Batch { ops: ids.into_iter().map(|card_id| Op::ArchiveCard { card_id }).collect() });
                 }
             }
             Message::DeleteColumn(column_id) => {
-                self.column_menu = None;
                 self.run_op(Op::RemoveColumn { column_id });
             }
             Message::Disk(events) => self.on_disk(events),
@@ -1614,10 +1602,9 @@ impl App {
         if let Some(ghost) = self.ghost() {
             layers = layers.push(ghost);
         }
-        if let Some((t, at)) = &self.context {
-            layers = layers.push(context_menu::view(self, t, *at));
-        }
-        crate::widgets::hold_scroll::hold_scroll(layers.push(self.toast_layer()))
+        // Always there, so that opening a right-click menu doesn't shift the layers above it.
+        layers = layers.push(self.context_menu().unwrap_or_else(|| Space::new().into()));
+        crate::widgets::fx::layer(crate::widgets::hold_scroll::hold_scroll(layers.push(self.toast_layer())))
     }
 
     /// The floating copy of what is being dragged, under the cursor.
@@ -1671,6 +1658,7 @@ impl App {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use kanban_core::model::LaneBy;
     use kanban_core::model::{ChecklistItem, Card};
     use kanban_core::ops::{CardPatch, Op};
 
@@ -1704,6 +1692,11 @@ pub(crate) mod tests {
         let _ = app.update(Message::CursorMoved(Point::new(30.0, 0.0)));
         let _ = app.update(Message::Drag(hover));
         let _ = app.update(Message::Drag(drag::Event::Release));
+    }
+
+    fn set_lanes(app: &mut App, by: Option<LaneBy>) {
+        let layout = kanban_core::model::Layout { swimlanes: by, ..board(app).layout };
+        let _ = app.update(Message::SetLayout(layout));
     }
 
     #[test]
@@ -1776,7 +1769,7 @@ pub(crate) mod tests {
         let c = add_card(&mut app, 0, "c");
         set_card_priority(&mut app, &a, &p0);
         set_card_priority(&mut app, &c, &p0);
-        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        set_lanes(&mut app, Some(LaneBy::Priority));
         let bd = board(&app);
         let all = kanban_core::lanes::lanes(&bd.settings, LaneBy::Priority);
         let buckets = board_view::lane_buckets(&app, &bd.settings, &bd.columns[0], LaneBy::Priority, &all);
@@ -1788,7 +1781,7 @@ pub(crate) mod tests {
     #[test]
     fn set_lanes_is_saved_and_undoable() {
         let (_d, mut app) = test_app();
-        let _ = app.update(Message::SetLanes(Some(LaneBy::Tag)));
+        set_lanes(&mut app, Some(LaneBy::Tag));
         assert_eq!(board(&app).layout.swimlanes, Some(LaneBy::Tag));
         let id = app.current.clone().unwrap();
         assert_eq!(app.store.load_board(&id).unwrap().board.layout.swimlanes, Some(LaneBy::Tag));
@@ -1800,7 +1793,7 @@ pub(crate) mod tests {
     fn collapse_hides_lane_cards() {
         let (_d, mut app) = test_app();
         let first = app.current.clone().unwrap();
-        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        set_lanes(&mut app, Some(LaneBy::Priority));
         let _ = app.update(Message::ToggleLane(None));
         assert!(app.lane_collapsed(&None));
         assert!(!app.lane_collapsed(&Some("other".into())));
@@ -1816,7 +1809,7 @@ pub(crate) mod tests {
     fn add_card_in_lane_sets_field() {
         let (_d, mut app) = test_app();
         let p1 = board(&app).settings.priorities[1].id.clone();
-        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        set_lanes(&mut app, Some(LaneBy::Priority));
         let col = first_col(&app);
         let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: String::new(), lane: Some(Some(p1.clone())) }));
         let _ = app.update(Message::EditChanged("laned".into()));
@@ -1832,7 +1825,7 @@ pub(crate) mod tests {
         let (_d, mut app) = test_app();
         let p0 = board(&app).settings.priorities[0].id.clone();
         let a = add_card(&mut app, 0, "a");
-        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        set_lanes(&mut app, Some(LaneBy::Priority));
         let id = app.current.clone().unwrap();
         let before = app.activity(&id).len();
         let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
@@ -1854,7 +1847,7 @@ pub(crate) mod tests {
         }
         let a = add_card(&mut app, 0, "a");
         app.run_op(Op::UpdateCard { card_id: a.clone(), patch: CardPatch { tags: Some(vec!["t1".into(), "t2".into()]), ..Default::default() } }).unwrap();
-        let _ = app.update(Message::SetLanes(Some(LaneBy::Tag)));
+        set_lanes(&mut app, Some(LaneBy::Tag));
         let item = drag::Item::Card { id: a.clone(), from_col: 0, from_idx: 0 };
         drag(&mut app, item, drag::Event::HoverColumnEnd { col: 0, len: 1, lane: Some(2) });
         assert!(board(&app).columns[0].cards[0].tags.is_empty());
@@ -1867,7 +1860,7 @@ pub(crate) mod tests {
         let (_d, mut app) = test_app();
         let a = add_card(&mut app, 0, "a");
         add_card(&mut app, 0, "b");
-        let _ = app.update(Message::SetLanes(Some(LaneBy::Priority)));
+        set_lanes(&mut app, Some(LaneBy::Priority));
         let none = board(&app).settings.priorities.len();
         let item = drag::Item::Card { id: a, from_col: 0, from_idx: 0 };
         let op = drag::drop_op(&item, &Target::CardSlot { col: 0, idx: 2, lane: Some(none) }, board(&app));
@@ -2330,11 +2323,11 @@ mod review_fixes {
     }
 
     #[test]
-    fn shortcuts_ignored_in_wip_field() {
+    fn shortcuts_ignored_while_a_menu_is_open() {
         let (_d, mut app) = test_app();
         add_card(&mut app, 0, "a");
         let col = board(&app).columns[0].id.clone();
-        let _ = app.update(Message::ColumnMenu(Some(col)));
+        let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Column(col))));
         let _ = app.update(Message::RawKey(keyboard::Key::Character("z".into()), keyboard::Modifiers::CTRL));
         assert_eq!(board(&app).columns[0].cards.len(), 1);
     }

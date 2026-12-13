@@ -10,6 +10,30 @@ const SETTLE: Duration = Duration::from_millis(180);
 const GLOW: Duration = Duration::from_millis(1100);
 const PANEL: Duration = Duration::from_millis(180);
 
+thread_local! {
+    static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Preferences → Animations, for the controls that move on their own (they are only ever used on the UI thread).
+pub fn set_on(on: bool) {
+    ON.with(|o| o.set(on));
+}
+
+pub fn on() -> bool {
+    ON.with(|o| o.get())
+}
+
+/// A movement between two states that lasts `ms`, or none at all with animations off.
+pub fn motion(at: bool, ms: u64) -> Animation<bool> {
+    Animation::new(at).easing(Easing::EaseOut).duration(Duration::from_millis(if on() { ms } else { 0 }))
+}
+
+/// From 0 to 1 with a slight overshoot, for things that pop. `t` is 0 to 1.
+pub fn pop(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.7 * t * t * t + 1.7 * t * t
+}
+
 #[derive(Debug)]
 pub struct Anims {
     slot: Option<(Target, Animation<bool>)>,

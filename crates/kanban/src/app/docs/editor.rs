@@ -5,7 +5,7 @@ use crate::code::{self, CodeHl, Lang, lang_for};
 use crate::icons;
 use crate::media;
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, resolve, tok, ts};
-use iced::widget::{Space, column, container, pick_list, responsive, row, text, text_editor, text_input};
+use iced::widget::{Space, column, container, responsive, row, text, text_editor, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Font, Padding, Theme};
 use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Span, Style};
 use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
@@ -119,6 +119,13 @@ impl Editor {
     /// Where the typing is, to tell later whether it went on.
     pub fn spot(&self) -> Spot {
         self.focus.and_then(|f| Some((f, self.page.blocks.get(f)?.text.clone())))
+    }
+
+    /// The language block `i` shows, if it's a code block (`Some(None)`: one we don't know).
+    pub fn language(&self, i: usize) -> Option<Option<Lang>> {
+        let b = self.page.blocks.get(i)?;
+        let Kind::Code { lang, .. } = &b.kind else { return None };
+        Some((lang.is_empty() || Lang::from_tag(lang).is_some()).then(|| lang_for(lang, &b.text)))
     }
 
     /// Long code showing only its first lines.
@@ -615,12 +622,13 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
             let shown = lang_for(lang, &b.text);
             // An unknown tag (`toml`) is shown as it is and stays until another is picked.
             let known = lang.is_empty() || Lang::from_tag(lang).is_some();
-            let pick = pick_list(Lang::ALL, known.then_some(shown), move |l| emsg(Msg::SetLang(i, l))).placeholder(lang.as_str()).text_size(ts(11.0)).padding([3, 7]);
+            let name = if known { shown.to_string() } else { lang.clone() };
+            let pick = crate::app::menus::dropdown(app, crate::app::menus::MenuId::Lang(i), name, "code", tok().accent, ts(150.0));
             let lines = code::line_count(&b.text);
             let folded = e.collapsed(i);
             let body = if folded { code::read_only(&b.text, shown, code::FOLD) } else { code_editor(e, i, shown, lines) };
             let more = (lines > code::FOLD).then(|| code::fold_button(folded, lines, emsg(Msg::Expand(i, folded))));
-            container(column![code::header(pick.into(), file.clone(), lines, emsg(Msg::Copy(i))), body, more].spacing(6))
+            container(column![code::header(pick, file.clone(), lines, emsg(Msg::Copy(i))), body, more].spacing(6))
                 .padding([8, 12])
                 .style(boxed(tok().panel, tok().line))
                 .into()
@@ -639,7 +647,7 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
 }
 
 pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
-    let mut col = column![super::toolbar::view(e)].spacing(6).width(Fill).align_x(Alignment::Start);
+    let mut col = column![super::toolbar::view(app, e)].spacing(6).width(Fill).align_x(Alignment::Start);
     for (i, b) in e.page.blocks.iter().enumerate() {
         col = col.push(block_view(app, e, i, b));
         if e.slash == Some(i) {
@@ -651,9 +659,9 @@ pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
                 .on_input(|v| emsg(Msg::LinkInput(v)))
                 .on_submit(emsg(Msg::LinkCommit))
                 .size(ts(13.0))
-                .padding([5, 8])
+                .padding([8, 12])
                 .style(crate::theme::text_input_style);
-            col = col.push(container(input).max_width(480));
+            col = col.push(container(crate::widgets::controls::well(input, false)).max_width(480));
         }
     }
     col.into()

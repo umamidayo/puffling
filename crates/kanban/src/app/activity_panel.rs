@@ -1,6 +1,7 @@
 //! The Activity panel: every change by you or Claude, newest first, each with Undo.
 use super::{App, BoardTab, Message};
 use crate::theme::{self, tok, SEMIBOLD, SOFT, ts};
+use crate::widgets::scroll::scroll;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::activity::ActivityEntry;
@@ -113,7 +114,7 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
     if app.log.len() > SHOWN {
         list = list.push(text("Older entries are in activity.jsonl").size(ts(11.0)).color(tok().muted));
     }
-    let body = column![head, undo, scrollable(list).auto_scroll(true).height(Fill)].spacing(10).padding([16, 14]);
+    let body = column![head, undo, scroll(scrollable(list).auto_scroll(true).height(Fill))].spacing(10).padding([16, 14]);
     Some(container(container(body).width(WIDTH)).width(w).height(Fill).clip(true).style(theme::sidebar).into())
 }
 

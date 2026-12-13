@@ -4,7 +4,9 @@ use crate::icons;
 use crate::mcp::{connect as setup, status};
 use crate::prefs::Level;
 use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text};
+use crate::widgets::controls::{Place, action, grid, switcher, tile};
+use crate::widgets::scroll::scroll;
+use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Task};
 use std::path::{Path, PathBuf};
 
@@ -161,20 +163,16 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         Some(c) => format!("Connected: {}, last request {}", c.name, super::card_editor::ago(c.last_seen)),
         None => "Not connected yet".into(),
     };
-    let test_btn = button(text(if s.testing { "Testing…" } else { "Test connection" }).size(ts(12.0)))
-        .padding([5, 12])
-        .style(theme::button_ghost)
+    let test_btn = action("plug-zap", if s.testing { "Testing…" } else { "Test connection" })
         .on_press_maybe((!s.testing).then(|| msg(Msg::Test)));
     let status_row = column![row![text(line).size(ts(13.0)).width(Fill), test_btn].align_y(Alignment::Center), outcome(&s.test)].spacing(4);
 
-    let mut tabs = row![].spacing(8);
-    for (t, label) in [(Tab::Desktop, "Claude Desktop"), (Tab::Code, "Claude Code"), (Tab::Other, "Other apps")] {
-        tabs = tabs.push(button(text(label).size(ts(13.0))).padding([4, 12]).style(theme::chip(tok().accent, s.tab == t)).on_press(msg(Msg::Tab(t))));
-    }
+    let place = |t: Tab, icon, name: &str| Place { icon, name: name.into(), on: s.tab == t, press: msg(Msg::Tab(t)) };
+    let tabs = switcher(vec![place(Tab::Desktop, "monitor", "Claude Desktop"), place(Tab::Code, "square-terminal", "Claude Code"), place(Tab::Other, "plug", "Other apps")]);
     let body: Element<'_, Message> = match s.tab {
         Tab::Desktop => column![
             row![
-                button(text("Set it up for me").size(ts(13.0))).padding([6, 14]).style(theme::button_primary).on_press(msg(Msg::SetUp)),
+                action("wand-sparkles", "Set it up for me").main().on_press(msg(Msg::SetUp)),
                 text("Adds Kanban to Claude Desktop's config. Your other servers are kept, and a .bak copy is saved first.").size(ts(12.0)).color(SOFT),
             ]
             .spacing(12)
@@ -202,14 +200,14 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let level = app.prefs.mcp.level;
     let mut levels = row![].spacing(8);
     for (l, label) in [(Level::ReadOnly, "Read only"), (Level::Edit, "Edit, but never delete"), (Level::Full, "Full access")] {
-        levels = levels.push(button(text(label).size(ts(13.0))).padding([4, 12]).style(theme::chip(tok().accent, level == l)).on_press(msg(Msg::Level(l))));
+        levels = levels.push(button(text(label).size(ts(13.0))).padding([8, 14]).style(theme::choice(tok().accent, level == l)).on_press(msg(Msg::Level(l))));
     }
-    let mut boards = column![].spacing(6);
-    for (id, name) in &app.boards {
-        let visible = !app.prefs.mcp.hidden_boards.contains(id);
-        let id = id.clone();
-        boards = boards.push(checkbox(visible).label(name.as_str()).text_size(ts(13.0)).on_toggle(move |_| msg(Msg::ToggleBoard(id.clone()))));
-    }
+    let tiles = app
+        .boards
+        .iter()
+        .map(|(id, name)| tile("kanban", name, "", !app.prefs.mcp.hidden_boards.contains(id), resolve("violet"), msg(Msg::ToggleBoard(id.clone()))))
+        .collect();
+    let boards = grid(tiles, if app.size.width < 560.0 * ts(1.0) { 1 } else { 2 }, 10.0);
     let access = column![
         text("Claude's access").size(ts(14.0)).font(SEMIBOLD),
         levels,
@@ -219,7 +217,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     .spacing(8);
 
     let content = column![head, status_row, tabs, body, access].spacing(16).padding([18, 22]);
-    container(scrollable(content).auto_scroll(true)).width(680).into()
+    container(scroll(scrollable(content).auto_scroll(true))).width(680).into()
 }
 
 #[cfg(test)]

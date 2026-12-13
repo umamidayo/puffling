@@ -1,11 +1,13 @@
 //! The Preferences window: the look and the data folder, notifications, and sounds.
 use super::alerts::{self, event_name};
-use super::{App, ColorTarget, Message, Modal, blocking};
+use super::menus::{self, MenuId};
+use super::{App, Message, Modal, PickTarget, blocking};
 use crate::prefs::{SoundEvent, ThemeName};
 use crate::theme::{self, PALETTE, SEMIBOLD, SOFT, THEMES, tok, ts};
 use crate::winnotify::{self, Note, Target};
-use crate::{icons, sound};
-use iced::widget::{Space, button, checkbox, column, container, pick_list, row, slider, text};
+use crate::sound;
+use crate::widgets::controls::{Place, action, grid, round_in, switcher, tile};
+use iced::widget::{Space, button, column, container, row, slider, text};
 use iced::{Alignment, Element, Fill, Task};
 use jiff::civil::{Time, time};
 use std::path::PathBuf;
@@ -79,7 +81,7 @@ impl App {
             Msg::Theme(t) => self.prefs.theme = t,
             Msg::Accent(a) => self.prefs.accent = a,
             Msg::PickAccent => {
-                self.open_color_picker(ColorTarget::Accent);
+                self.open_picker(PickTarget::Accent);
                 return Task::none();
             }
             Msg::TextSize(n) => self.prefs.text_size = n,
@@ -241,23 +243,22 @@ fn label<'a>(title: &'a str, note: &'a str) -> Element<'a, Message> {
 }
 
 pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
-    let head = row![
-        text("Preferences").size(ts(16.0)).font(SEMIBOLD).width(Fill),
-        button(icons::ui("x", 16.0, SOFT)).style(theme::button_ghost).padding(6).on_press(msg(Msg::Close)),
-    ]
-    .align_y(Alignment::Center);
-    let mut tabs = row![].spacing(8);
-    for (t, name) in [(Tab::General, "General"), (Tab::Notifications, "Notifications"), (Tab::Sounds, "Sounds")] {
-        tabs = tabs.push(chip(name, s.tab == t, Msg::Tab(t)));
-    }
+    let head = row![text("Preferences").size(ts(17.0)).font(SEMIBOLD).width(Fill), round_in("x", SOFT, 30.0, Some(msg(Msg::Close)))].align_y(Alignment::Center);
+    let place = |t: Tab, icon, name: &str| Place { icon, name: name.into(), on: s.tab == t, press: msg(Msg::Tab(t)) };
+    let tabs = switcher(vec![place(Tab::General, "palette", "General"), place(Tab::Notifications, "bell", "Notifications"), place(Tab::Sounds, "volume-2", "Sounds")]);
     let body = match s.tab {
         Tab::General => general(app, s),
         Tab::Notifications => notifications(app, s),
         Tab::Sounds => sounds(app),
     };
     let red = |e| text(e).size(ts(12.0)).color(theme::resolve("red"));
-    let body = column![head, tabs, body].push(problem(app, s).map(red)).spacing(14);
-    container(body).padding(20).width(560).style(theme::panel).into()
+    let body = column![head, tabs, body].push(problem(app, s).map(red)).spacing(16);
+    container(body).padding(22).width(580).into()
+}
+
+/// Tiles per row: one when the window is narrow.
+fn per_row(app: &App) -> usize {
+    if app.size.width < 560.0 * ts(1.0) { 1 } else { 2 }
 }
 
 /// What to show in red at the bottom of the open tab.
@@ -265,113 +266,111 @@ fn problem<'a>(app: &'a App, s: &'a State) -> Option<&'a str> {
     s.error.as_deref().or(app.alerts.sound_error.as_deref())
 }
 
-fn chip<'a>(name: &'a str, on: bool, m: Msg) -> Element<'a, Message> {
-    button(text(name).size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, on)).on_press(msg(m)).into()
+fn icon_of(e: SoundEvent) -> &'static str {
+    match e {
+        SoundEvent::Moved => "move",
+        SoundEvent::Done => "circle-check",
+        SoundEvent::Claude => "sparkles",
+        SoundEvent::Notification => "bell",
+    }
 }
 
-fn check<'a>(title: &'a str, note: &'a str, on: bool, m: fn(bool) -> Msg) -> Element<'a, Message> {
-    row![label(title, note), checkbox(on).on_toggle(move |v| msg(m(v)))].spacing(12).align_y(Alignment::Center).into()
+fn color_of(e: SoundEvent) -> iced::Color {
+    theme::resolve(match e {
+        SoundEvent::Moved => "blue",
+        SoundEvent::Done => "green",
+        SoundEvent::Claude => "violet",
+        SoundEvent::Notification => "yellow",
+    })
+}
+
+/// Half past and on the hour, all day.
+pub fn half_hours() -> impl Iterator<Item = Time> {
+    (0..48).map(|i| time(i / 2, i % 2 * 30, 0, 0))
+}
+
+pub fn clock(t: Time) -> String {
+    format!("{:02}:{:02}", t.hour(), t.minute())
 }
 
 fn notifications<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
-    const AWAY: &str = "When Kanban isn't the active window";
+    const AWAY: &str = "when Kanban isn't in front";
     let n = &app.prefs.notify;
-    let at = |t: Time, m: fn(Time) -> Msg| {
-        let half_hours: Vec<Clock> = (0..48).map(|i| Clock(time(i / 2, i % 2 * 30, 0, 0))).collect();
-        pick_list(half_hours, Some(Clock(t)), move |c: Clock| msg(m(c.0))).text_size(ts(13.0)).padding([5, 10])
-    };
-    let quiet = n.quiet.then(|| row![text("From").size(ts(13.0)), at(n.quiet_from, Msg::QuietFrom), text("to").size(ts(13.0)), at(n.quiet_to, Msg::QuietTo)].spacing(8).align_y(Alignment::Center));
+    let tiles = vec![
+        tile("calendar", "Due cards", "the day before, the day and once overdue", n.due, theme::resolve("yellow"), msg(Msg::NotifyDue(!n.due))),
+        tile("sparkles", "Claude changed something", AWAY, n.claude, theme::resolve("violet"), msg(Msg::NotifyClaude(!n.claude))),
+        tile("gauge", "Column over its limit", AWAY, n.wip, theme::resolve("red"), msg(Msg::NotifyWip(!n.wip))),
+        tile("moon", "Quiet hours", "silent, apart from your own moves", n.quiet, theme::resolve("blue"), msg(Msg::Quiet(!n.quiet))),
+    ];
+    let at = |t: Time, id| menus::dropdown(app, id, clock(t), "clock", theme::resolve("blue"), ts(130.0));
+    let quiet = n.quiet.then(|| row![text("From").size(ts(13.0)), at(n.quiet_from, MenuId::QuietFrom), text("to").size(ts(13.0)), at(n.quiet_to, MenuId::QuietTo)].spacing(10).align_y(Alignment::Center));
     let sent = s.tested.then(|| text("Sent. If you didn't see it, check Focus assist in Windows.").size(ts(12.0)).color(SOFT));
-    column![
-        check("Due cards", "The day before, on the day, and once overdue", n.due, Msg::NotifyDue),
-        check("Claude changed something", AWAY, n.claude, Msg::NotifyClaude),
-        check("Column over its WIP limit", AWAY, n.wip, Msg::NotifyWip),
-        check("Quiet hours", "Kanban stays silent, apart from sounds for your own moves", n.quiet, Msg::Quiet),
-    ]
-    .push(quiet)
-    .push(row![chip("Send a test", false, Msg::TestNotification)].push(sent).spacing(10).align_y(Alignment::Center))
-    .spacing(14)
-    .into()
+    column![grid(tiles, per_row(app), 10.0)]
+        .push(quiet)
+        .push(row![action("bell-ring", "Send a test").on_press(msg(Msg::TestNotification))].push(sent).spacing(10).align_y(Alignment::Center))
+        .spacing(14)
+        .into()
 }
 
 fn sounds(app: &App) -> Element<'_, Message> {
     let p = &app.prefs.sounds;
     let volume = slider(0..=100u8, p.volume, |v| msg(Msg::Volume(v))).step(5u8).on_release(msg(Msg::VolumeDone)).width(180);
     let mut col = column![
-        check("Sounds", "Short sounds when something happens", p.on, Msg::SoundsOn),
+        tile("volume-2", "Sounds", "short sounds when something happens", p.on, tok().accent, msg(Msg::SoundsOn(!p.on))),
         row![label("Volume", ""), volume, text(format!("{}%", p.volume)).size(ts(12.0)).color(SOFT).width(36)].spacing(10).align_y(Alignment::Center),
     ]
     .spacing(14);
     for e in SoundEvent::ALL {
         let c = p.choice(e);
-        let plays = if c.file.is_some() { c.name.as_str() } else { "Built-in" };
-        let plays = text(plays).size(ts(11.0)).color(SOFT).wrapping(text::Wrapping::None);
-        let name = column![text(event_name(e)).size(ts(13.0)), container(plays).width(Fill).clip(true)].spacing(2).width(Fill);
-        let builtin = c.file.is_some().then(|| chip("Use built-in", false, Msg::BuiltinSound(e)));
+        let plays = if c.file.is_some() { c.name.as_str() } else { "built-in" };
+        let builtin = c.file.is_some().then(|| round_in("rotate-ccw", SOFT, 32.0, Some(msg(Msg::BuiltinSound(e)))));
         col = col.push(
             row![
-                checkbox(c.on).on_toggle(move |v| msg(Msg::SoundOn(e, v))),
-                name,
-                button(icons::ui("play", 14.0, tok().text)).padding(6).style(theme::button_ghost).on_press(msg(Msg::Preview(e))),
-                chip("Choose file…", false, Msg::PickSound(e)),
+                container(tile(icon_of(e), event_name(e), plays, c.on, color_of(e), msg(Msg::SoundOn(e, !c.on)))).width(Fill),
+                round_in("play", tok().text, 34.0, Some(msg(Msg::Preview(e)))),
+                action("folder-open", "Choose file").on_press(msg(Msg::PickSound(e))),
             ]
             .push(builtin)
-            .spacing(10)
+            .spacing(8)
             .align_y(Alignment::Center),
         );
     }
     col.into()
 }
 
-/// A time of day in the quiet-hours menus.
-#[derive(Clone, PartialEq)]
-struct Clock(Time);
-
-impl std::fmt::Display for Clock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:02}:{:02}", self.0.hour(), self.0.minute())
-    }
-}
-
 fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let p = &app.prefs;
-    let mut themes = row![].spacing(10);
+    let mut themes = row![].spacing(8);
     for (name, t) in THEMES {
         let block = |c, w: f32| container(Space::new().width(w).height(26)).style(theme::fill(c, 4.0));
         let preview = container(row![block(t.panel, 22.0), block(t.card, 22.0), block(t.accent, 10.0)].spacing(4)).padding(8).style(theme::fill(t.bg, 8.0));
         let face = column![preview, text(format!("{name:?}")).size(ts(12.0))].spacing(6).align_x(Alignment::Center);
         let on = p.theme == name;
-        // A chip, but with card corners: a pill clips the preview.
-        let style = move |th: &iced::Theme, st| iced::widget::button::Style { border: iced::Border { radius: 10.0.into(), ..theme::chip(tok().accent, on)(th, st).border }, ..theme::chip(tok().accent, on)(th, st) };
-        themes = themes.push(button(face).padding(6).style(style).on_press(msg(Msg::Theme(name))));
+        themes = themes.push(button(face).padding(7).style(theme::choice(tok().accent, on)).on_press(msg(Msg::Theme(name))));
     }
 
-    let mut accents = row![button(Space::new().width(18).height(18)).style(theme::swatch(THEMES.iter().find(|(n, _)| *n == p.theme).map_or(tok().accent, |(_, t)| t.accent), p.accent.is_none())).on_press(msg(Msg::Accent(None)))]
+    let mut accents = row![button(Space::new().width(26).height(26)).padding(0).style(theme::swatch(THEMES.iter().find(|(n, _)| *n == p.theme).map_or(tok().accent, |(_, t)| t.accent), p.accent.is_none())).on_press(msg(Msg::Accent(None)))]
         .spacing(8)
         .align_y(Alignment::Center);
     for (name, c) in PALETTE {
-        accents = accents.push(button(Space::new().width(18).height(18)).style(theme::swatch(c, p.accent.as_deref() == Some(name))).on_press(msg(Msg::Accent(Some(name.to_string())))));
+        accents = accents.push(button(Space::new().width(26).height(26)).padding(0).style(theme::swatch(c, p.accent.as_deref() == Some(name))).on_press(msg(Msg::Accent(Some(name.to_string())))));
     }
     let custom = p.accent.as_deref().filter(|a| a.starts_with('#'));
     let custom_label = if custom.is_some() { "Custom ✓" } else { "Custom…" };
-    accents = accents.push(button(text(custom_label).size(ts(12.0))).style(theme::chip(tok().accent, custom.is_some())).padding([4, 10]).on_press(msg(Msg::PickAccent)));
+    accents = accents.push(button(text(custom_label).size(ts(12.0))).style(theme::choice(tok().accent, custom.is_some())).padding([8, 12]).on_press(msg(Msg::PickAccent)));
 
     let mut sizes = row![].spacing(6);
     for (n, name) in TEXT_SIZES {
-        sizes = sizes.push(button(text(name).size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, p.text_size == n)).on_press(msg(Msg::TextSize(n))));
+        sizes = sizes.push(button(text(name).size(ts(12.0))).padding([8, 14]).style(theme::choice(tok().accent, p.text_size == n)).on_press(msg(Msg::TextSize(n))));
     }
 
     column![
         text("Theme").size(ts(13.0)),
-        themes,
+        themes.wrap(),
         label("Accent color", "Buttons, highlights and selection. The first swatch is the theme's own."),
         accents.wrap(),
         row![label("Text size", ""), sizes].align_y(Alignment::Center),
-        row![
-            label("Animations", "Card slides, fades and glows"),
-            checkbox(p.animations).on_toggle(|on| msg(Msg::Animations(on)))
-        ]
-        .align_y(Alignment::Center),
+        tile("sparkles", "Animations", "slides, sparks and fades", p.animations, theme::resolve("pink"), msg(Msg::Animations(!p.animations))),
         folder_section(app, s),
     ]
     .spacing(14)
@@ -380,9 +379,9 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
 
 fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let path = text(app.store.data_dir().display().to_string()).size(ts(12.0)).font(theme::MONO).color(SOFT).wrapping(text::Wrapping::WordOrGlyph);
-    let mut buttons = row![button(text("Change…").size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, false)).on_press(msg(Msg::ChangeFolder))].spacing(6);
+    let mut buttons = row![action("folder-open", "Change").on_press(msg(Msg::ChangeFolder))].spacing(6);
     if app.prefs.data_folder.is_some() {
-        buttons = buttons.push(button(text("Use default").size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, false)).on_press(msg(Msg::ResetFolder)));
+        buttons = buttons.push(action("rotate-ccw", "Use default").on_press(msg(Msg::ResetFolder)));
     }
     let mut col = column![
         row![label("Data folder", "Boards aren't moved: Kanban shows the boards in the folder you pick. Restart Claude afterwards so it uses the new folder."), buttons]
@@ -397,8 +396,8 @@ fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
                 column![
                     text(format!("{}\n{why}", p.display())).size(ts(12.0)),
                     row![
-                        button(text("Use it anyway").size(ts(12.0))).padding([4, 12]).style(theme::button_primary).on_press(msg(Msg::ConfirmFolder)),
-                        button(text("Cancel").size(ts(12.0))).padding([4, 12]).style(theme::button_ghost).on_press(msg(Msg::CancelFolder)),
+                        action("check", "Use it anyway").main().on_press(msg(Msg::ConfirmFolder)),
+                        action("x", "Cancel").on_press(msg(Msg::CancelFolder)),
                     ]
                     .spacing(8),
                 ]
@@ -415,7 +414,7 @@ fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
 mod tests {
     use super::{Msg, Tab, problem};
     use crate::app::tests::test_app;
-    use crate::app::{App, ColorTarget, Message, Modal};
+    use crate::app::{App, Message, Modal, PickTarget};
     use crate::prefs::{NotifyPrefs, Prefs, SoundEvent, ThemeName};
     use crate::theme::{self, MIDNIGHT, THEMES};
     use kanban_core::model::Author;
@@ -555,11 +554,12 @@ mod tests {
         let (d, mut app) = test_app();
         let _ = app.update(Message::OpenPrefs);
         let _ = app.update(Message::Prefs(Msg::PickAccent));
-        assert!(matches!(app.modal, Modal::ColorPicker { target: ColorTarget::Accent, .. }));
+        assert!(matches!(app.modal, Modal::Picker { target: PickTarget::Accent, .. }));
         let _ = app.update(Message::Color(crate::widgets::color_picker::Msg::Hex("ABCDEF".into())));
-        let _ = app.update(Message::Color(crate::widgets::color_picker::Msg::Apply));
+        let _ = app.update(Message::Color(crate::widgets::color_picker::Msg::Commit));
         assert_eq!(Prefs::load(d.path()).accent.as_deref(), Some("#abcdef"));
         assert_eq!(theme::tok().accent, theme::resolve("#abcdef"));
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         assert!(matches!(app.modal, Modal::Preferences(_)), "back to Preferences");
         reset();
     }

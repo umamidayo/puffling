@@ -551,9 +551,8 @@ pub fn numbers<'a, M: 'a>(n: usize) -> Element<'a, M> {
 }
 
 pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
     // Room for the bar, so it never covers the last line.
-    scrollable(container(content).padding(Padding::ZERO.bottom(10))).direction(scrollable::Direction::Horizontal(bar)).width(Fill).into()
+    crate::widgets::scroll::scroll(scrollable(container(content).padding(Padding::ZERO.bottom(14))).direction(scrollable::Direction::Horizontal(Default::default())).width(Fill))
 }
 
 /// The first `max_lines` lines, numbered and coloured.

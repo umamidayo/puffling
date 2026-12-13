@@ -1,7 +1,7 @@
 //! Theme tokens (switchable at run time), text size, user color resolution and shared widget styles.
 use iced::widget::{button, container, text_input};
 use crate::prefs::ThemeName;
-use iced::{Background, Border, Color, Font, Radians, Shadow, Theme, Vector, font, gradient};
+use iced::{Border, Color, Font, Shadow, Theme, Vector, font};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -9,9 +9,21 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub struct Tokens {
     pub bg: Color,
     pub side: Color,
+    /// A column's surface.
     pub panel: Color,
     pub card: Color,
+    /// Thin separators; surfaces have no outlines.
     pub line: Color,
+    /// Dialogs and floating panels.
+    pub dialog: Color,
+    /// Floating strips and buttons.
+    pub strip: Color,
+    /// A quiet round badge.
+    pub badge: Color,
+    /// A round toolbar button.
+    pub tool: Color,
+    /// The inside of a text box.
+    pub well: Color,
     pub accent: Color,
     pub text: Color,
     pub muted: Color,
@@ -24,9 +36,14 @@ const fn rgb(hex: u32) -> Color {
 pub const MIDNIGHT: Tokens = Tokens {
     bg: rgb(0x0f1117),
     side: rgb(0x0b0d12),
-    panel: rgb(0x151925),
-    card: rgb(0x1e2333),
+    panel: rgb(0x171c2a),
+    card: rgb(0x1c2234),
     line: rgb(0x262c40),
+    dialog: rgb(0x1f2538),
+    strip: rgb(0x252c41),
+    badge: rgb(0x3a4463),
+    tool: rgb(0x222940),
+    well: rgb(0x12151f),
     accent: rgb(0x7c6cf6),
     text: rgb(0xe6e8ee),
     muted: rgb(0x6b7186),
@@ -35,13 +52,28 @@ pub const MIDNIGHT: Tokens = Tokens {
 /// The shipped themes (spec §5.1). Text colors are the same in all of them.
 pub const THEMES: [(ThemeName, Tokens); 4] = [
     (ThemeName::Midnight, MIDNIGHT),
-    (ThemeName::Nord, themed(0x2e3440, 0x272c36, 0x353c4a, 0x434c5e, 0x4c566a, 0x5e81ac)),
+    (ThemeName::Nord, themed(0x2e3440, 0x272c36, 0x353c4a, 0x3c4453, 0x4c566a, 0x5e81ac)),
     (ThemeName::Forest, themed(0x0e1411, 0x0a0f0c, 0x142019, 0x1c2b22, 0x2a3d31, 0x10b981)),
     (ThemeName::Ember, themed(0x14100e, 0x0e0b09, 0x1d1714, 0x2a211c, 0x3b2f28, 0xea580c)),
 ];
 
+/// The other themes' surfaces are steps between their own colors, in Midnight's order.
 const fn themed(bg: u32, side: u32, panel: u32, card: u32, line: u32, accent: u32) -> Tokens {
-    Tokens { bg: rgb(bg), side: rgb(side), panel: rgb(panel), card: rgb(card), line: rgb(line), accent: rgb(accent), ..MIDNIGHT }
+    let (bg, side, panel, card, line) = (rgb(bg), rgb(side), rgb(panel), rgb(card), rgb(line));
+    Tokens {
+        bg,
+        side,
+        panel,
+        card,
+        line,
+        dialog: mix(card, line, 0.3),
+        strip: mix(card, line, 0.7),
+        badge: mix(line, MIDNIGHT.text, 0.14),
+        tool: mix(card, line, 0.5),
+        well: mix(side, bg, 0.5),
+        accent: rgb(accent),
+        ..MIDNIGHT
+    }
 }
 
 // Style functions run at draw time with no app at hand, so the active theme is process-wide.
@@ -97,7 +129,7 @@ pub fn resolve(color: &str) -> Color {
         .map_or(tok().muted, rgb)
 }
 
-pub fn mix(a: Color, b: Color, t: f32) -> Color {
+pub const fn mix(a: Color, b: Color, t: f32) -> Color {
     Color {
         r: a.r + (b.r - a.r) * t,
         g: a.g + (b.g - a.g) * t,
@@ -106,8 +138,38 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-pub fn alpha(c: Color, a: f32) -> Color {
+pub const fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
+}
+
+/// The accent as a quiet fill: the current tab, the open board.
+pub fn accent_soft() -> Color {
+    mix(tok().bg, tok().accent, 0.25)
+}
+
+/// A ticked row's fill.
+pub fn ticked() -> Color {
+    mix(tok().bg, tok().accent, 0.32)
+}
+
+/// The accent, light enough to read as text.
+pub fn accent_light() -> Color {
+    mix(tok().accent, Color::WHITE, 0.35)
+}
+
+/// An icon or text drawn on a fill of `c`.
+pub fn on(c: Color) -> Color {
+    if 0.299 * c.r + 0.587 * c.g + 0.114 * c.b > 0.62 { rgb(0x151823) } else { Color::WHITE }
+}
+
+const NO_BORDER: Border = Border { color: Color::TRANSPARENT, width: 0.0, radius: iced::border::Radius { top_left: 0.0, top_right: 0.0, bottom_right: 0.0, bottom_left: 0.0 } };
+
+fn round(radius: f32) -> Border {
+    Border { radius: radius.into(), ..NO_BORDER }
+}
+
+fn shadow(a: f32, y: f32, blur: f32) -> Shadow {
+    Shadow { color: alpha(Color::BLACK, a), offset: Vector::new(0.0, y), blur_radius: blur }
 }
 
 pub fn app_theme() -> Theme {
@@ -137,53 +199,22 @@ pub fn main_area(_: &Theme) -> container::Style {
     container::Style { background: Some(tok().bg.into()), text_color: Some(tok().text), ..Default::default() }
 }
 
-/// A column or modal surface.
-pub fn panel(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(tok().panel.into()),
-        border: border(tok().line, 1.0, 12.0),
-        text_color: Some(tok().text),
-        ..Default::default()
-    }
-}
-
 pub const SEMIBOLD: Font = Font { weight: font::Weight::Semibold, ..Font::with_name("Segoe UI") };
 /// Monospace by name: the generic monospace font can draw `\\` as ₩ or ¥ on some systems.
 pub const MONO: Font = Font::with_name("Consolas");
 pub const MEDIUM: Font = Font { weight: font::Weight::Medium, ..Font::with_name("Segoe UI") };
 /// Secondary text, a step brighter than `muted`.
-pub const SOFT: Color = rgb(0x8b91a7);
+pub const SOFT: Color = rgb(0x989eb3);
 
-/// A card face: optional tint, a priority stripe on the left edge, selected/hovered outline,
-/// and `lift` from 0 (resting) to 1 (picked up: deep shadow, accent outline).
-pub fn card_style(tint: Option<Color>, stripe: Option<(Color, f32)>, selected: bool, hovered: bool, lift: f32) -> container::Style {
+/// A card face: a wash of its color over the base. `hover` and `lift` (0 to 1) deepen the wash and the shadow.
+pub fn card_style(wash: Option<Color>, selected: bool, hover: f32, lift: f32) -> container::Style {
     let t = tok();
-    let bg = tint.map_or(t.card, |c| mix(t.card, c, 0.10));
-    let bg = if selected { mix(bg, t.accent, 0.10) } else { bg };
-    let rest = match (selected, hovered) {
-        (true, _) => mix(t.line, t.accent, 0.7),
-        (false, true) => mix(t.line, t.text, 0.18),
-        _ => t.line,
-    };
-    let (border_color, width) = (mix(rest, t.accent, lift), 1.0 + 0.5 * lift);
+    let bg = wash.map_or(mix(t.card, t.text, 0.03 * hover), |c| mix(t.card, c, 0.17 + 0.08 * hover));
+    let up = hover.max(lift);
     container::Style {
-        // The stripe is a hard-stopped gradient: iced borders are the same on every side.
-        background: Some(match stripe {
-            Some((c, width)) => {
-                let f = (3.0 / width.max(3.0)).min(1.0);
-                Background::Gradient(
-                    gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-                        .add_stop(0.0, c)
-                        .add_stop(f, c)
-                        .add_stop(f, bg)
-                        .add_stop(1.0, bg)
-                        .into(),
-                )
-            }
-            None => bg.into(),
-        }),
-        border: border(border_color, width, 9.0),
-        shadow: Shadow { color: alpha(Color::BLACK, 0.55 * lift), offset: Vector::new(0.0, 14.0 * lift), blur_radius: 30.0 * lift },
+        background: Some(bg.into()),
+        border: if selected { border(t.accent, 1.5, 14.0) } else { round(14.0) },
+        shadow: shadow(0.28 + 0.14 * up + 0.16 * lift, 3.0 + 4.0 * up + 9.0 * lift, 8.0 + 8.0 * up + 16.0 * lift),
         text_color: Some(t.text),
         snap: true,
     }
@@ -201,34 +232,20 @@ pub fn with_glow(mut s: container::Style, amount: f32) -> container::Style {
 
 /// A round status dot.
 pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, 999.0), ..Default::default() }
+    move |_| container::Style { background: Some(color.into()), border: round(999.0), ..Default::default() }
 }
 
 /// A box for a command or JSON to copy.
 pub fn code_box(_: &Theme) -> container::Style {
     let t = tok();
-    container::Style { background: Some(t.bg.into()), border: border(t.line, 1.0, 6.0), text_color: Some(t.text), ..Default::default() }
+    container::Style { background: Some(t.bg.into()), border: round(12.0), text_color: Some(t.text), ..Default::default() }
 }
 
-/// A small rounded chip in a color.
-pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
+/// A column's surface, washed with `glow` (0 to 1) of its color. `dim` while it is being dragged.
+pub fn column_style(color: Color, glow: f32, dim: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(alpha(color, 0.16).into()),
-        border: border(Color::TRANSPARENT, 0.0, 999.0),
-        text_color: Some(color),
-        ..Default::default()
-    }
-}
-
-/// A column: a faint wash of its color over the panel. `dim` while it is being dragged.
-pub fn column_style(color: Color, dim: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(alpha(mix(tok().panel, color, 0.06), if dim { 0.4 } else { 1.0 }).into()),
-        border: Border {
-            color: if dim { alpha(tok().accent, 0.5) } else { tok().line },
-            width: if dim { 1.5 } else { 1.0 },
-            radius: iced::border::Radius::new(12.0).bottom(6.0),
-        },
+        background: Some(alpha(mix(tok().panel, color, 0.24 * glow), if dim { 0.4 } else { 1.0 }).into()),
+        border: round(20.0),
         text_color: Some(tok().text),
         ..Default::default()
     }
@@ -237,23 +254,23 @@ pub fn column_style(color: Color, dim: bool) -> impl Fn(&Theme) -> container::St
 /// Where a dragged item will land.
 pub fn slot(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(alpha(tok().accent, 0.07).into()),
-        border: border(alpha(tok().accent, 0.6), 1.5, 9.0),
+        background: Some(alpha(tok().accent, 0.16).into()),
+        border: round(14.0),
         ..Default::default()
     }
 }
 
 /// Where a dragged card came from.
 pub fn placeholder(_: &Theme) -> container::Style {
-    container::Style { border: border(alpha(tok().accent, 0.25), 1.0, 9.0), ..Default::default() }
+    container::Style { background: Some(alpha(tok().accent, 0.07).into()), border: round(14.0), ..Default::default() }
 }
 
 /// The floating copy of a dragged column header or board row.
 pub fn lifted(_: &Theme) -> container::Style {
     container::Style {
         background: Some(tok().card.into()),
-        border: border(tok().accent, 1.5, 10.0),
-        shadow: Shadow { color: alpha(Color::BLACK, 0.55), offset: Vector::new(0.0, 14.0), blur_radius: 30.0 },
+        border: round(16.0),
+        shadow: shadow(0.55, 14.0, 30.0),
         text_color: Some(tok().text),
         snap: true,
     }
@@ -261,19 +278,19 @@ pub fn lifted(_: &Theme) -> container::Style {
 
 /// A solid filled shape (dots, bars, the column accent).
 pub fn fill(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, radius), ..Default::default() }
+    move |_| container::Style { background: Some(color.into()), border: round(radius), ..Default::default() }
 }
 
 /// The column count pill, colored by WIP state.
 pub fn count_pill(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(bg.into()), border: border(Color::TRANSPARENT, 0.0, 999.0), text_color: Some(fg), ..Default::default() }
+    move |_| container::Style { background: Some(bg.into()), border: round(999.0), text_color: Some(fg), ..Default::default() }
 }
 
 pub fn toast(error: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(mix(tok().panel, tok().card, 0.5).into()),
-        border: border(if error { resolve("red") } else { tok().line }, 1.0, 10.0),
-        shadow: Shadow { color: alpha(Color::BLACK, 0.45), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
+        background: Some(if error { mix(tok().dialog, resolve("red"), 0.25) } else { tok().strip }.into()),
+        border: round(14.0),
+        shadow: shadow(0.45, 8.0, 24.0),
         text_color: Some(tok().text),
         snap: true,
     }
@@ -284,25 +301,21 @@ pub fn side_row(selected: bool, hovered: bool) -> impl Fn(&Theme) -> container::
     move |_| {
         let t = tok();
         let bg = match (selected, hovered) {
-            (true, _) => Some(mix(t.side, t.accent, 0.18).into()),
+            (true, _) => Some(accent_soft().into()),
             (false, true) => Some(mix(t.side, t.text, 0.05).into()),
             _ => None,
         };
-        container::Style { background: bg, text_color: Some(if selected { t.text } else { SOFT }), border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
+        container::Style { background: bg, text_color: Some(if selected { t.text } else { SOFT }), border: round(14.0), ..Default::default() }
     }
 }
 
-/// A choice chip: filled in its color when chosen.
-pub fn chip(color: Color, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// One of a choose-one set: a soft tile, filled with its color when chosen.
+pub fn choice(color: Color, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let t = tok();
         let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let bg = if on { alpha(color, 0.22) } else if hover { mix(tok().panel, tok().text, 0.06) } else { tok().bg };
-        button::Style {
-            background: Some(bg.into()),
-            text_color: if on { color } else { SOFT },
-            border: border(if on { alpha(color, 0.7) } else { tok().line }, 1.0, 999.0),
-            ..Default::default()
-        }
+        let bg = if on { mix(t.bg, color, 0.42) } else if hover { mix(t.strip, t.text, 0.07) } else { t.strip };
+        button::Style { background: Some(bg.into()), text_color: if on { Color::WHITE } else if hover { t.text } else { SOFT }, border: round(12.0), ..Default::default() }
     }
 }
 
@@ -333,15 +346,15 @@ pub fn window_button(close: bool) -> impl Fn(&Theme, button::Status) -> button::
 
 /// The dimmed backdrop behind a dialog.
 pub fn scrim(_: &Theme) -> container::Style {
-    container::Style { background: Some(alpha(Color::BLACK, 0.55).into()), ..Default::default() }
+    container::Style { background: Some(alpha(Color::BLACK, 0.6).into()), ..Default::default() }
 }
 
 /// A dialog surface.
 pub fn dialog(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(tok().panel.into()),
-        border: border(tok().line, 1.0, 14.0),
-        shadow: Shadow { color: alpha(Color::BLACK, 0.6), offset: Vector::new(0.0, 20.0), blur_radius: 50.0 },
+        background: Some(tok().dialog.into()),
+        border: round(24.0),
+        shadow: shadow(0.6, 20.0, 50.0),
         text_color: Some(tok().text),
         snap: true,
     }
@@ -353,38 +366,19 @@ pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
     button::Style { background: None, text_color: c, ..Default::default() }
 }
 
-pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
-    let t = tok();
-    let bg = match status {
-        button::Status::Hovered => mix(t.accent, Color::WHITE, 0.1),
-        button::Status::Pressed => mix(t.accent, Color::BLACK, 0.1),
-        button::Status::Disabled => alpha(t.accent, 0.4),
-        button::Status::Active => t.accent,
-    };
-    button::Style { background: Some(bg.into()), text_color: Color::WHITE, border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
-}
-
 pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
     let t = tok();
     let bg = match status {
-        button::Status::Hovered | button::Status::Pressed => Some(mix(t.panel, t.text, 0.06).into()),
+        button::Status::Hovered | button::Status::Pressed => Some(mix(t.panel, t.text, 0.09).into()),
         _ => None,
     };
     let text_color = if status == button::Status::Disabled { alpha(t.muted, 0.6) } else { t.text };
-    button::Style { background: bg, text_color, border: border(Color::TRANSPARENT, 0.0, 8.0), ..Default::default() }
+    button::Style { background: bg, text_color, border: round(12.0), ..Default::default() }
 }
-
-pub fn text_input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
+/// The text itself; `controls::well` draws the box.
+pub fn text_input_style(_: &Theme, _: text_input::Status) -> text_input::Style {
     let t = tok();
-    let line = if matches!(status, text_input::Status::Focused { .. }) { t.accent } else { t.line };
-    text_input::Style {
-        background: t.bg.into(),
-        border: border(line, 1.0, 7.0),
-        icon: t.muted,
-        placeholder: t.muted,
-        value: t.text,
-        selection: alpha(t.accent, 0.4),
-    }
+    text_input::Style { background: Color::TRANSPARENT.into(), border: NO_BORDER, icon: t.muted, placeholder: t.muted, value: t.text, selection: alpha(t.accent, 0.4) }
 }
 
 #[cfg(test)]
@@ -416,6 +410,27 @@ mod tests {
         assert_eq!(resolve("violet"), iced::Color::from_rgb8(0xa7, 0x8b, 0xfa));
         assert_eq!(resolve("#102030"), iced::Color::from_rgb8(0x10, 0x20, 0x30));
         assert_eq!(resolve("nope"), tok().muted);
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let lum = |c: Color| {
+            let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b) + 0.05
+        };
+        (lum(a) / lum(b)).max(lum(b) / lum(a))
+    }
+
+    #[test]
+    fn text_is_readable_on_every_surface_of_every_theme() {
+        for (name, t) in THEMES {
+            for (what, surface) in [("bg", t.bg), ("column", t.panel), ("card", t.card), ("dialog", t.dialog), ("strip", t.strip), ("well", t.well)] {
+                assert!(contrast(t.text, surface) >= 6.0, "{name:?} {what}: {}", contrast(t.text, surface));
+                assert!(contrast(SOFT, surface) >= 3.0, "{name:?} {what} soft: {}", contrast(SOFT, surface));
+            }
+            for c in PALETTE {
+                assert!(contrast(t.text, mix(t.card, c.1, 0.25)) >= 4.5, "{name:?} washed {}", c.0);
+            }
+        }
     }
 
     #[test]

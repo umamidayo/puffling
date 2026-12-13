@@ -1,0 +1,386 @@
+//! Every menu of the app: at most one is open, shown as floating strips (right-click menus, the column
+//! menu, View, Filter, Settings and all dropdowns).
+use super::{App, Editing, Message, card_editor, docs, filter_bar, preferences};
+use crate::code::Lang;
+use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
+use crate::widgets::controls::{self, Badge, Strip, strip, strip_height, well};
+use crate::widgets::popup::{At, Menu, Press, popup};
+use crate::widgets::scroll::scroll;
+use iced::widget::{column, container, row, scrollable, text, text_input};
+use iced::{Color, Element, Length, Point, Task};
+use kanban_core::model::{CardHeight, CardWidth, Entry, LaneBy, Layout, LayoutMode};
+use kanban_core::search::DueFilter;
+
+const SEARCH: &str = "menu-search";
+const LIST: &str = "menu-list";
+/// More choices than this get a search box, and a list that scrolls.
+const MANY: usize = 8;
+const WIDTH: f32 = 224.0;
+
+/// What was right-clicked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Card(String),
+    Column(String),
+    Board(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuId {
+    Context(Target),
+    /// A column's three-dot button.
+    Column(String),
+    View,
+    Filter,
+    Settings,
+    LinkedDoc,
+    QuietFrom,
+    QuietTo,
+    DocStyle,
+    DocInsert,
+    /// The language of this code block.
+    Lang(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct Open {
+    pub id: MenuId,
+    pub query: String,
+    /// The strip the keyboard is on.
+    pub at: Option<usize>,
+    /// Where a right-click menu opened.
+    pub point: Point,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Toggle(MenuId),
+    Close,
+    Query(String),
+    Key(Press),
+    /// A strip was picked: close the menu (unless it's one that stays), then do this.
+    Pick(Box<Message>),
+    /// Do this and stay open (− and +).
+    Stay(Box<Message>),
+}
+
+#[derive(Default)]
+pub struct Group {
+    pub title: &'static str,
+    pub strips: Vec<Strip<Message>>,
+}
+
+fn pick(m: Message) -> Option<Message> {
+    Some(Message::Menu(Msg::Pick(Box::new(m))))
+}
+
+fn stay(m: Message) -> Message {
+    Message::Menu(Msg::Stay(Box::new(m)))
+}
+
+fn item(label: impl Into<String>, icon: &str, m: Message) -> Strip<Message> {
+    Strip::new(label, Badge::new(icon, tok().accent), pick(m))
+}
+
+fn one(strips: Vec<Strip<Message>>) -> Vec<Group> {
+    vec![Group { title: "", strips }]
+}
+
+impl MenuId {
+    /// Settings you go through, so the menu stays open while you pick.
+    fn stays(&self) -> bool {
+        matches!(self, MenuId::View | MenuId::Filter)
+    }
+}
+
+impl App {
+    pub(super) fn menu_open(&self, id: &MenuId) -> bool {
+        self.menu.as_ref().is_some_and(|m| m.id == *id)
+    }
+
+    /// The menu's strips; none when what it belongs to is gone.
+    pub fn menu_groups(&self, id: &MenuId) -> Vec<Group> {
+        match id {
+            MenuId::Context(Target::Card(id)) => one(self.card_strips(id)),
+            MenuId::Context(Target::Column(id)) | MenuId::Column(id) => one(self.column_strips(id)),
+            MenuId::Context(Target::Board(id)) => one(self.board_strips(id)),
+            MenuId::View => self.ctx.as_ref().map_or_else(Vec::new, |c| view_groups(&c.board.layout)),
+            MenuId::Filter => self.filter_groups(),
+            MenuId::Settings => {
+                let mut s = vec![item("Preferences", "sliders-horizontal", Message::OpenPrefs)];
+                if self.ctx.is_some() {
+                    s.insert(0, item("Board settings", "settings-2", Message::OpenSettings));
+                }
+                one(s)
+            }
+            MenuId::LinkedDoc => one(self.page_strips()),
+            MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
+            MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),
+            MenuId::DocStyle | MenuId::DocInsert => one(self.docs.open.as_ref().map_or_else(Vec::new, |e| docs::toolbar::strips(e, *id == MenuId::DocInsert).into_iter().map(|(l, i, c, on, m)| Strip::new(l, Badge::new(i, c), pick(m)).on(on)).collect())),
+            MenuId::Lang(block) => one(self.docs.open.as_ref().and_then(|e| e.language(*block)).map_or_else(Vec::new, |now| {
+                Lang::ALL.iter().map(|l| item(l.to_string(), "code", Message::Docs(docs::Msg::Editor(docs::editor::Msg::SetLang(*block, *l)))).on(Some(*l) == now)).collect()
+            })),
+        }
+    }
+
+    fn card_strips(&self, id: &str) -> Vec<Strip<Message>> {
+        let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return Vec::new() };
+        let Some((ci, _)) = b.find_card(id) else { return Vec::new() };
+        let id = id.to_string();
+        let mut v = vec![item("Open", "square-pen", Message::OpenCard(id.clone()))];
+        for (_, col) in b.columns.iter().enumerate().filter(|(i, _)| *i != ci) {
+            v.push(Strip::new(format!("Move to {}", col.name), Badge::new("arrow-right", resolve(&col.color)), pick(Message::MoveCardTo(id.clone(), col.id.clone()))));
+        }
+        v.push(item("Archive", "archive", Message::ArchiveCard(id.clone())));
+        v.push(item("Delete", "trash-2", Message::DeleteCard(id)).danger());
+        v
+    }
+
+    fn column_strips(&self, id: &str) -> Vec<Strip<Message>> {
+        let Some(col) = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == id)) else { return Vec::new() };
+        let (id, empty) = (id.to_string(), col.cards.is_empty());
+        let mut limit = Strip::new("Card limit", Badge::new("gauge", resolve("yellow")), None);
+        let set = |l: Option<u32>| Some(stay(Message::SetWip(id.clone(), l)));
+        let more = col.wip_limit.map_or((col.cards.len() as u32).max(1), |l| l.saturating_add(1));
+        limit.steps = Some((col.wip_limit.and_then(|l| set((l > 1).then(|| l - 1))), col.wip_limit.map_or("–".into(), |l| l.to_string()), set(Some(more))));
+        let mut archive = item("Archive all cards", "archive", Message::ArchiveColumn(id.clone()));
+        let mut delete = item("Delete column", "trash-2", Message::DeleteColumn(id.clone())).danger();
+        if empty {
+            archive.press = None;
+        } else {
+            delete.press = None;
+            delete.label = "Delete (move its cards first)".into();
+        }
+        vec![
+            item("Rename", "pencil", Message::StartEdit(Editing::ColumnName { column_id: id.clone(), value: col.name.clone() })),
+            Strip::new("Color and icon", Badge::new("palette", resolve(&col.color)), pick(Message::OpenPicker(super::PickTarget::Column(id.clone())))),
+            limit,
+            archive,
+            delete,
+        ]
+    }
+
+    fn board_strips(&self, id: &str) -> Vec<Strip<Message>> {
+        let Some((_, name)) = self.boards.iter().find(|(b, _)| b == id) else { return Vec::new() };
+        vec![
+            item("Rename", "pencil", Message::StartEdit(Editing::BoardName { board_id: id.into(), value: name.clone() })),
+            item("Icon", "image-plus", Message::OpenPicker(super::PickTarget::Board(id.into()))),
+            item("Delete board", "trash-2", Message::DeleteBoard(id.into())).danger(),
+        ]
+    }
+
+    fn page_strips(&self) -> Vec<Strip<Message>> {
+        let super::Modal::CardEditor(s) = &self.modal else { return Vec::new() };
+        let set = |p: Option<String>| Message::Card(card_editor::Msg::SetLinkedDoc(p));
+        let now = s.draft.linked_doc.as_deref();
+        std::iter::once(item("No page", "ban", set(None)).on(now.is_none()))
+            .chain(s.pages.iter().map(|p| item(p.clone(), "file-text", set(Some(p.clone()))).on(now == Some(p))))
+            .collect()
+    }
+
+    fn filter_groups(&self) -> Vec<Group> {
+        use filter_bar::Msg as F;
+        let Some(ctx) = &self.ctx else { return Vec::new() };
+        let (s, f, dir) = (&ctx.board.settings, &self.filter, self.store.data_dir());
+        let p = |m: F| pick(Message::Filter(m));
+        let group = |title: &'static str, list: &[Entry], none: &str, chosen: &[Option<String>], make: fn(Option<String>) -> F| {
+            let mut strips: Vec<_> = list
+                .iter()
+                .map(|e| {
+                    let v = Some(e.id.clone());
+                    Strip::new(e.name.clone(), Badge::entry(e, dir), p(make(v.clone()))).on(chosen.contains(&v))
+                })
+                .collect();
+            strips.push(Strip::new(none, Badge::new("ban", tok().muted), p(make(None))).on(chosen.contains(&None)));
+            Group { title, strips }
+        };
+        let due = [(DueFilter::Overdue, "Overdue", "red"), (DueFilter::Next7Days, "Next 7 days", "yellow"), (DueFilter::NoDate, "No date", "slate")]
+            .map(|(d, label, c)| Strip::new(label, Badge::new("calendar", resolve(c)), p(F::Due(d))).on(f.due == Some(d)));
+        let mut more = vec![item("Touched by Claude", "sparkles", Message::Filter(F::Claude)).on(f.touched_by_claude)];
+        let mut clear = item("Clear all", "x", Message::Filter(F::Clear));
+        if filter_bar::active_count(f) == 0 {
+            clear.press = None;
+        }
+        more.push(clear);
+        vec![
+            group("Priority", &s.priorities, "No priority", &f.priorities, F::Priority),
+            group("Type", &s.types, "No type", &f.types, F::Type),
+            group("Tag", &s.tags, "No tag", &f.tags, F::Tag),
+            Group { title: "Due", strips: due.into() },
+            Group { title: "More", strips: more },
+        ]
+    }
+
+    /// The open menu's strips that match what was typed.
+    fn menu_shown(&self) -> Vec<Group> {
+        let Some(open) = &self.menu else { return Vec::new() };
+        let mut groups = self.menu_groups(&open.id);
+        let q = open.query.trim().to_lowercase();
+        if !q.is_empty() {
+            for g in &mut groups {
+                g.strips.retain(|s| s.label.to_lowercase().contains(&q));
+            }
+        }
+        groups
+    }
+
+    pub(super) fn open_menu(&mut self, id: MenuId) -> Task<Message> {
+        let strips: Vec<_> = self.menu_groups(&id).into_iter().flat_map(|g| g.strips).collect();
+        if strips.is_empty() {
+            self.menu = None;
+            return Task::none();
+        }
+        let now = strips.iter().position(|s| s.on).unwrap_or(0);
+        let many = !id.stays() && strips.len() > MANY;
+        self.menu = Some(Open { id, query: String::new(), at: None, point: self.cursor });
+        if !many {
+            return Task::none();
+        }
+        let y = (now as f32 - 2.0).max(0.0) * (strip_height() + GAP);
+        Task::batch([
+            iced::widget::operation::focus(SEARCH),
+            iced::widget::operation::scroll_to(LIST, iced::widget::operation::AbsoluteOffset { x: 0.0, y }),
+        ])
+    }
+
+    pub(super) fn menu_msg(&mut self, m: Msg) -> Task<Message> {
+        match m {
+            Msg::Toggle(id) if self.menu_open(&id) => self.menu = None,
+            Msg::Toggle(id) => return self.open_menu(id),
+            Msg::Close => self.menu = None,
+            Msg::Query(q) => {
+                if let Some(o) = &mut self.menu {
+                    o.query = q;
+                    o.at = Some(0);
+                }
+            }
+            Msg::Key(k) => {
+                let strips: Vec<_> = self.menu_shown().into_iter().flat_map(|g| g.strips).collect();
+                let Some(o) = &mut self.menu else { return Task::none() };
+                let can = |i: &usize| strips[*i].press.is_some();
+                let n = strips.len();
+                // From nowhere, the arrows start at the current choice.
+                let at = o.at.filter(|a| *a < n);
+                let first = strips.iter().position(|s| s.on && s.press.is_some());
+                match k {
+                    Press::Down => o.at = at.map_or(first.or((0..n).find(can)), |a| (a + 1..n).chain(0..=a).find(can)),
+                    Press::Up => o.at = at.map_or(first.or((0..n).rev().find(can)), |a| (0..a).rev().chain((a..n).rev()).find(can)),
+                    Press::Enter => {
+                        if let Some(m) = at.and_then(|a| strips.into_iter().nth(a)).and_then(|s| s.press) {
+                            return self.update(m);
+                        }
+                    }
+                }
+                let many = n > MANY && !o.id.stays();
+                if let (true, Some(a)) = (many, o.at) {
+                    let y = (a as f32 - 2.0).max(0.0) * (strip_height() + GAP);
+                    return iced::widget::operation::scroll_to(LIST, iced::widget::operation::AbsoluteOffset { x: 0.0, y });
+                }
+            }
+            Msg::Pick(m) => {
+                if self.menu.as_ref().is_some_and(|o| !o.id.stays()) {
+                    self.menu = None;
+                }
+                return self.update(*m);
+            }
+            Msg::Stay(m) => return self.update(*m),
+        }
+        Task::none()
+    }
+
+    /// Closes a menu whose card, column or board is gone.
+    pub(super) fn drop_stale_menu(&mut self) {
+        if let Some(o) = &self.menu
+            && self.menu_groups(&o.id).iter().all(|g| g.strips.is_empty())
+        {
+            self.menu = None;
+        }
+    }
+
+    /// `anchor`, with menu `id` next to it while that is open.
+    pub fn with_menu<'a>(&'a self, id: MenuId, at: At, anchor: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        let open = self.menu.as_ref().filter(|o| o.id == id);
+        popup(anchor, open.map(|o| Menu { content: self.menu_view(o), at, close: Message::Menu(Msg::Close), key: Box::new(|k| Message::Menu(Msg::Key(k))) }))
+    }
+
+    /// The open right-click menu.
+    pub fn context_menu(&self) -> Option<Element<'_, Message>> {
+        let o = self.menu.as_ref().filter(|o| matches!(o.id, MenuId::Context(_)))?;
+        Some(self.with_menu(o.id.clone(), At::Point(o.point), iced::widget::Space::new()))
+    }
+
+    fn menu_view<'a>(&'a self, o: &'a Open) -> Element<'a, Message> {
+        let groups = self.menu_shown();
+        let all = self.menu_groups(&o.id).iter().map(|g| g.strips.len()).sum::<usize>();
+        let mut i = 0;
+        let grouped = groups.len() > 1;
+        let mut lists: Vec<Element<'a, Message>> = groups
+            .into_iter()
+            .map(|g| {
+                let mut c = column![].spacing(GAP).width(ts(if grouped { 190.0 } else { WIDTH }));
+                if !g.title.is_empty() {
+                    c = c.push(container(text(g.title).size(ts(12.0)).font(SEMIBOLD)).padding([3, 10]).style(theme::fill(theme::alpha(tok().bg, 0.88), 10.0)));
+                }
+                for (n, s) in g.strips.into_iter().enumerate() {
+                    c = c.push(strip(s, o.at == Some(i), if grouped { n } else { i }));
+                    i += 1;
+                }
+                c.into()
+            })
+            .collect();
+        // Room for shadows, which a scrolling area would cut off.
+        let padding = iced::Padding::new(2.0).right(16.0).bottom(14.0);
+        if grouped {
+            return scroll(scrollable(container(row(lists).spacing(12).wrap().vertical_spacing(14)).padding(padding)).id(LIST));
+        }
+        let list = lists.pop().unwrap_or_else(|| column![].into());
+        if all <= MANY || o.id.stays() {
+            return scroll(scrollable(container(list).padding(padding)).id(LIST));
+        }
+        let none = (i == 0).then(|| container(text("Nothing matches").size(ts(13.0)).color(SOFT)).padding([8, 12]).style(theme::fill(tok().strip, 14.0)));
+        let find = container(well(text_input("Find…", &o.query).id(SEARCH).on_input(|q| Message::Menu(Msg::Query(q))).size(ts(13.0)).padding([10, 14]).style(theme::text_input_style), false)).width(ts(WIDTH));
+        column![find, none, container(scroll(scrollable(container(list).padding(padding)).id(LIST))).max_height(ts(330.0))].spacing(GAP).width(Length::Shrink).into()
+    }
+}
+
+const GAP: f32 = 6.0;
+
+fn time_strip(t: jiff::civil::Time, on: bool, m: preferences::Msg) -> Strip<Message> {
+    item(preferences::clock(t), "clock", Message::Prefs(m)).on(on)
+}
+
+/// Today's layout choices and the swimlanes.
+fn view_groups(l: &Layout) -> Vec<Group> {
+    let set = |l: Layout| pick(Message::SetLayout(l));
+    let l = *l;
+    let lanes = l.swimlanes.is_some();
+    let s = |label: &str, icon: &str, on: bool, to: Option<Layout>| Strip::new(label, Badge::new(icon, tok().accent), to.and_then(set)).on(on);
+    let mut arrange: Vec<_> = [(LayoutMode::Row, "One row", "columns-3"), (LayoutMode::Wrap, "Rows", "layout-grid"), (LayoutMode::Stack, "Stacked", "rows-3")]
+        .map(|(mode, label, icon)| s(label, icon, !lanes && l.mode == mode, (!lanes).then_some(Layout { mode, ..l })))
+        .into();
+    if !lanes && l.mode == LayoutMode::Wrap {
+        let n = super::board_view::per_row(&l) as u8;
+        let step = |n: u8| stay(Message::SetLayout(Layout { per_row: n, ..l }));
+        let mut per = s("Per row", "grip", false, None);
+        per.steps = Some(((n > 2).then(|| step(n - 1)), n.to_string(), (n < 6).then(|| step(n + 1))));
+        arrange.push(per);
+    }
+    let by = [(None, "No lanes", "ban"), (Some(LaneBy::Priority), "By priority", "flag"), (Some(LaneBy::Type), "By type", "shapes"), (Some(LaneBy::Tag), "By tag", "tag")]
+        .map(|(by, label, icon)| s(label, icon, l.swimlanes == by, Some(Layout { swimlanes: by, ..l })));
+    let width = [(CardWidth::S, "Narrow"), (CardWidth::M, "Normal"), (CardWidth::L, "Wide"), (CardWidth::Xl, "Extra wide")]
+        .map(|(w, label)| s(label, "move-horizontal", l.card_width == w, Some(Layout { card_width: w, ..l })));
+    let height = [(CardHeight::Compact, "Compact"), (CardHeight::Comfortable, "Comfortable"), (CardHeight::Tall, "Tall")]
+        .map(|(h, label)| s(label, "move-vertical", l.card_height == h, Some(Layout { card_height: h, ..l })));
+    vec![
+        Group { title: if lanes { "Columns (lanes use one row)" } else { "Columns" }, strips: arrange },
+        Group { title: "Lanes", strips: by.into() },
+        Group { title: "Card width", strips: width.into() },
+        Group { title: "Card height", strips: height.into() },
+    ]
+}
+
+/// A closed dropdown that opens menu `id`.
+pub fn dropdown<'a>(app: &'a App, id: MenuId, label: String, icon: &str, color: Color, width: impl Into<Length>) -> Element<'a, Message> {
+    let f = controls::field(label, Badge::new(icon, color), width, app.menu_open(&id), Message::Menu(Msg::Toggle(id.clone())));
+    app.with_menu(id, At::Below, f)
+}

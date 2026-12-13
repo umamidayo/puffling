@@ -35,11 +35,6 @@ impl App {
         self.size.width - side - panel
     }
 
-    /// The top bar's buttons show only their icons.
-    pub fn compact_tools(&self) -> bool {
-        Self::under(self.main_width(), 1250.0)
-    }
-
     /// Docs show the page list above the page instead of beside it.
     pub fn docs_stacked(&self) -> bool {
         Self::under(self.main_width(), 700.0)
@@ -50,8 +45,8 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::{add_card, board, test_app};
-    use crate::app::{BoardTab, Message, Modal, activity_panel, context_menu, docs, preferences, titlebar};
-    use iced::{Font, Point, Rectangle, widget::Id};
+    use crate::app::{BoardTab, Message, Modal, activity_panel, docs, menus, preferences, titlebar};
+    use iced::{Font, Rectangle, widget::Id};
     use iced_test::Simulator;
     use kanban_core::model::{Layout, LayoutMode};
 
@@ -74,38 +69,68 @@ mod tests {
         (seen.width > 10.0 && seen.width >= found.bounds().width - 0.5 && seen.height >= found.bounds().height - 0.5).then_some(seen)
     }
 
-    const TOOLS: [&str; 6] = ["tool-lanes", "tool-layout", "tool-filter", "tool-search", "tool-activity", "tool-settings"];
+    const TOOLS: [&str; 6] = ["tool-view", "tool-filter", "tool-search", "tool-activity", "tool-settings", "menu-dots"];
 
     #[test]
-    fn top_bar_stays_whole_at_every_size() {
+    fn every_tool_can_be_reached_at_every_size() {
         let (_d, mut app) = test_app();
+        crate::app::anim::set_on(false);
         for name in ["Trip", "A board with quite a long name for a narrow window"] {
             let id = app.current.clone().unwrap();
             let _ = app.update(Message::StartEdit(Editing::BoardName { board_id: id, value: name.into() }));
             let _ = app.update(Message::CommitEdit);
             for w in [480.0, 859.0, 1000.0, 1280.0] {
                 resize(&mut app, w, 600.0);
-                for searching in ["", "x"] {
-                    let _ = app.update(Message::SearchChanged(searching.into()));
-                    let mut ui = ui(&app);
-                    let mut seen: Vec<Rectangle> = Vec::new();
-                    for id in TOOLS.into_iter().chain(["tabs"]) {
-                        let b = visible(&mut ui, id).unwrap_or_else(|| panic!("{id} is cut off at {w} ({name})"));
-                        assert!(b.height < 45.0, "{id} is squashed at {w}: {b:?}");
-                        assert!(seen.iter().all(|s| s.intersection(&b).is_none()), "{id} overlaps at {w}");
-                        seen.push(b);
+                for size in [13, 15] {
+                    app.prefs.text_size = size;
+                    for (searching, pinned) in [("", false), ("", true), ("x", false)] {
+                        app.bar.pinned = pinned;
+                        let _ = app.update(Message::SearchChanged(searching.into()));
+                        let mut ui = ui(&app);
+                        let mut seen: Vec<Rectangle> = Vec::new();
+                        let out = app.bar_open();
+                        // Open tools may cover the switcher, which comes back when they fold.
+                        let wanted: &[&str] = if out { &TOOLS } else { &["tabs", "menu-dots"] };
+                        for id in wanted {
+                            let b = visible(&mut ui, id).unwrap_or_else(|| panic!("{id} is cut off at {w} ({name}, {size}, {searching:?})"));
+                            assert!(b.height < 50.0, "{id} is squashed at {w}: {b:?}");
+                            assert!(seen.iter().all(|s| s.intersection(&b).is_none()), "{id} overlaps at {w}");
+                            seen.push(b);
+                        }
                     }
                 }
             }
         }
+        crate::app::anim::set_on(true);
     }
 
     #[test]
     fn top_bar_is_one_line_at_the_default_size() {
         let (_d, app) = test_app();
-        let (tabs, settings) = (whole(&app, "tabs").unwrap(), whole(&app, "tool-settings").unwrap());
-        assert!((tabs.center_y() - settings.center_y()).abs() < 4.0, "{tabs:?} {settings:?}");
-        assert!(settings.x + settings.width > DEFAULT.width - 40.0, "tools stay on the right: {settings:?}");
+        let (tabs, dots) = (whole(&app, "tabs").unwrap(), whole(&app, "menu-dots").unwrap());
+        assert!((tabs.center_y() - dots.center_y()).abs() < 4.0, "{tabs:?} {dots:?}");
+        assert!(dots.x + dots.width > DEFAULT.width - 40.0, "the button stays on the right: {dots:?}");
+    }
+
+    #[test]
+    fn menus_stay_inside_the_window() {
+        let (_d, mut app) = test_app();
+        crate::app::anim::set_on(false);
+        let card = add_card(&mut app, 0, "a");
+        let col = board(&app).columns[0].id.clone();
+        for (w, h) in [(480.0, 400.0), (1280.0, 800.0)] {
+            resize(&mut app, w, h);
+            for id in [menus::MenuId::View, menus::MenuId::Filter, menus::MenuId::Settings, menus::MenuId::Column(col.clone()), menus::MenuId::Context(menus::Target::Card(card.clone()))] {
+                app.cursor = iced::Point::new(w - 5.0, h - 5.0);
+                let _ = app.update(Message::Menu(menus::Msg::Toggle(id.clone())));
+                let mut ui = ui(&app);
+                let b = ui.find(Id::new("menu-list")).unwrap_or_else(|e| panic!("{id:?}: {e}")).bounds();
+                assert!(b.x >= 0.0 && b.y >= 0.0 && b.x + b.width <= w + 0.5 && b.y + b.height <= h + 0.5, "{id:?} at {w}: {b:?}");
+                drop(ui);
+                app.menu = None;
+            }
+        }
+        crate::app::anim::set_on(true);
     }
 
     #[test]
@@ -160,15 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn context_menu_stays_inside_the_window() {
-        let size = Size::new(620.0, 520.0);
-        assert_eq!(context_menu::place(Point::new(10.0, 20.0), 5, size), Point::new(10.0, 20.0));
-        let p = context_menu::place(Point::new(610.0, 515.0), 5, size);
-        assert!(p.x + context_menu::WIDTH <= 620.0 && p.y + context_menu::height(5) <= 520.0, "{p:?}");
-        assert_eq!(context_menu::place(Point::new(50.0, 50.0), 99, size).y, 0.0);
-    }
-
-    #[test]
     fn preferences_scroll_in_a_low_window() {
         let (_d, mut app) = test_app();
         let _ = app.update(Message::OpenPrefs);
@@ -182,10 +198,22 @@ mod tests {
     fn gallery() {
         let dir = std::path::PathBuf::from(std::env::var_os("FIT_DIR").expect("set FIT_DIR"));
         let (_d, mut app) = test_app();
+        app.prefs.animations = false;
+        app.apply_look();
         let mut card = String::new();
-        for (c, t) in [(0, "Book the flights"), (0, "Renew passport before March"), (1, "Compare hotels near the station"), (2, "Pick dates")] {
+        for (n, (c, t)) in [(0, "Book the flights"), (0, "Renew passport before March"), (1, "Compare hotels near the station"), (2, "Pick dates"), (0, "Plain card")].into_iter().enumerate() {
             card = add_card(&mut app, c, t);
+            let s = board(&app).settings.clone();
+            let patch = kanban_core::ops::CardPatch {
+                card_type: Some(s.types.get(n).map(|e| e.id.clone())),
+                priority: Some(s.priorities.get(n).map(|e| e.id.clone())),
+                tags: Some(s.tags.iter().take(n).map(|e| e.id.clone()).collect()),
+                ..Default::default()
+            };
+            app.run_op(kanban_core::ops::Op::UpdateCard { card_id: card.clone(), patch }).unwrap();
         }
+        let first = board(&app).columns[0].id.clone();
+        let _ = app.update(Message::SetWip(first, Some(2)));
         let shot = |app: &mut App, name: &str| {
             for (w, h) in [(1280.0, 800.0), (900.0, 640.0), (620.0, 520.0), (480.0, 400.0)] {
                 resize(app, w, h);
@@ -195,12 +223,12 @@ mod tests {
             }
         };
         shot(&mut app, "board");
-        app.filter_open = true;
-        shot(&mut app, "filter");
-        app.filter_open = false;
-        app.layout_open = true;
-        shot(&mut app, "layout");
-        app.layout_open = false;
+        for id in [menus::MenuId::View, menus::MenuId::Filter, menus::MenuId::Settings, menus::MenuId::Column(board(&app).columns[0].id.clone())] {
+            let name = format!("menu-{}", format!("{id:?}").split('(').next().unwrap());
+            let _ = app.update(Message::Menu(menus::Msg::Toggle(id)));
+            shot(&mut app, &name);
+            app.menu = None;
+        }
         let _ = app.update(Message::Activity(activity_panel::Msg::Toggle));
         std::thread::sleep(std::time::Duration::from_millis(600));
         shot(&mut app, "activity");
@@ -219,7 +247,7 @@ mod tests {
         let _ = app.update(Message::Prefs(preferences::Msg::Tab(preferences::Tab::Sounds)));
         shot(&mut app, "sounds");
         app.modal = Modal::None;
-        let _ = app.update(Message::OpenIconPicker(crate::app::IconTarget::Board(app.current.clone().unwrap())));
+        let _ = app.update(Message::OpenPicker(crate::app::PickTarget::Column(board(&app).columns[0].id.clone())));
         shot(&mut app, "icon");
         app.modal = Modal::None;
         app.run_op(kanban_core::ops::Op::ArchiveCard { card_id: card }).unwrap();

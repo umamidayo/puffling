@@ -1,15 +1,10 @@
-//! The filter panel under the top bar: priority, type, tag, due date and "Touched by Claude".
-use super::{App, Message};
-use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use iced::widget::{Space, button, column, container, row, text};
-use iced::{Alignment, Element, Fill};
+//! The board's filters: priority, type, tag, due date and "Touched by Claude" (shown as the Filter menu).
+use super::App;
 use kanban_core::model::{Entry, Settings};
 use kanban_core::search::{DueFilter, Filter};
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Toggle,
-    Close,
     Priority(Option<String>),
     Type(Option<String>),
     Tag(Option<String>),
@@ -17,10 +12,6 @@ pub enum Msg {
     Due(DueFilter),
     Claude,
     Clear,
-}
-
-fn msg(m: Msg) -> Message {
-    Message::Filter(m)
 }
 
 fn toggle(list: &mut Vec<Option<String>>, v: Option<String>) {
@@ -49,11 +40,6 @@ impl App {
     pub(super) fn filter_msg(&mut self, m: Msg) {
         let f = &mut self.filter;
         match m {
-            Msg::Toggle => {
-                self.filter_open = !self.filter_open;
-                self.layout_open = false;
-            }
-            Msg::Close => self.filter_open = false,
             Msg::Priority(v) => toggle(&mut f.priorities, v),
             Msg::Type(v) => toggle(&mut f.types, v),
             Msg::Tag(v) => toggle(&mut f.tags, v),
@@ -62,61 +48,6 @@ impl App {
             Msg::Clear => *f = Filter { text: f.text.take(), ..Default::default() },
         }
     }
-}
-
-/// The "Filter" button, with a count of active filters.
-pub fn button_view(app: &App) -> Element<'_, Message> {
-    let n = active_count(&app.filter);
-    let label = if n == 0 { "Filter".to_string() } else { format!("Filter · {n}") };
-    super::board_view::tool(app, "funnel", label, Some(app.filter_open || n > 0), msg(Msg::Toggle))
-}
-
-fn chip<'a>(label: String, color: iced::Color, on: bool, m: Msg) -> Element<'a, Message> {
-    button(text(label).size(ts(12.0))).padding([3, 10]).style(theme::chip(color, on)).on_press(msg(m)).into()
-}
-
-fn group<'a>(
-    title: &'a str,
-    entries: &'a [Entry],
-    none: &'a str,
-    chosen: &'a [Option<String>],
-    make: fn(Option<String>) -> Msg,
-) -> Element<'a, Message> {
-    let mut chips = row![].spacing(6);
-    for e in entries {
-        let v = Some(e.id.clone());
-        chips = chips.push(chip(e.name.clone(), resolve(&e.color), chosen.contains(&v), make(v)));
-    }
-    chips = chips.push(chip(none.into(), tok().muted, chosen.contains(&None), make(None)));
-    row![text(title).size(ts(12.0)).color(SOFT).width(80), chips.wrap()].align_y(Alignment::Center).into()
-}
-
-/// The panel, shown under the top bar while open.
-pub fn view(app: &App) -> Element<'_, Message> {
-    let Some(ctx) = &app.ctx else { return Space::new().into() };
-    let (s, f) = (&ctx.board.settings, &app.filter);
-    let mut due = row![].spacing(6);
-    for (d, label) in [(DueFilter::Overdue, "Overdue"), (DueFilter::Next7Days, "Next 7 days"), (DueFilter::NoDate, "No date")] {
-        due = due.push(chip(label.into(), tok().accent, f.due == Some(d), Msg::Due(d)));
-    }
-    let panel = column![
-        row![
-            text("Filters").size(ts(13.0)).font(SEMIBOLD).width(Fill),
-            button(text("Clear all").size(ts(12.0))).style(theme::button_ghost).on_press(msg(Msg::Clear)),
-        ]
-        .align_y(Alignment::Center),
-        group("Priority", &s.priorities, "No priority", &f.priorities, Msg::Priority),
-        group("Type", &s.types, "No type", &f.types, Msg::Type),
-        group("Tag", &s.tags, "No tag", &f.tags, Msg::Tag),
-        row![text("Due").size(ts(12.0)).color(SOFT).width(80), due.wrap()].align_y(Alignment::Center),
-        row![
-            text("Claude").size(ts(12.0)).color(SOFT).width(80),
-            chip("Touched by Claude".into(), tok().accent, f.touched_by_claude, Msg::Claude),
-        ]
-        .align_y(Alignment::Center),
-    ]
-    .spacing(10);
-    container(panel).padding([12, 14]).width(Fill).style(theme::dialog).into()
 }
 
 #[cfg(test)]
@@ -207,14 +138,5 @@ mod tests {
         let _ = app.update(Message::Disk(vec![crate::app::watch::DiskEvent::Board(id)]));
         assert!(app.filter.tags.is_empty());
         assert_eq!(visible(&app), ["a"]);
-    }
-
-    #[test]
-    fn toggle_opens_and_escape_closes() {
-        let (_d, mut app) = test_app();
-        send(&mut app, Msg::Toggle);
-        assert!(app.filter_open);
-        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
-        assert!(!app.filter_open);
     }
 }

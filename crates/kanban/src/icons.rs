@@ -89,6 +89,7 @@ pub fn delete_custom(data_dir: &Path, icon_ref: &str) -> std::io::Result<()> {
     trash::delete(data_dir.join("icons").join(file)).map_err(std::io::Error::other)
 }
 
+#[derive(Clone)]
 pub enum IconHandle {
     Svg(svg::Handle),
     Image(image::Handle),
@@ -118,6 +119,11 @@ pub fn view<'a, M: 'a>(icon_ref: Option<&str>, data_dir: &Path, size: f32, color
 /// A built-in icon used by the app's own chrome.
 pub fn ui<'a, M: 'a>(name: &str, size: f32, color: Color) -> Element<'a, M> {
     view(Some(&format!("builtin:{name}")), Path::new(""), size, color).unwrap_or_else(|| iced::widget::Space::new().width(size).height(size).into())
+}
+
+/// A built-in icon's handle, for controls that draw it themselves.
+pub fn builtin(name: &str) -> Option<IconHandle> {
+    handle(&format!("builtin:{name}"), Path::new(""))
 }
 
 #[cfg(test)]

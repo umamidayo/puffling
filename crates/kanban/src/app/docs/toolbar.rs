@@ -1,11 +1,12 @@
-//! The editor toolbar (block style, B / I / code, + Insert) and the `/` menu.
+//! The editor toolbar (block style, B / I / code, Insert) and the `/` menu.
 use super::editor::{Editor, Msg};
-use crate::app::Message;
-use crate::theme::{self, MONO, SEMIBOLD, alpha, tok, ts};
-use iced::widget::{button, column, container, pick_list, row, text};
-use iced::{Alignment, Border, Element, Font, font};
+use crate::app::menus::{self, MenuId};
+use crate::app::{App, Message};
+use crate::theme::{self, MONO, SEMIBOLD, resolve, tok, ts};
+use crate::widgets::controls::{Badge, Strip, strip};
+use iced::widget::{button, column, row, text};
+use iced::{Alignment, Color, Element, Font, font};
 use kanban_core::markdown::{CalloutKind, Kind, Style};
-use std::fmt;
 
 fn emsg(m: Msg) -> Message {
     Message::Docs(super::Msg::Editor(m))
@@ -14,12 +15,6 @@ fn emsg(m: Msg) -> Message {
 /// A block style as offered in menus.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice(pub &'static str, pub Kind);
-
-impl fmt::Display for Choice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
 
 pub fn choices() -> Vec<Choice> {
     let callout = |kind| Kind::Callout { kind, title: String::new() };
@@ -47,60 +42,81 @@ fn current(kind: &Kind) -> Option<Choice> {
     })
 }
 
-pub fn view(e: &Editor) -> Element<'_, Message> {
-    let focus = e.focus.filter(|f| e.page.blocks.get(*f).is_some_and(|b| super::editor::editable(&b.kind)));
-    let styles: Vec<Choice> = choices().into_iter().filter(|c| !matches!(c.1, Kind::Divider | Kind::YouTube)).collect();
-    let selected = focus.and_then(|f| current(&e.page.blocks[f].kind));
-    let style = pick_list(styles, selected, move |c: Choice| match focus {
-        Some(f) => emsg(Msg::SetKind(f, c.1)),
-        None => emsg(Msg::Insert(c.1)),
-    })
-    .placeholder("Style")
-    .text_size(ts(13.0))
-    .padding([4, 8])
-    .width(140);
+/// The block being typed in, if its style can change.
+fn focused(e: &Editor) -> Option<usize> {
+    e.focus.filter(|f| e.page.blocks.get(*f).is_some_and(|b| super::editor::editable(&b.kind)))
+}
+
+fn look(kind: &Kind) -> (&'static str, Color) {
+    let t = tok();
+    match kind {
+        Kind::Heading => ("heading-1", t.accent),
+        Kind::Subheading => ("heading-2", t.accent),
+        Kind::Bullet => ("list", t.accent),
+        Kind::Callout { kind, .. } => match kind {
+            CalloutKind::Warning => ("triangle-alert", resolve("yellow")),
+            CalloutKind::Tip => ("lightbulb", resolve("green")),
+            CalloutKind::Note => ("info", resolve("blue")),
+            CalloutKind::Danger => ("octagon-alert", resolve("red")),
+        },
+        Kind::Code { .. } => ("code", resolve("violet")),
+        Kind::Divider => ("minus", t.accent),
+        Kind::YouTube => ("circle-play", resolve("red")),
+        _ => ("type", t.accent),
+    }
+}
+
+/// The Style menu (or the Insert menu) as label, icon, color, chosen, message.
+pub fn strips(e: &Editor, insert: bool) -> Vec<(&'static str, &'static str, Color, bool, Message)> {
+    let focus = focused(e);
+    let now = focus.filter(|_| !insert).and_then(|f| current(&e.page.blocks[f].kind));
+    let mut v: Vec<_> = choices()
+        .into_iter()
+        .filter(|c| insert || !matches!(c.1, Kind::Divider | Kind::YouTube))
+        .map(|c| {
+            let (icon, color) = look(&c.1);
+            let m = match focus {
+                Some(f) if !insert => Msg::SetKind(f, c.1.clone()),
+                _ => Msg::Insert(c.1.clone()),
+            };
+            (c.0, icon, color, now.as_ref() == Some(&c), emsg(m))
+        })
+        .collect();
+    if insert {
+        v.push(("Code file…", "file-code", resolve("violet"), false, Message::Docs(super::Msg::PickFile(false))));
+        v.push(("Media file…", "image", resolve("pink"), false, Message::Docs(super::Msg::PickFile(true))));
+    }
+    v
+}
+
+pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
+    let focus = focused(e);
+    let now = focus.map(|f| &e.page.blocks[f].kind);
+    let name = now.and_then(current).map_or("Style", |c| c.0);
+    let (icon, color) = now.map_or(("type", tok().accent), look);
     let tool = |label: Element<'static, Message>, s: Style| {
-        button(label).padding([4, 10]).style(theme::button_ghost).on_press_maybe(focus.map(|f| emsg(Msg::Style(f, s))))
+        button(label).padding([6, 11]).style(theme::button_ghost).on_press_maybe(focus.map(|f| emsg(Msg::Style(f, s))))
     };
     let italic = Font { style: font::Style::Italic, ..Font::with_name("Segoe UI") };
-    const CODE_FILE: &str = "Code file…";
-    const MEDIA_FILE: &str = "Media file…";
-    let mut inserts = choices();
-    inserts.push(Choice(CODE_FILE, Kind::Code { lang: String::new(), file: None }));
-    inserts.push(Choice(MEDIA_FILE, Kind::Embed));
-    let insert = pick_list(inserts, None::<Choice>, |c: Choice| match c.0 {
-        CODE_FILE => Message::Docs(super::Msg::PickFile(false)),
-        MEDIA_FILE => Message::Docs(super::Msg::PickFile(true)),
-        _ => emsg(Msg::Insert(c.1)),
-    })
-    .placeholder("+ Insert")
-    .text_size(ts(13.0))
-    .padding([4, 8])
-    .width(120);
-    container(
-        row![
-            style,
-            tool(text("B").font(SEMIBOLD).size(ts(14.0)).into(), Style::Bold),
-            tool(text("I").font(italic).size(ts(14.0)).into(), Style::Italic),
-            tool(text("</>").font(MONO).size(ts(12.0)).into(), Style::Code),
-            insert,
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
-    )
-    .padding([4, 6])
-    .style(|_| container::Style { background: Some(tok().panel.into()), border: Border { color: tok().line, width: 1.0, radius: 8.0.into() }, ..Default::default() })
+    row![
+        menus::dropdown(app, MenuId::DocStyle, name.into(), icon, color, ts(160.0)),
+        tool(text("B").font(SEMIBOLD).size(ts(14.0)).into(), Style::Bold),
+        tool(text("I").font(italic).size(ts(14.0)).into(), Style::Italic),
+        tool(text("</>").font(MONO).size(ts(12.0)).into(), Style::Code),
+        menus::dropdown(app, MenuId::DocInsert, "Insert".into(), "plus", tok().accent, ts(130.0)),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .wrap()
     .into()
 }
 
 /// The menu a lone `/` opens: pick what the block becomes.
 pub fn slash_menu<'a>(i: usize) -> Element<'a, Message> {
-    let mut col = column![].spacing(1);
-    for c in choices() {
-        col = col.push(button(text(c.0).size(ts(13.0))).width(200).padding([4, 10]).style(theme::button_ghost).on_press(emsg(Msg::SetKind(i, c.1))));
+    let mut col = column![].spacing(6).width(ts(200.0));
+    for (n, c) in choices().into_iter().enumerate() {
+        let (icon, color) = look(&c.1);
+        col = col.push(strip(Strip::new(c.0, Badge::new(icon, color), Some(emsg(Msg::SetKind(i, c.1)))), false, n));
     }
-    container(col)
-        .padding(4)
-        .style(|_| container::Style { background: Some(tok().panel.into()), border: Border { color: alpha(tok().accent, 0.5), width: 1.0, radius: 8.0.into() }, ..Default::default() })
-        .into()
+    col.into()
 }

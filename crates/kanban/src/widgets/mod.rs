@@ -1,4 +1,9 @@
 pub mod color_picker;
-pub mod icon_picker;
-pub mod split;
+pub mod controls;
+pub mod fx;
 pub mod hold_scroll;
+pub mod icon_picker;
+pub mod live;
+pub mod popup;
+pub mod scroll;
+pub mod split;

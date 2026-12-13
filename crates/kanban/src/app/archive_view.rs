@@ -1,7 +1,9 @@
 //! The Archive tab: archived cards, newest first, searchable, with Restore and Delete forever.
 use super::{App, Message};
 use crate::theme::{self, tok, SOFT, resolve, ts};
-use iced::widget::{button, column, container, row, scrollable, text};
+use crate::widgets::controls::action;
+use crate::widgets::scroll::scroll;
+use iced::widget::{column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Padding};
 use kanban_core::model::ArchivedCard;
 use kanban_core::ops::Op;
@@ -59,16 +61,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let actions: Element<'_, Message> = if app.purge_ask.as_deref() == Some(id.as_str()) {
             row![
                 text("Delete forever? This can't be undone.").size(ts(12.0)).color(resolve("red")),
-                button(text("Delete").size(ts(12.0))).padding([4, 10]).style(theme::chip(resolve("red"), true)).on_press(msg(Msg::Purge(id.clone()))),
-                button(text("Cancel").size(ts(12.0))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::CancelPurge)),
+                action("trash-2", "Delete").danger().done("Deleted").on_press(msg(Msg::Purge(id.clone()))),
+                action("x", "Cancel").on_press(msg(Msg::CancelPurge)),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .into()
         } else {
             row![
-                button(text("Restore").size(ts(12.0))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::Restore(id.clone()))),
-                button(text("Delete forever").size(ts(12.0)).color(resolve("red"))).padding([4, 10]).style(theme::button_ghost).on_press(msg(Msg::AskPurge(id.clone()))),
+                action("archive-restore", "Restore").done("Restored").on_press(msg(Msg::Restore(id.clone()))),
+                action("trash-2", "Delete forever").danger().on_press(msg(Msg::AskPurge(id.clone()))),
             ]
             .spacing(4)
             .into()
@@ -79,9 +81,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(3);
         let line = crate::widgets::split::split(info, actions, 10.0);
-        col = col.push(container(line).padding([10, 12]).style(theme::dialog));
+        col = col.push(container(line).padding([11, 14]).style(|_| theme::card_style(None, false, 0.0, 0.0)));
     }
-    scrollable(col).auto_scroll(true).height(Fill).into()
+    scroll(scrollable(col).auto_scroll(true).height(Fill))
 }
 
 #[cfg(test)]

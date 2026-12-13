@@ -301,8 +301,7 @@ impl App {
                     return Task::none();
                 }
                 self.tab = BoardTab::Docs;
-                self.filter_open = false;
-                self.layout_open = false;
+                self.menu = None;
                 self.open_doc(&title);
             }
             Msg::New => {

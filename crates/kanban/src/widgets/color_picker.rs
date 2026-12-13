@@ -1,7 +1,9 @@
-//! The color picker dialog: palette, recent colors, a saturation/brightness square, a hue strip and hex input.
+//! The color half of the picker: ready and recent colors, and your own color (square, hue bar, code) behind a plus.
+//! Choices apply at once; dragging shows live and saves when the mouse is let go.
 use crate::app::Message;
 use crate::color::{hsv_to_rgb, parse_hex, rgb_to_hsv, to_hex};
-use crate::theme::{self, tok, SEMIBOLD, resolve, ts};
+use crate::theme::{self, tok, resolve, ts};
+use super::controls::{action, heading, round_in, well};
 use iced::widget::canvas::{self, Fill, Frame, Geometry, Gradient, Path, Stroke, gradient};
 use iced::widget::{Space, button, column, container, row, text, text_input};
 use iced::{Alignment, Color, Element, Fill as FillLen, Point, Rectangle, Renderer, Size, Theme, mouse};
@@ -15,6 +17,10 @@ pub struct State {
     pub hex_input: String,
     /// Set when a palette swatch was picked: the color is stored by name.
     pub palette: Option<&'static str>,
+    /// The square, hue bar and code are showing.
+    pub own: bool,
+    /// What is saved now.
+    pub saved: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -25,9 +31,10 @@ pub enum Msg {
     SvDrag(f32, f32),
     Hue(f32),
     Hex(String),
-    Apply,
+    /// The mouse was let go in the square or hue bar, or Enter pressed in the code.
+    Commit,
+    Own,
     Clear,
-    Cancel,
 }
 
 fn rgb_of(c: Color) -> [u8; 3] {
@@ -43,7 +50,7 @@ impl State {
             _ => rgb_of(tok().accent),
         };
         let (hue, sat, val) = rgb_to_hsv(rgb);
-        State { hue, sat, val, hex_input: to_hex(rgb), palette }
+        State { hue, sat, val, hex_input: to_hex(rgb), palette, own: palette.is_none() && current.is_some(), saved: current.map(str::to_string) }
     }
 
     /// The color to store, or `None` while the hex text isn't a color.
@@ -63,7 +70,7 @@ impl State {
         (self.hue, self.sat, self.val) = rgb_to_hsv(rgb);
     }
 
-    /// Handles the in-dialog messages; Apply, Clear and Cancel belong to the app.
+    /// Handles the in-dialog messages; saving belongs to the app.
     pub fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Palette(p) => {
@@ -86,7 +93,8 @@ impl State {
                 self.hue = h.clamp(0.0, 360.0);
                 self.set_hsv();
             }
-            Msg::Apply | Msg::Clear | Msg::Cancel => {}
+            Msg::Own => self.own = !self.own,
+            Msg::Commit | Msg::Clear => {}
         }
     }
 }
@@ -96,47 +104,37 @@ fn msg(m: Msg) -> Message {
 }
 
 fn swatch(c: Color, on: bool, m: Msg) -> Element<'static, Message> {
-    button(Space::new().width(20).height(20)).padding(0).style(theme::swatch(c, on)).on_press(msg(m)).into()
+    button(Space::new().width(26).height(26)).padding(0).style(theme::swatch(c, on)).on_press(msg(m)).into()
 }
 
-/// `clearable`: offer "No color" (cards only).
-pub fn view<'a>(s: &'a State, recent: &'a [String], clearable: bool) -> Element<'a, Message> {
-    let mut pal = row![].spacing(7);
+/// `clearable`: offer "No color" (cards), or the theme's own color (the accent).
+pub fn view<'a>(s: &'a State, recent: &'a [String], clearable: Option<&'a str>) -> Element<'a, Message> {
+    let saved = s.saved.as_deref();
+    let mut ready = row![].spacing(9);
     for p in PALETTE {
-        pal = pal.push(swatch(resolve(p), s.palette == Some(p), Msg::Palette(p)));
+        ready = ready.push(swatch(resolve(p), saved == Some(p), Msg::Palette(p)));
     }
-    let mut body = column![text("Color").size(ts(15.0)).font(SEMIBOLD), pal].spacing(12);
-    if !recent.is_empty() {
-        let mut r = row![].spacing(7);
-        for hex in recent {
-            let on = s.palette.is_none() && parse_hex(&s.hex_input).map(to_hex).as_ref() == Some(hex);
-            r = r.push(swatch(resolve(hex), on, Msg::Recent(hex.clone())));
+    let mut body = column![heading("Color"), ready.wrap().vertical_spacing(9)].spacing(10);
+    let mut own = row![round_in(if s.own { "minus" } else { "plus" }, tok().text, 28.0, Some(msg(Msg::Own)))].spacing(9).align_y(Alignment::Center);
+    for hex in recent {
+        own = own.push(swatch(resolve(hex), saved == Some(hex), Msg::Recent(hex.clone())));
+    }
+    body = body.push(heading("Your own")).push(own.wrap().vertical_spacing(9));
+    if s.own {
+        body = body.push(canvas(SvSquare { hue: s.hue, sat: s.sat, val: s.val }).width(FillLen).height(140));
+        body = body.push(canvas(HueStrip { hue: s.hue }).width(FillLen).height(14));
+        let preview = s.value().map_or(tok().muted, |v| resolve(&v));
+        let code = well(text_input("#rrggbb", &s.hex_input).on_input(|v| msg(Msg::Hex(v))).on_submit(msg(Msg::Commit)).size(ts(13.0)).padding([8, 12]).style(theme::text_input_style), s.value().is_none());
+        let mut hex_row = row![container(Space::new().width(30).height(30)).style(theme::fill(preview, 10.0)), code].spacing(10).align_y(Alignment::Center);
+        if s.value().is_none() {
+            hex_row = hex_row.push(text("Not a color").size(ts(12.0)).color(resolve("red")));
         }
-        body = body.push(column![text("RECENT").size(ts(11.0)).font(SEMIBOLD).color(tok().muted), r].spacing(6));
+        body = body.push(hex_row);
     }
-    body = body.push(canvas(SvSquare { hue: s.hue, sat: s.sat, val: s.val }).width(FillLen).height(160));
-    body = body.push(canvas(HueStrip { hue: s.hue }).width(FillLen).height(14));
-
-    let preview = s.value().map_or(tok().muted, |v| resolve(&v));
-    let mut hex_row = row![
-        container(Space::new().width(28).height(28)).style(theme::fill(preview, 7.0)),
-        text_input("#rrggbb", &s.hex_input).on_input(|v| msg(Msg::Hex(v))).on_submit(msg(Msg::Apply)).size(ts(13.0)).padding([5, 8]).style(theme::text_input_style),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-    if s.value().is_none() {
-        hex_row = hex_row.push(text("Not a color").size(ts(12.0)).color(resolve("red")));
+    if let Some(none) = clearable {
+        body = body.push(action("ban", none).on_press_maybe(saved.is_some().then(|| msg(Msg::Clear))));
     }
-    body = body.push(hex_row);
-
-    let mut actions = row![].spacing(8).align_y(Alignment::Center);
-    if clearable {
-        actions = actions.push(button(text("No color").size(ts(13.0))).style(theme::button_ghost).on_press(msg(Msg::Clear)));
-    }
-    actions = actions.push(Space::new().width(FillLen));
-    actions = actions.push(button(text("Cancel").size(ts(13.0))).style(theme::button_ghost).on_press(msg(Msg::Cancel)));
-    actions = actions.push(button(text("Apply").size(ts(13.0))).style(theme::button_primary).padding([6, 16]).on_press_maybe(s.value().map(|_| msg(Msg::Apply))));
-    body.push(actions).padding(20).width(300).into()
+    body.width(262).into()
 }
 
 fn canvas<P: canvas::Program<Message>>(p: P) -> canvas::Canvas<P, Message> {
@@ -155,7 +153,7 @@ fn drag_update(dragging: &mut bool, event: &iced::Event, bounds: Rectangle, curs
         iced::Event::Mouse(mouse::Event::CursorMoved { position }) if *dragging => Some(canvas::Action::publish(at(*position)).and_capture()),
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if *dragging => {
             *dragging = false;
-            Some(canvas::Action::capture())
+            Some(canvas::Action::publish(msg(Msg::Commit)).and_capture())
         }
         _ => None,
     }
@@ -232,7 +230,7 @@ impl canvas::Program<Message> for HueStrip {
 mod tests {
     use super::*;
     use crate::app::tests::{add_card, board, test_app};
-    use crate::app::{ColorTarget, Message, Modal};
+    use crate::app::{Message, Modal, PickTarget};
 
     fn col(app: &crate::app::App) -> String {
         board(app).columns[0].id.clone()
@@ -252,38 +250,74 @@ mod tests {
         assert_eq!(s.hex_input, "#ff0000");
     }
 
-    #[test]
-    fn invalid_hex_sends_nothing() {
-        let (_d, mut app) = test_app();
-        let id = col(&app);
-        let before = board(&app).columns[0].color.clone();
-        let toasts = app.toasts.items.len();
-        let _ = app.update(Message::OpenColorPicker(ColorTarget::Column(id)));
-        let _ = app.update(Message::Color(Msg::Hex("#12".into())));
-        let _ = app.update(Message::Color(Msg::Apply));
-        assert_eq!(board(&app).columns[0].color, before);
-        assert_eq!(app.toasts.items.len(), toasts);
-        assert!(matches!(app.modal, Modal::ColorPicker { .. }));
+    fn open(app: &mut crate::app::App) {
+        let id = col(app);
+        let _ = app.update(Message::OpenPicker(PickTarget::Column(id)));
+    }
+    fn send(app: &mut crate::app::App, m: Msg) {
+        let _ = app.update(Message::Color(m));
     }
 
     #[test]
-    fn palette_pick_applies_name() {
+    fn invalid_hex_saves_nothing() {
         let (_d, mut app) = test_app();
-        let id = col(&app);
-        let _ = app.update(Message::OpenColorPicker(ColorTarget::Column(id)));
-        let _ = app.update(Message::Color(Msg::Palette("pink")));
-        let _ = app.update(Message::Color(Msg::Apply));
+        let before = board(&app).columns[0].color.clone();
+        let toasts = app.toasts.items.len();
+        open(&mut app);
+        send(&mut app, Msg::Hex("#12".into()));
+        send(&mut app, Msg::Commit);
+        assert_eq!(board(&app).columns[0].color, before);
+        assert_eq!(app.toasts.items.len(), toasts);
+        assert!(matches!(app.modal, Modal::Picker { .. }));
+    }
+
+    #[test]
+    fn a_ready_color_applies_at_once_by_name() {
+        let (_d, mut app) = test_app();
+        open(&mut app);
+        send(&mut app, Msg::Palette("pink"));
         assert_eq!(board(&app).columns[0].color, "pink");
-        assert!(matches!(app.modal, Modal::None));
+        assert!(matches!(app.modal, Modal::Picker { .. }), "stays open for the icon");
+        let n = app.toasts.items.len();
+        send(&mut app, Msg::Palette("pink"));
+        assert_eq!(app.toasts.items.len(), n, "the same color again changes nothing");
+    }
+
+    #[test]
+    fn dragging_shows_live_and_saves_once() {
+        let (_d, mut app) = test_app();
+        open(&mut app);
+        let (id, entries) = (app.current.clone().unwrap(), app.log.len());
+        let saved = |app: &crate::app::App| app.store.load_board(&id).unwrap().board.columns[0].color.clone();
+        let before = saved(&app);
+        send(&mut app, Msg::Hue(0.0));
+        for x in [0.2, 0.6, 1.0] {
+            send(&mut app, Msg::SvDrag(x, 1.0));
+        }
+        assert_eq!(board(&app).columns[0].color, "#ff0000", "shown live");
+        assert_eq!(saved(&app), before);
+        send(&mut app, Msg::Commit);
+        assert_eq!(saved(&app), "#ff0000");
+        assert_eq!(app.log.len(), entries + 1);
+        assert_eq!(app.prefs.recent_colors, ["#ff0000"]);
+    }
+
+    #[test]
+    fn closing_mid_drag_puts_the_color_back() {
+        let (_d, mut app) = test_app();
+        let before = board(&app).columns[0].color.clone();
+        open(&mut app);
+        send(&mut app, Msg::SvDrag(1.0, 1.0));
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
+        assert_eq!(board(&app).columns[0].color, before);
     }
 
     #[test]
     fn custom_hex_is_remembered() {
         let (d, mut app) = test_app();
-        let id = col(&app);
-        let _ = app.update(Message::OpenColorPicker(ColorTarget::Column(id)));
-        let _ = app.update(Message::Color(Msg::Hex("ABCDEF".into())));
-        let _ = app.update(Message::Color(Msg::Apply));
+        open(&mut app);
+        send(&mut app, Msg::Hex("ABCDEF".into()));
+        send(&mut app, Msg::Commit);
         assert_eq!(board(&app).columns[0].color, "#abcdef");
         assert_eq!(app.prefs.recent_colors[0], "#abcdef");
         assert_eq!(crate::prefs::Prefs::load(d.path()).recent_colors[0], "#abcdef");
@@ -295,24 +329,14 @@ mod tests {
         let id = add_card(&mut app, 0, "a");
         app.open_card(id.clone());
         let _ = app.update(Message::Card(crate::app::card_editor::Msg::Title("T2".into())));
-        let _ = app.update(Message::OpenColorPicker(ColorTarget::Card(id)));
-        let _ = app.update(Message::Color(Msg::Hex("#112233".into())));
-        let _ = app.update(Message::Color(Msg::Apply));
+        let _ = app.update(Message::OpenPicker(PickTarget::Card(id)));
+        let _ = app.view();
+        send(&mut app, Msg::Hex("#112233".into()));
+        send(&mut app, Msg::Commit);
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         let Modal::CardEditor(s) = &app.modal else { panic!("back in the editor") };
         assert_eq!(s.draft.color.as_deref(), Some("#112233"));
         assert_eq!(s.draft.title, "T2");
         assert_eq!(board(&app).columns[0].cards[0].color, None, "not saved until Save");
-        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
-    }
-
-    #[test]
-    fn cancel_from_card_editor_keeps_editor() {
-        let (_d, mut app) = test_app();
-        let id = add_card(&mut app, 0, "a");
-        app.open_card(id.clone());
-        let _ = app.update(Message::OpenColorPicker(ColorTarget::Card(id)));
-        let _ = app.view();
-        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
-        assert!(matches!(app.modal, Modal::CardEditor(_)));
     }
 }

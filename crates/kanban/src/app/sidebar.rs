@@ -57,9 +57,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .on_input(Message::EditChanged)
                 .on_submit(Message::CommitEdit)
                 .size(ts(13.0))
-                .padding([5, 8])
+                .padding([8, 12])
                 .style(theme::text_input_style);
-            list = list.push(container(input).padding(Padding::ZERO.bottom(ROW_GAP)));
+            list = list.push(container(crate::widgets::controls::well(input, false)).padding(Padding::ZERO.bottom(ROW_GAP)));
             continue;
         }
         let row_box: Element<'_, Message> = if dragged == Some(id.as_str()) {
@@ -78,7 +78,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .on_press(Message::Drag(DragEvent::Press(Item::Board { id: id.clone(), from_idx: i })))
             .on_release(Message::Drag(DragEvent::Release))
             .on_double_click(Message::StartEdit(Editing::BoardName { board_id: id.clone(), value: name.clone() }))
-            .on_right_press(Message::Context(Some(super::context_menu::Target::Board(id.clone()))))
+            .on_right_press(Message::Context(super::menus::Target::Board(id.clone())))
             .on_enter(Message::Hover(id.clone()))
             .on_exit(Message::Unhover(id.clone()))
             .interaction(mouse::Interaction::Pointer);
@@ -95,7 +95,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let dot = if label == CONNECTED { tok().accent } else { tok().muted };
     let pill = row![container(Space::new().width(7).height(7)).style(theme::dot(dot)), text(label).size(ts(12.0))].spacing(8).align_y(Alignment::Center);
     let prefs = button(icons::ui("sliders-horizontal", 15.0, SOFT)).padding([6, 8]).style(theme::button_ghost).on_press(Message::OpenPrefs);
-    let pill = button(pill).padding([6, 12]).style(theme::chip(tok().accent, label == CONNECTED)).on_press(Message::OpenConnect);
+    let pill = button(pill).padding([6, 12]).style(theme::choice(tok().accent, label == CONNECTED)).on_press(Message::OpenConnect);
     list = list.push(row![pill, Space::new().width(Fill), prefs].align_y(Alignment::Center));
     container(list).width(WIDTH).height(Fill).padding([18, 12]).style(theme::sidebar).into()
 }
