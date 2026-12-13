@@ -1,7 +1,7 @@
 //! The Archive tab: archived cards, newest first, searchable, with Restore and Delete forever.
 use super::{App, Message};
 use crate::theme::{self, tok, SOFT, resolve, ts};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Padding};
 use kanban_core::model::ArchivedCard;
 use kanban_core::ops::Op;
@@ -77,9 +77,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             super::board_view::highlighted(app, &a.card.title, 14.0, theme::MEDIUM, tok().text),
             text(format!("from {} · archived {}", a.from_column_name, super::card_editor::ago(a.archived_at))).size(ts(12.0)).color(SOFT),
         ]
-        .spacing(3)
-        .width(Fill);
-        let line = row![info, actions, Space::new().width(4)].spacing(10).align_y(Alignment::Center);
+        .spacing(3);
+        let line = crate::widgets::split::split(info, actions, 10.0);
         col = col.push(container(line).padding([10, 12]).style(theme::dialog));
     }
     scrollable(col).height(Fill).into()

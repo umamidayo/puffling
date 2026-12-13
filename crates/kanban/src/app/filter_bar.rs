@@ -68,11 +68,7 @@ impl App {
 pub fn button_view(app: &App) -> Element<'_, Message> {
     let n = active_count(&app.filter);
     let label = if n == 0 { "Filter".to_string() } else { format!("Filter · {n}") };
-    button(text(label).size(ts(13.0)))
-        .padding([5, 10])
-        .style(theme::chip(tok().accent, app.filter_open || n > 0))
-        .on_press(msg(Msg::Toggle))
-        .into()
+    super::board_view::tool(app, "funnel", label, Some(app.filter_open || n > 0), msg(Msg::Toggle))
 }
 
 fn chip<'a>(label: String, color: iced::Color, on: bool, m: Msg) -> Element<'a, Message> {
@@ -112,7 +108,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         group("Priority", &s.priorities, "No priority", &f.priorities, Msg::Priority),
         group("Type", &s.types, "No type", &f.types, Msg::Type),
         group("Tag", &s.tags, "No tag", &f.tags, Msg::Tag),
-        row![text("Due").size(ts(12.0)).color(SOFT).width(80), due].align_y(Alignment::Center),
+        row![text("Due").size(ts(12.0)).color(SOFT).width(80), due.wrap()].align_y(Alignment::Center),
         row![
             text("Claude").size(ts(12.0)).color(SOFT).width(80),
             chip("Touched by Claude".into(), tok().accent, f.touched_by_claude, Msg::Claude),

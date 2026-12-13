@@ -22,8 +22,8 @@ pub enum Msg {
     ToggleMaximize,
     Minimize,
     Close,
-    /// The window was resized: ask whether it is maximized now.
-    Resized,
+    /// The window opened or was resized (its new size): ask whether it is maximized now.
+    Resized(iced::Size),
     Maximized(bool),
 }
 
@@ -34,7 +34,7 @@ pub fn task(msg: Msg) -> Task<Message> {
         Msg::ToggleMaximize => window::latest().and_then(window::toggle_maximize),
         Msg::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
         Msg::Close => iced::exit(),
-        Msg::Resized => window::latest().and_then(window::is_maximized).map(|m| Message::Window(Msg::Maximized(m))),
+        Msg::Resized(_) => window::latest().and_then(window::is_maximized).map(|m| Message::Window(Msg::Maximized(m))),
         Msg::Maximized(_) => Task::none(),
     }
 }
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn window_controls_issue_tasks() {
         let (_d, mut app) = test_app();
-        for m in [Msg::Opened(window::Id::unique()), Msg::Minimize, Msg::ToggleMaximize, Msg::Close, Msg::Resized] {
+        for m in [Msg::Opened(window::Id::unique()), Msg::Minimize, Msg::ToggleMaximize, Msg::Close, Msg::Resized(iced::Size::new(640.0, 480.0))] {
             assert!(app.update(Message::Window(m)).units() > 0, "{m:?}");
         }
     }

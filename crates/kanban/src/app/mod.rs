@@ -8,6 +8,7 @@ pub mod docs;
 pub mod card_editor;
 pub mod connect;
 pub mod filter_bar;
+pub mod fit;
 pub mod context_menu;
 pub mod drag;
 pub mod keys;
@@ -133,6 +134,10 @@ pub struct App {
     /// The column whose ⋯ menu is open, and its WIP limit text.
     pub column_menu: Option<String>,
     pub wip_text: String,
+    /// The window's size; the layout follows it (`fit`).
+    pub size: iced::Size,
+    /// The sidebar is open over the board (narrow windows only).
+    pub sidebar_open: bool,
     /// The window is maximized (title bar shows "restore", resize edges hide).
     pub maximized: bool,
     /// The open right-click menu and where it opened.
@@ -229,6 +234,8 @@ pub enum Message {
     /// A Layout menu choice (undoable, saved with the board).
     SetLayout(kanban_core::model::Layout),
     LayoutMenu(bool),
+    /// Shows or hides the sidebar in a narrow window.
+    Sidebar(bool),
     ToggleLane(Option<String>),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
@@ -312,6 +319,8 @@ impl App {
             prefs,
             column_menu: None,
             wip_text: String::new(),
+            size: fit::DEFAULT,
+            sidebar_open: false,
             maximized: false,
             context: None,
             last_entry: None,
@@ -393,6 +402,7 @@ impl App {
                 self.set_ctx(ctx);
                 self.last_entry = self.newest_entry(&id);
                 self.current = Some(id);
+                self.sidebar_open = false;
                 self.selected = None;
                 self.editing = Editing::None;
                 self.filter = Default::default();
@@ -1120,17 +1130,19 @@ impl App {
 
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
         let b = &self.ctx.as_ref()?.board;
+        // Scrolls when the window is too low for all of it.
+        let low = |e| iced::widget::scrollable(e).id("dialog-scroll");
         let dialog = match &self.modal {
             Modal::None => return None,
             Modal::CardEditor(s) => container(card_editor::view(s, b, self.card(&s.card_id))).width(760).height(Fill).max_height(760.0),
-            Modal::ColorPicker { target, picker, .. } => container(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_)))),
-            Modal::IconPicker { picker, .. } => container(icon_picker::view(picker, self.store.data_dir())),
+            Modal::ColorPicker { target, picker, .. } => container(low(color_picker::view(picker, &self.prefs.recent_colors, matches!(target, ColorTarget::Card(_))))),
+            Modal::IconPicker { picker, .. } => container(low(icon_picker::view(picker, self.store.data_dir()))),
             Modal::Settings(s) => container(settings::view(self, s, b)).max_height(720.0),
             Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
-            Modal::Preferences(s) => container(preferences::view(self, s)),
+            Modal::Preferences(s) => container(low(preferences::view(self, s))),
         };
         let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
-        Some(stack![scrim, center(opaque(dialog.style(theme::dialog))).padding(30)].into())
+        Some(stack![scrim, center(opaque(dialog.style(theme::dialog).id("dialog"))).padding(if self.narrow() { 12 } else { 30 })].into())
     }
 
     /// A text field has the keyboard: inline edits, and the column menu's WIP field
@@ -1275,6 +1287,8 @@ impl App {
                     self.context = None;
                 } else if !matches!(self.modal, Modal::None) {
                     self.close_modal();
+                } else if self.sidebar_open {
+                    self.sidebar_open = false;
                 } else if self.column_menu.is_some() {
                     self.column_menu = None;
                 } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some() || e.slash.is_some()) {
@@ -1466,6 +1480,12 @@ impl App {
                 self.run_op(Op::ArchiveCard { card_id });
             }
             Message::Window(titlebar::Msg::Maximized(m)) => self.maximized = m,
+            Message::Window(m @ titlebar::Msg::Resized(size)) => {
+                self.size = size;
+                self.sidebar_open &= self.narrow();
+                return titlebar::task(m);
+            }
+            Message::Sidebar(open) => self.sidebar_open = open,
             Message::Window(titlebar::Msg::Close) => {
                 if self.leave_doc() {
                     return titlebar::task(titlebar::Msg::Close);
@@ -1535,7 +1555,7 @@ impl App {
             {
                 Some(Message::RawKey(key, modifiers))
             }
-            Event::Window(window::Event::Resized(_)) => Some(Message::Window(titlebar::Msg::Resized)),
+            Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Message::Window(titlebar::Msg::Resized(size))),
             Event::Window(window::Event::Focused) => Some(Message::Alerts(alerts::Msg::Focus(true))),
             Event::Window(window::Event::Unfocused) => Some(Message::Alerts(alerts::Msg::Focus(false))),
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
@@ -1575,9 +1595,19 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let main = row![sidebar::view(self), container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)]
-            .push(activity_panel::view(self));
+        // Both sides keep their place in the row when they move over the board: the search box in between keeps its focus.
+        let side = if self.narrow() { Space::new().into() } else { sidebar::view(self) };
+        let (beside, over) = if self.activity_over() { (None, activity_panel::view(self)) } else { (activity_panel::view(self), None) };
+        let main = row![side, container(board_view::view(self)).width(Fill).height(Fill).style(theme::main_area)].push(beside);
         let mut layers = stack![column![titlebar::view(self.maximized), main]];
+        let below_title = |e| column![Space::new().height(titlebar::HEIGHT), e];
+        if let Some(panel) = over {
+            layers = layers.push(below_title(container(opaque(panel)).align_right(Fill)));
+        }
+        if self.drawer() {
+            let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::Sidebar(false));
+            layers = layers.push(below_title(container(stack![scrim, opaque(sidebar::view(self))])));
+        }
         if let Some(modal) = self.modal_layer() {
             layers = layers.push(modal);
         }

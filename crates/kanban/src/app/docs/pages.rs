@@ -113,5 +113,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         None => container(text("Pick or create a page").size(ts(13.0)).color(tok().muted)).padding(24).into(),
     };
+    if app.docs_stacked() {
+        let list = container(scrollable(container(list).padding(Padding::ZERO.right(18))).width(Fill)).max_height(150);
+        return column![list, page].spacing(14).height(Fill).into();
+    }
     row![container(scrollable(list)).width(230), page].spacing(18).height(Fill).into()
 }

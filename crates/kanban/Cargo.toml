@@ -23,6 +23,7 @@ notify-debouncer-mini = "0.8.0"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac"] }
 
 [dev-dependencies]
+iced_test = "=0.14.0"
 tempfile = "3.27.0"
 
 [target.'cfg(windows)'.dependencies]

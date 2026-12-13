@@ -365,7 +365,7 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         text("Theme").size(ts(13.0)),
         themes,
         label("Accent color", "Buttons, highlights and selection. The first swatch is the theme's own."),
-        accents,
+        accents.wrap(),
         row![label("Text size", ""), sizes].align_y(Alignment::Center),
         row![
             label("Animations", "Card slides, fades and glows"),

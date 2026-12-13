@@ -2,6 +2,7 @@
 use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, BoardTab, Editing, Message};
 use crate::icons;
+use crate::widgets::split::split;
 use crate::theme::{self, CARD_WIDTH, MEDIUM, tok, SEMIBOLD, SOFT, mix, resolve, ts};
 use iced::widget::{Space, button, column, container, mouse_area, pick_list, row, scrollable, sensor, text, text_input, tooltip};
 use iced::{Alignment, Color, Element, Fill, Padding, mouse};
@@ -134,16 +135,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let icon = icons::view(b.icon.as_deref(), dir, 20.0, tok().text).unwrap_or_else(|| icons::ui("image-plus", 18.0, tok().muted));
     let icon = button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenIconPicker(super::IconTarget::Board(b.id.clone())));
-    let settings = button(row![icons::ui("sliders-horizontal", 14.0, SOFT), text("Settings").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
-        .padding([5, 10])
-        .style(theme::button_ghost)
-        .on_press(Message::OpenSettings);
+    let settings = tool(app, "sliders-horizontal", "Settings".into(), None, Message::OpenSettings);
     let search = text_input("Search cards", app.filter.text.as_deref().unwrap_or(""))
         .id(SEARCH_ID)
         .on_input(Message::SearchChanged)
         .size(ts(13.0))
         .padding([5, 8])
-        .width(220)
+        .width(if app.size.width < 560.0 { 140 } else { 220 })
         .style(theme::text_input_style);
     let tab = |t: BoardTab, label: String| {
         button(text(label).size(ts(13.0))).padding([4, 12]).style(theme::chip(tok().accent, app.tab == t)).on_press(Message::Tab(t))
@@ -154,25 +152,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
         tab(BoardTab::Docs, format!("Docs ({})", app.docs.pages.len())),
     ]
     .spacing(6);
-    let mut top = row![icon, text(&b.name).size(ts(19.0)).font(SEMIBOLD), tabs, Space::new().width(Fill)].spacing(8).align_y(Alignment::Center);
+    let tabs = container(tabs).id("tabs");
+    let mut left = row![].spacing(8).align_y(Alignment::Center);
+    if app.narrow() {
+        left = left.push(container(button(icons::ui("menu", 18.0, SOFT)).padding(4).style(theme::button_ghost).on_press(Message::Sidebar(true))).id("menu"));
+    }
+    left = left.push(icon).push(text(&b.name).size(ts(19.0)).font(SEMIBOLD)).push(tabs);
+    let mut top = row![].spacing(8).align_y(Alignment::Center);
     let on_board = app.tab == BoardTab::Board;
-    // Always present (empty when off): inserting it on the first keystroke would shift the search
-    // box to a new slot in the widget tree and drop its focus.
     let count = if on_board && app.filter.is_active() {
         let (shown, total) = shown_counts(app);
         format!("Showing {shown} of {total}")
     } else {
         String::new()
     };
-    top = top.push(text(count).size(ts(12.0)).color(tok().muted));
+    left = left.push(text(count).size(ts(12.0)).color(tok().muted));
     if on_board {
-        top = top.push(lanes_picker(b)).push(layout_button(app)).push(super::filter_bar::button_view(app));
+        top = top.push(container(lanes_picker(b)).id("tool-lanes")).push(container(layout_button(app)).id("tool-layout")).push(container(super::filter_bar::button_view(app)).id("tool-filter"));
     }
-    let activity = button(row![icons::ui("activity", 14.0, SOFT), text("Activity").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
-        .padding([5, 10])
-        .style(theme::chip(tok().accent, app.activity_open))
-        .on_press(Message::Activity(super::activity_panel::Msg::Toggle));
-    let top = top.push(search).push(activity).push(settings);
+    let activity = tool(app, "activity", "Activity".into(), Some(app.activity_open), Message::Activity(super::activity_panel::Msg::Toggle));
+    let top = top.push(container(search).id("tool-search")).push(container(activity).id("tool-activity")).push(container(settings).id("tool-settings"));
+    let top = container(split(left.wrap(), top.wrap(), 8.0)).padding(Padding::ZERO.right(18));
     if !on_board {
         let body = if app.tab == BoardTab::Docs { super::docs::pages::view(app) } else { super::archive_view::view(app) };
         return column![top, body].spacing(14).padding(Padding::new(18.0).bottom(0).right(0)).into();
@@ -216,6 +216,12 @@ pub fn per_row(layout: &Layout) -> usize {
     usize::from(layout.per_row.clamp(2, 6))
 }
 
+/// `per_row`, or fewer when the window is too narrow for that many.
+pub fn rows_shown(app: &App, layout: &Layout) -> usize {
+    let fit = (app.main_width() - 28.0 + COL_GAP) / (card_width(layout.card_width) + COL_GAP);
+    per_row(layout).min((fit as usize).max(1))
+}
+
 /// The column index ranges of each row when `len` columns go `n` to a row.
 pub fn row_ranges(len: usize, n: usize) -> Vec<std::ops::Range<usize>> {
     (0..len).step_by(n.max(1)).map(|i| i..(i + n).min(len)).collect()
@@ -229,7 +235,7 @@ fn columns_row<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Inst
 /// The Rows arrangement: the same columns, `per_row` to a row. Gaps and hover use the real column index.
 fn columns_rows<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
     let mut rows = column![].spacing(16);
-    let ranges = row_ranges(b.columns.len(), per_row(&b.layout));
+    let ranges = row_ranges(b.columns.len(), rows_shown(app, &b.layout));
     if ranges.is_empty() {
         return columns_row(app, b, cw, dir, now);
     }
@@ -269,11 +275,25 @@ fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw:
 }
 
 pub fn layout_button(app: &App) -> Element<'_, Message> {
-    button(row![icons::ui("layout-grid", 14.0, SOFT), text("Layout").size(ts(13.0)).color(SOFT)].spacing(6).align_y(Alignment::Center))
-        .padding([5, 10])
-        .style(theme::chip(tok().accent, app.layout_open))
-        .on_press(Message::LayoutMenu(!app.layout_open))
-        .into()
+    tool(app, "layout-grid", "Layout".into(), Some(app.layout_open), Message::LayoutMenu(!app.layout_open))
+}
+
+/// A top bar button: icon and label, or only the icon (the label as a tooltip) when space is short.
+/// `on` draws it as a chip that can be lit.
+pub fn tool<'a>(app: &App, icon: &'static str, label: String, on: Option<bool>, press: Message) -> Element<'a, Message> {
+    let mut face = row![icons::ui(icon, 14.0, SOFT)].spacing(6).align_y(Alignment::Center);
+    if !app.compact_tools() {
+        face = face.push(text(label.clone()).size(ts(13.0)).color(SOFT));
+    }
+    let b = button(face.height(ts(13.0) * 1.3)).padding([5, 10]).on_press(press);
+    let b = match on {
+        Some(on) => b.style(theme::chip(tok().accent, on)),
+        None => b.style(theme::button_ghost),
+    };
+    if !app.compact_tools() {
+        return b.into();
+    }
+    tooltip(b, container(text(label).size(ts(12.0))).padding([4, 8]).style(theme::toast(false)), tooltip::Position::Bottom).into()
 }
 
 /// The ▦ Layout panel: arrangement, columns per row, card width and height (spec §7).
@@ -307,7 +327,7 @@ fn layout_menu(b: &Board) -> Element<'_, Message> {
     for (h, label) in [(CardHeight::Compact, "Compact"), (CardHeight::Comfortable, "Comfortable"), (CardHeight::Tall, "Tall")] {
         height = height.push(chip(label, l.card_height == h, Some(Layout { card_height: h, ..l })));
     }
-    let line = |name: &'static str, body: iced::widget::Row<'static, Message>| row![text(name).size(ts(12.0)).color(SOFT).width(110), body].align_y(Alignment::Center);
+    let line = |name: &'static str, body: iced::widget::Row<'static, Message>| row![text(name).size(ts(12.0)).color(SOFT).width(110), body.wrap()].align_y(Alignment::Center);
     container(column![line("Arrangement", arrange), line("Card width", width), line("Card height", height)].spacing(10))
         .padding(12)
         .style(theme::panel)

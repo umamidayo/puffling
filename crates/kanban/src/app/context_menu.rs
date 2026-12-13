@@ -3,7 +3,7 @@ use super::{App, ColorTarget, Editing, IconTarget, Message};
 use crate::icons;
 use crate::theme::{self, tok, resolve, ts};
 use iced::widget::{Space, button, column, container, mouse_area, pin, row, stack, text};
-use iced::{Alignment, Element, Fill, Point};
+use iced::{Alignment, Element, Fill, Point, Size};
 
 pub const WIDTH: f32 = 210.0;
 
@@ -68,10 +68,22 @@ pub fn items(app: &App, t: &Target) -> Vec<Item> {
     }
 }
 
+/// Rows are text plus padding; borders and the menu's own padding come on top.
+pub fn height(rows: usize) -> f32 {
+    rows as f32 * (ts(13.0) * 1.3 + 11.0) + 10.0
+}
+
+/// Where a menu of `rows` opened at `at` goes so it stays inside the window.
+pub fn place(at: Point, rows: usize, window: Size) -> Point {
+    Point::new(at.x.min(window.width - WIDTH).max(0.0), at.y.min(window.height - height(rows)).max(0.0))
+}
+
 /// The open menu at `at`, over a click-catcher that closes it.
 pub fn view<'a>(app: &'a App, t: &Target, at: Point) -> Element<'a, Message> {
     let mut list = column![].spacing(1);
-    for it in items(app, t) {
+    let items = items(app, t);
+    let at = place(at, items.len(), app.size);
+    for it in items {
         let color = match (&it.msg, it.danger) {
             (None, _) => tok().muted,
             (Some(_), true) => resolve("red"),
@@ -82,7 +94,6 @@ pub fn view<'a>(app: &'a App, t: &Target, at: Point) -> Element<'a, Message> {
     }
     let menu = container(list).padding(4).width(WIDTH).style(theme::lifted);
     let catcher = mouse_area(Space::new().width(Fill).height(Fill)).on_press(Message::Context(None)).on_right_press(Message::Context(None));
-    // shortcut: the menu isn't flipped near the window's right/bottom edge; track the window size if it clips.
     stack![catcher, pin(menu).x(at.x).y(at.y)].into()
 }
 
