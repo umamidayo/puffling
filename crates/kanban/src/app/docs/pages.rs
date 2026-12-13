@@ -86,7 +86,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 });
                 slot = container(bar).padding(Padding::ZERO.bottom(10)).into();
             }
-            let body = column![title, column![slot, editor::view(e)]].spacing(10).max_width(860);
+            let body = column![title, column![slot, editor::view(app, e)]].spacing(10).max_width(860);
             scrollable(container(body).padding(Padding::ZERO.right(18).bottom(24))).height(Fill).width(Fill).into()
         }
         None => container(text("Pick or create a page").size(ts(13.0)).color(tok().muted)).padding(24).into(),

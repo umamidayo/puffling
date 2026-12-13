@@ -1,18 +1,23 @@
 //! The Docs tab: the board's pages and the page editor.
 
+pub mod audio;
 pub mod editor;
+pub mod media_view;
 pub mod pages;
 pub mod spans;
 pub mod toolbar;
 
 use super::{App, BoardTab, Message, Modal};
 use crate::code::{self, Lang};
+use crate::media::{self, Loaded, Paste};
 use iced::Task;
 use kanban_core::model::Author;
-use kanban_core::markdown;
+use kanban_core::markdown::{self, Kind, MediaKind, embed_file, media_kind, youtube_id};
 use kanban_core::ops::Op;
 use kanban_core::ops::docs::{list_docs, read_doc};
-use std::path::PathBuf;
+use kanban_core::ops::files::{files_dir, list_files};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Typing is saved this long after it stops.
@@ -28,6 +33,26 @@ pub struct State {
     /// (page being renamed, the new name typed so far).
     pub rename: Option<(String, String)>,
     pub delete_ask: Option<String>,
+    /// The board's attachments, sorted.
+    pub files: Vec<String>,
+    /// Pictures, clips and thumbnails on the open page, by path. `None` while loading.
+    pub media: HashMap<PathBuf, Option<Loaded>>,
+}
+
+impl State {
+    /// Windows names ignore case.
+    pub fn has_file(&self, name: &str) -> bool {
+        self.files.iter().any(|f| f.eq_ignore_ascii_case(name))
+    }
+}
+
+fn thumb_path(docs_dir: &Path, id: &str) -> PathBuf {
+    files_dir(docs_dir).join(".thumbs").join(format!("{id}.jpg"))
+}
+
+/// Runs slow file work off the UI thread. `None` if it crashed.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
 }
 
 #[derive(Debug, Clone)]
@@ -48,11 +73,19 @@ pub enum Msg {
     ShowTheirs,
     /// Ctrl+Z / Ctrl+Y inside a page: one save back or forward.
     Undo(bool),
-    /// Insert → Code file, and the file picked for that page (by title).
-    PickFile,
+    /// Insert → Code file, or a media file (`true`), and the file picked for that page (by title).
+    PickFile(bool),
     FilePicked(String, Option<PathBuf>),
     /// A file dropped on the window.
     Dropped(PathBuf),
+    /// Ctrl+V with a picture or files on the clipboard.
+    PasteMedia(Paste),
+    /// A media file was copied into `dir` for the page `title`.
+    Imported { title: String, dir: PathBuf, result: Result<String, String> },
+    Loaded(PathBuf, Loaded),
+    /// Opens an attachment, or a YouTube link, outside the app.
+    OpenFile(String),
+    OpenLink(String),
 }
 
 fn msg(m: Msg) -> Message {
@@ -78,6 +111,11 @@ impl App {
     pub(super) fn refresh_docs(&mut self) {
         let Some(ctx) = &self.ctx else { return };
         self.docs.pages = list_docs(&ctx.docs_dir).unwrap_or_default();
+        self.docs.files = list_files(&ctx.docs_dir);
+        let dir = files_dir(&ctx.docs_dir);
+        // A file that's gone may come back different. Thumbnails aren't in the list and stay.
+        let d = &mut self.docs;
+        d.media.retain(|p, _| p.parent() != Some(&dir) || p.file_name().is_some_and(|n| d.files.iter().any(|f| f.eq_ignore_ascii_case(&n.to_string_lossy()))));
         let Some(open) = &mut self.docs.open else { return };
         let dirty = open.dirty_at.is_some();
         if !self.docs.pages.contains(&open.title) {
@@ -158,14 +196,60 @@ impl App {
 
     fn open_doc(&mut self, title: &str) {
         let Some(ctx) = &self.ctx else { return };
+        self.docs.media.clear();
         match read_doc(&ctx.docs_dir, title) {
             Ok(text) => self.docs.open = Some(editor::Editor::load(title, &text)),
             Err(e) => self.error(e),
         }
     }
 
-    /// Adds a text file to the open page as a named snippet.
-    fn add_file(&mut self, path: &std::path::Path) {
+    /// Starts loading what the open page shows and doesn't have yet.
+    pub(super) fn load_media(&mut self) -> Task<Message> {
+        let (BoardTab::Docs, Some(ctx), Some(open)) = (self.tab, &self.ctx, &self.docs.open) else { return Task::none() };
+        let mut tasks = Vec::new();
+        for b in &open.page.blocks {
+            let (path, load): (PathBuf, fn(&Path) -> Loaded) = match b.kind {
+                Kind::Embed => match embed_file(&b.text) {
+                    Some(f) if self.docs.has_file(f) && media_kind(f) != Some(MediaKind::Video) => (files_dir(&ctx.docs_dir).join(f), media::load),
+                    _ => continue,
+                },
+                Kind::YouTube => match youtube_id(&b.text) {
+                    Some(id) => (thumb_path(&ctx.docs_dir, id), media::thumbnail),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if !self.docs.media.contains_key(&path) {
+                self.docs.media.insert(path.clone(), None);
+                let from = path.clone();
+                tasks.push(Task::perform(blocking(move || load(&from)), move |l| {
+                    msg(Msg::Loaded(path.clone(), l.unwrap_or_else(|| Loaded::Broken("it's damaged".into()))))
+                }));
+            }
+        }
+        if tasks.is_empty() { Task::none() } else { Task::batch(tasks) }
+    }
+
+    /// Copies a media file into the board in the background; `Imported` then puts it on the page.
+    fn import(&self, copy: impl FnOnce(&Path) -> Result<String, String> + Send + 'static) -> Task<Message> {
+        let (Some(ctx), Some(open)) = (&self.ctx, &self.docs.open) else { return Task::none() };
+        let (title, dir) = (open.title.clone(), files_dir(&ctx.docs_dir));
+        let to = dir.clone();
+        Task::perform(blocking(move || copy(&to)), move |r| {
+            msg(Msg::Imported { title: title.clone(), dir: dir.clone(), result: r.unwrap_or_else(|| Err("Couldn't add that file: it's damaged".into())) })
+        })
+    }
+
+    /// Adds a file to the open page: media is copied into the board, text becomes a named snippet.
+    fn add_file(&mut self, path: PathBuf) -> Task<Message> {
+        if media_kind(&path.to_string_lossy()).is_some() {
+            return self.import(move |dir| media::import(&path, dir));
+        }
+        self.add_code_file(&path);
+        Task::none()
+    }
+
+    fn add_code_file(&mut self, path: &Path) {
         let Some(open) = &mut self.docs.open else { return };
         match code::read_file(path) {
             Ok(text) => {
@@ -293,24 +377,65 @@ impl App {
                     return iced::widget::operation::focus(editor::block_id(f));
                 }
             }
-            Msg::PickFile => {
+            Msg::PickFile(media) => {
                 let Some(title) = self.docs.open.as_ref().map(|e| e.title.clone()) else { return Task::none() };
-                let dialog = rfd::AsyncFileDialog::new().set_title("Choose a code or text file");
+                let dialog = rfd::AsyncFileDialog::new();
+                let dialog = if media {
+                    dialog.set_title("Choose a picture, video or audio file").add_filter("Pictures, video and audio", &markdown::MEDIA_EXTENSIONS)
+                } else {
+                    dialog.set_title("Choose a code or text file")
+                };
                 return Task::perform(dialog.pick_file(), move |f| msg(Msg::FilePicked(title.clone(), f.map(|f| f.path().to_path_buf()))));
             }
             Msg::FilePicked(_, None) => {}
             Msg::FilePicked(title, Some(path)) => {
                 if self.docs.open.as_ref().is_some_and(|e| e.title == title) {
-                    self.add_file(&path);
+                    return self.add_file(path);
                 } else {
                     self.error(format!("“{title}” isn't open any more, so the file wasn't added"));
                 }
             }
             Msg::Dropped(path) => {
                 if self.tab == BoardTab::Docs && self.docs.open.is_some() && matches!(self.modal, Modal::None) {
-                    self.add_file(&path);
+                    return self.add_file(path);
                 } else {
                     self.error("Open a page in Docs to add this file");
+                }
+            }
+            Msg::PasteMedia(Paste::Picture) => return self.import(media::import_clipboard),
+            Msg::PasteMedia(Paste::Files) => return Task::batch(media::clipboard_files().into_iter().map(|f| self.add_file(f)).collect::<Vec<_>>()),
+            Msg::Imported { result: Err(e), .. } => self.error(e),
+            Msg::Imported { title, dir, result: Ok(name) } => {
+                self.refresh_docs();
+                let here = self.ctx.as_ref().is_some_and(|c| files_dir(&c.docs_dir) == dir);
+                match self.docs.open.as_mut().filter(|e| here && e.title == title) {
+                    Some(open) => {
+                        if let Some(i) = open.insert_media(Kind::Embed, name) {
+                            return iced::widget::operation::focus(editor::block_id(i));
+                        }
+                    }
+                    None => self.error(format!("“{title}” isn't open any more; the file is in Files")),
+                }
+            }
+            Msg::Loaded(path, loaded) => {
+                // Only what's still waited for: the page may have changed meanwhile.
+                if let Some(waiting @ None) = self.docs.media.get_mut(&path) {
+                    *waiting = Some(loaded);
+                }
+            }
+            Msg::OpenFile(name) => {
+                let path = self.ctx.as_ref().filter(|_| self.docs.has_file(&name) && media_kind(&name).is_some()).map(|c| files_dir(&c.docs_dir).join(&name));
+                match path.map(|p| media::open(p.as_os_str())) {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => self.error(e),
+                    None => self.error(format!("“{name}” isn't a media file of this board")),
+                }
+            }
+            Msg::OpenLink(url) => {
+                if youtube_id(&url).is_none() {
+                    self.error("That isn't a link to a YouTube video");
+                } else if let Err(e) = media::open(url.as_ref()) {
+                    self.error(e);
                 }
             }
             Msg::AskDelete(title) => self.docs.delete_ask = Some(title),
@@ -617,13 +742,110 @@ mod tests {
         let _ = app.update(Message::Docs(Msg::Dropped(ps.clone())));
         let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
         assert_eq!(file(&app, "A"), "intro\n\n```powershell title=\"install.ps1\"\nGet-Date\n```\n");
-        // A picture is refused with a message.
-        let png = d.path().join("x.png");
-        std::fs::write(&png, b"\x89PNG\0").unwrap();
-        let _ = app.update(Message::Docs(Msg::Dropped(png)));
+        // A program is refused with a message.
+        let exe = d.path().join("x.exe");
+        std::fs::write(&exe, b"MZ\0\0").unwrap();
+        let _ = app.update(Message::Docs(Msg::Dropped(exe)));
         assert!(app.toasts.items.last().unwrap().text.contains("isn't a text file"));
         // The page changed while the file dialog was open: don't put it on the wrong page.
         let _ = app.update(Message::Docs(Msg::FilePicked("B".into(), Some(ps))));
         assert_eq!(app.docs.open.as_ref().unwrap().page.blocks.len(), 2);
+    }
+
+    fn last_toast(app: &crate::app::App) -> &str {
+        &app.toasts.items.last().unwrap().text
+    }
+
+    /// The open board's attachments folder.
+    fn attachments(app: &crate::app::App) -> PathBuf {
+        kanban_core::ops::files::files_dir(&app.ctx.as_ref().unwrap().docs_dir)
+    }
+
+    fn put_file(app: &crate::app::App, name: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(attachments(app)).unwrap();
+        std::fs::write(attachments(app).join(name), bytes).unwrap();
+    }
+
+    fn open_page(text: &str) -> (tempfile::TempDir, crate::app::App) {
+        let (d, mut app) = test_app();
+        write(&mut app, "A", text);
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        let _ = app.update(Message::Docs(Msg::Open("A".into())));
+        (d, app)
+    }
+
+    #[test]
+    fn dropped_media_lands_in_the_page_and_files() {
+        let (d, mut app) = open_page("intro\n");
+        let task = app.update(Message::Docs(Msg::Dropped(d.path().join("pic.png"))));
+        assert!(task.units() > 0);
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks.len(), 1, "nothing until it's copied");
+        put_file(&app, "pic.png", b"x");
+        let dir = attachments(&app);
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, result: Ok("pic.png".into()) }));
+        assert_eq!(app.docs.files, ["pic.png"]);
+        let _ = app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert!(file(&app, "A").starts_with("intro\n\n![[pic.png]]\n"));
+    }
+
+    /// Review Focus 4.
+    #[test]
+    fn late_import_never_lands_on_another_page() {
+        let (_d, mut app) = open_page("intro\n");
+        write(&mut app, "B", "two\n");
+        let _ = app.update(Message::Docs(Msg::Open("B".into())));
+        let dir = attachments(&app);
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, result: Ok("pic.png".into()) }));
+        assert_eq!(last_toast(&app), "“A” isn't open any more; the file is in Files");
+        // The same page name on another board.
+        let _ = app.update(Message::Docs(Msg::Imported { title: "B".into(), dir: PathBuf::from("C:/elsewhere/attachments"), result: Ok("pic.png".into()) }));
+        let open = app.docs.open.as_ref().unwrap();
+        assert_eq!((open.page.blocks.len(), open.dirty_at), (1, None));
+    }
+
+    #[test]
+    fn failed_import_says_why() {
+        let (_d, mut app) = open_page("intro\n");
+        let dir = attachments(&app);
+        let _ = app.update(Message::Docs(Msg::Imported { title: "A".into(), dir, result: Err("Couldn't read “x.png”: odd".into()) }));
+        assert_eq!(last_toast(&app), "Couldn't read “x.png”: odd");
+        assert!(app.docs.open.as_ref().unwrap().dirty_at.is_none());
+    }
+
+    /// Review Focus 1.
+    #[test]
+    fn missing_file_loads_once_it_appears() {
+        let (_d, mut app) = open_page("![[a.png]]\n\n![[v.mp4]]\n");
+        assert!(app.docs.media.is_empty());
+        put_file(&app, "a.png", b"x");
+        put_file(&app, "v.mp4", b"x");
+        app.refresh_docs();
+        assert!(app.load_media().units() > 0);
+        let pic = attachments(&app).join("a.png");
+        assert!(matches!(app.docs.media.get(&pic), Some(None)) && app.docs.media.len() == 1, "a video has nothing to load");
+        assert_eq!(app.load_media().units(), 0, "each file is loaded once");
+        let _ = app.update(Message::Docs(Msg::Loaded(pic.clone(), Loaded::Clip(None))));
+        assert!(matches!(app.docs.media.get(&pic), Some(Some(_))));
+        std::fs::remove_file(&pic).unwrap();
+        app.refresh_docs();
+        assert!(app.docs.media.is_empty());
+        // A result that comes in late for a page that's gone is dropped.
+        let _ = app.update(Message::Docs(Msg::Loaded(pic, Loaded::Clip(None))));
+        assert!(app.docs.media.is_empty());
+    }
+
+    #[test]
+    fn open_file_only_opens_known_media() {
+        let (_d, mut app) = open_page("x\n");
+        put_file(&app, "run.exe", b"MZ");
+        app.refresh_docs();
+        for name in ["run.exe", "gone.mp4", "..\\docs\\A.md"] {
+            let n = app.toasts.items.len();
+            let _ = app.update(Message::Docs(Msg::OpenFile(name.into())));
+            assert_eq!(app.toasts.items.len(), n + 1, "{name}");
+        }
+        let n = app.toasts.items.len();
+        let _ = app.update(Message::Docs(Msg::OpenLink("https://evil.com/".into())));
+        assert_eq!(app.toasts.items.len(), n + 1);
     }
 }

@@ -1281,7 +1281,7 @@ impl App {
         if self.reload_pending && self.drag.is_idle() && self.editing == Editing::None {
             self.disk_reload();
         }
-        task
+        Task::batch([task, self.load_media()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {

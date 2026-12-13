@@ -1,0 +1,80 @@
+//! How pictures, videos, audio and YouTube links look in a page.
+use super::editor::{self, block_id, boxed};
+use super::{Msg, msg, thumb_path};
+use crate::app::{App, Message};
+use crate::icons;
+use crate::media::Loaded;
+use crate::theme::{self, SEMIBOLD, SOFT, tok, ts};
+use iced::widget::{Space, button, column, container, image, mouse_area, row, text, text_input};
+use iced::{Alignment, Element, Fill, mouse};
+use kanban_core::markdown::{Block, Kind, MediaKind, embed_file, media_kind, youtube_id};
+use kanban_core::ops::files::files_dir;
+
+fn remove<'a>(i: usize) -> Element<'a, Message> {
+    button(icons::ui("x", 13.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(Msg::Editor(editor::Msg::Remove(i)))).into()
+}
+
+fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(ts(12.0)).color(tok().muted)
+}
+
+/// A one-line box: an icon, what it is, and ×.
+fn strip<'a>(i: usize, icon: &str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let line = row![icons::ui(icon, 18.0, SOFT), container(body).width(Fill), remove(i)].spacing(10).align_y(Alignment::Center);
+    container(line).padding([10, 12]).width(Fill).style(boxed(tok().panel, tok().line)).into()
+}
+
+/// A card that opens something outside the app, by its button or a click anywhere on it.
+fn card<'a>(i: usize, art: Element<'a, Message>, title: &'a str, note: &'a str, open: Msg) -> Element<'a, Message> {
+    let line = row![
+        art,
+        column![text(title).font(SEMIBOLD).size(ts(14.0)), muted(note)].spacing(3).width(Fill),
+        button(text("Open").size(ts(12.0))).padding([4, 10]).style(theme::chip(tok().accent, true)).on_press(msg(open.clone())),
+        remove(i),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    let card = container(line).padding([10, 12]).width(Fill).style(boxed(tok().panel, tok().line));
+    mouse_area(card).on_press(msg(open)).interaction(mouse::Interaction::Pointer).into()
+}
+
+pub fn view<'a>(app: &'a App, i: usize, b: &'a Block) -> Element<'a, Message> {
+    let Some(ctx) = &app.ctx else { return Space::new().into() };
+    if b.kind == Kind::YouTube {
+        let Some(id) = youtube_id(&b.text) else { return youtube_input(i, &b.text) };
+        let art = match app.docs.media.get(&thumb_path(&ctx.docs_dir, id)) {
+            Some(Some(Loaded::Picture(handle))) => image(handle.clone()).width(160).into(),
+            _ => icons::ui("circle-play", 28.0, theme::resolve("red")),
+        };
+        return card(i, art, "YouTube", &b.text, Msg::OpenLink(b.text.clone()));
+    }
+    let Some(name) = embed_file(&b.text) else { return Space::new().into() };
+    if !app.docs.has_file(name) {
+        return strip(i, "file-x", muted(format!("“{name}” isn't in this board's files")));
+    }
+    if media_kind(name) == Some(MediaKind::Video) {
+        return card(i, icons::ui("film", 28.0, SOFT), name, "Opens in your video player", Msg::OpenFile(name.into()));
+    }
+    match app.docs.media.get(&files_dir(&ctx.docs_dir).join(name)) {
+        Some(Some(Loaded::Picture(handle))) => column![
+            image(handle.clone()),
+            row![muted(name), remove(i)].spacing(6).align_y(Alignment::Center),
+        ]
+        .spacing(2)
+        .into(),
+        Some(Some(Loaded::Clip(length))) => strip(i, "music", row![text(name).size(ts(13.0)), muted(length.map(super::audio::clock).unwrap_or_default())].spacing(10)),
+        Some(Some(Loaded::Broken(e))) => strip(i, "triangle-alert", muted(format!("Couldn't read “{name}”: {e}"))),
+        _ => strip(i, "image", muted("Loading…")),
+    }
+}
+
+fn youtube_input<'a>(i: usize, typed: &'a str) -> Element<'a, Message> {
+    let input = text_input("Paste a YouTube link", typed)
+        .id(block_id(i))
+        .on_input(move |v| msg(Msg::Editor(editor::Msg::YouTube(i, v))))
+        .size(ts(13.0))
+        .padding([5, 8])
+        .style(theme::text_input_style);
+    let hint = (!typed.trim().is_empty()).then(|| muted("That isn't a link to a YouTube video"));
+    strip(i, "circle-play", column![input, hint].spacing(4))
+}

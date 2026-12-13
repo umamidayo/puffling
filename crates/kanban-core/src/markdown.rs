@@ -52,6 +52,9 @@ pub enum MediaKind {
     Audio,
 }
 
+/// What `media_kind` accepts, for file dialogs.
+pub const MEDIA_EXTENSIONS: [&str; 17] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "wav", "mp3", "ogg", "flac"];
+
 /// What a file is, by its extension.
 pub fn media_kind(file: &str) -> Option<MediaKind> {
     Some(match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
@@ -712,6 +715,7 @@ mod tests {
 
     #[test]
     fn youtube_ids() {
+        assert!(MEDIA_EXTENSIONS.iter().all(|e| media_kind(&format!("x.{}", e.to_uppercase())).is_some()));
         for u in ["https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://youtube.com/watch?list=x&v=aqz-KE-bpKQ&t=3", "https://youtu.be/aqz-KE-bpKQ?si=1", "https://m.youtube.com/shorts/aqz-KE-bpKQ", "https://music.youtube.com/watch?v=aqz-KE-bpKQ", "http://www.youtube.com/live/aqz-KE-bpKQ", "https://www.youtube.com/embed/aqz-KE-bpKQ"] {
             assert_eq!(youtube_id(u), Some("aqz-KE-bpKQ"), "{u}");
         }

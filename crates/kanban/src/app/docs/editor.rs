@@ -1,8 +1,9 @@
 //! The page editor: one iced text editor per text block, with inline styles drawn by `SpanHl`.
 use super::spans::{self, SpanHl, format, line_spans};
-use crate::app::Message;
+use crate::app::{App, Message};
 use crate::code::{self, CodeHl, Lang, lang_for};
 use crate::icons;
+use crate::media;
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, resolve, tok, ts};
 use iced::widget::{Space, column, container, pick_list, responsive, row, text, text_editor, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Font, Padding, Theme};
@@ -90,6 +91,10 @@ pub enum Msg {
     Expand(usize, bool),
     /// Copies a snippet (`docs_msg` writes the clipboard).
     Copy(usize),
+    /// Takes a picture, clip or card out of the page (its file stays).
+    Remove(usize),
+    /// Typing in an empty YouTube card.
+    YouTube(usize, String),
 }
 
 fn emsg(m: Msg) -> Message {
@@ -190,6 +195,31 @@ impl Editor {
         Some(at)
     }
 
+    /// Adds a picture, clip or card: in place of the focused block when that's an empty text block,
+    /// otherwise after it (or at the end). Typing goes on below it.
+    pub fn insert_media(&mut self, kind: Kind, text: String) -> Option<usize> {
+        let at = match self.focus.filter(|f| self.page.blocks.get(*f).is_some_and(|b| b.kind == Kind::Text && b.text.is_empty())) {
+            Some(f) => {
+                self.set_kind(f, kind);
+                self.page.blocks[f].text = text;
+                f
+            }
+            None => self.insert_after_focus(Block::new(kind, text)),
+        };
+        self.slash = None;
+        self.line_below(at)
+    }
+
+    /// Moves to the empty text block below `at`, adding it if there's none.
+    fn line_below(&mut self, at: usize) -> Option<usize> {
+        if !self.page.blocks.get(at + 1).is_some_and(|b| b.kind == Kind::Text && b.text.is_empty()) {
+            let mut line = Block::new(Kind::Text, "");
+            line.gap = std::mem::take(&mut self.page.blocks[at].gap);
+            self.insert_block(at + 1, line);
+        }
+        self.enter_block(at + 1, false)
+    }
+
     /// A multi-line paste into ordinary text: a snippet, in place of any selection.
     fn paste(&mut self, i: usize, text: &str) -> Option<usize> {
         if self.contents[i].cursor().selection.is_some() {
@@ -222,6 +252,13 @@ impl Editor {
                         }
                     }
                     action = Action::Edit(Edit::Paste(text.into()));
+                }
+                if let Action::Edit(Edit::Paste(s)) = &action
+                    && self.page.blocks.get(i).is_some_and(|b| b.kind == Kind::Text && b.text.is_empty())
+                    && markdown::youtube_id(s.trim()).is_some()
+                {
+                    self.focus = Some(i);
+                    return self.insert_media(Kind::YouTube, s.trim().into());
                 }
                 let content = self.contents.get_mut(i)?;
                 self.focus = Some(i);
@@ -274,6 +311,10 @@ impl Editor {
                 }
                 let b = &mut self.page.blocks[i];
                 let at = spans::offset_of(&b.text, self.contents[i].cursor().position);
+                if b.kind == Kind::Text && at == b.text.len() && markdown::youtube_id(&b.text).is_some() {
+                    self.set_kind(i, Kind::YouTube);
+                    return self.line_below(i);
+                }
                 let (left, right) = split_spans(&b.spans, at);
                 let mut next = Block::new(if b.kind == Kind::Bullet { Kind::Bullet } else { Kind::Text }, &b.text[at..]);
                 next.spans = right;
@@ -346,7 +387,7 @@ impl Editor {
                 return Some(i);
             }
             Msg::Insert(kind) => {
-                let can_type = editable(&kind);
+                let can_type = editable(&kind) || kind == Kind::YouTube;
                 let at = self.insert_after_focus(Block::new(kind, ""));
                 if can_type {
                     self.focus = Some(at);
@@ -396,6 +437,27 @@ impl Editor {
             }
             Msg::Expand(i, open) => *self.expanded.get_mut(i)? = open,
             Msg::Copy(_) => {}
+            Msg::Remove(i) => {
+                self.page.blocks.get(i)?;
+                let gone = self.remove_block(i);
+                if i > 0 {
+                    self.page.blocks[i - 1].gap = gone.gap;
+                }
+                if !self.page.blocks.iter().any(|b| editable(&b.kind)) {
+                    self.insert_block(i, Block::new(Kind::Text, ""));
+                }
+                let next = (i..self.page.blocks.len()).find(|j| editable(&self.page.blocks[*j].kind));
+                let j = next.or_else(|| (0..i).rev().find(|j| editable(&self.page.blocks[*j].kind)))?;
+                return self.enter_block(j, j < i);
+            }
+            Msg::YouTube(i, v) => {
+                self.focus = Some(i);
+                self.page.blocks.get_mut(i).filter(|b| b.kind == Kind::YouTube)?.text = v.trim().into();
+                if markdown::youtube_id(v.trim()).is_some() {
+                    self.touch(i);
+                    return self.line_below(i);
+                }
+            }
         }
         None
     }
@@ -406,7 +468,7 @@ fn plain(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     text_editor::Style { background: Color::TRANSPARENT.into(), border: Border::default(), placeholder: t.muted, value: t.text, selection: alpha(t.accent, 0.4) }
 }
 
-fn boxed(bg: Color, line: Color) -> impl Fn(&Theme) -> container::Style {
+pub fn boxed(bg: Color, line: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: Some(bg.into()), border: Border { color: line, width: 1.0, radius: 8.0.into() }, ..Default::default() }
 }
 
@@ -434,6 +496,10 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
     }
     let (cmd, shift) = (k.modifiers.command(), k.modifiers.shift());
     let m = match k.key.as_ref() {
+        // The text editor pastes only text; a copied picture or file is ours.
+        Key::Character(c) if cmd && !shift && !code && c.eq_ignore_ascii_case("v") && let Some(kind) = media::clipboard_kind() => {
+            return Some(text_editor::Binding::Custom(Message::Docs(super::Msg::PasteMedia(kind))));
+        }
         // Undo steps back one save of the page (the text editor has no undo of its own).
         Key::Character(c) if cmd && (c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("y")) => {
             let redo = shift || c.eq_ignore_ascii_case("y");
@@ -489,7 +555,7 @@ fn callout_look(k: CalloutKind) -> (&'static str, Color) {
     }
 }
 
-fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message> {
+fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message> {
     let body = Font::with_name("Segoe UI");
     match &b.kind {
         Kind::Text => edit(e, i, 14.0, body),
@@ -532,7 +598,8 @@ fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message>
         }
         Kind::Divider => container(Space::new().height(1).width(Fill)).padding([10, 0]).style(|_| container::Style { background: Some(tok().line.into()), ..Default::default() }).height(21).into(),
         Kind::Markdown if b.text.trim().is_empty() => Space::new().height(0).into(),
-        Kind::Markdown | Kind::Embed | Kind::YouTube => {
+        Kind::Embed | Kind::YouTube => super::media_view::view(app, i, b),
+        Kind::Markdown => {
             container(column![text("Markdown (kept as written)").size(ts(11.0)).color(tok().muted), text(b.text.as_str()).font(MONO).size(ts(12.0)).color(SOFT)].spacing(6))
                 .padding([10, 12])
                 .width(Fill)
@@ -542,10 +609,10 @@ fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message>
     }
 }
 
-pub fn view(e: &Editor) -> Element<'_, Message> {
+pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
     let mut col = column![super::toolbar::view(e)].spacing(6).width(Fill).align_x(Alignment::Start);
     for (i, b) in e.page.blocks.iter().enumerate() {
-        col = col.push(block_view(e, i, b));
+        col = col.push(block_view(app, e, i, b));
         if e.slash == Some(i) {
             col = col.push(super::toolbar::slash_menu(i));
         }
@@ -816,9 +883,10 @@ mod tests {
 
     #[test]
     fn showing_code_never_changes_the_file() {
+        let (_d, app) = crate::app::tests::test_app();
         for src in ["```ps1\r\nGet-Date\r\n```\r\n", "```\ngit status\n```", "```toml\na = 1\n```\n"] {
             let mut e = Editor::load("P", src);
-            let _ = view(&e);
+            let _ = view(&app, &e);
             e.update(Msg::Expand(0, true));
             e.update(Msg::Copy(0));
             assert!(e.dirty_at.is_none());
@@ -878,5 +946,51 @@ mod tests {
             assert!(!md.contains('\r') && md.contains("a\n"), "{md:?}");
             assert!(markdown::parse(&md).blocks.iter().all(|b| b.kind != Kind::Markdown), "{md:?}");
         }
+    }
+
+    #[test]
+    fn media_replaces_an_empty_line_and_typing_goes_on_below() {
+        let mut e = Editor::load("P", "one\n\ntwo\n");
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        assert_eq!(e.insert_media(Kind::Embed, "a.png".into()), Some(2));
+        // A second file dropped right after goes below the first.
+        assert_eq!(e.insert_media(Kind::Embed, "b.png".into()), Some(3));
+        assert_eq!(kinds(&e), [Kind::Text, Kind::Embed, Kind::Embed, Kind::Text, Kind::Text]);
+        let md = markdown::serialize(&e.page);
+        assert!(md.starts_with("one\n\n![[a.png]]\n\n![[b.png]]\n") && md.ends_with("two\n"), "{md:?}");
+    }
+
+    #[test]
+    fn media_can_be_removed_and_leaves_a_line_to_type_on() {
+        let mut e = Editor::load("P", "![[a.png]]\n\nafter\n");
+        assert_eq!(e.update(Msg::Remove(0)), Some(0));
+        assert_eq!(markdown::serialize(&e.page), "after\n");
+        let mut e = Editor::load("P", "![[a.png]]\n");
+        e.update(Msg::Remove(0));
+        assert!(e.page.blocks.iter().any(|b| editable(&b.kind)));
+    }
+
+    #[test]
+    fn youtube_link_becomes_a_card() {
+        let link = "https://youtu.be/aqz-KE-bpKQ";
+        let mut e = Editor::load("P", "");
+        e.update(Msg::Edit(0, Action::Edit(Edit::Paste(link.to_string().into()))));
+        assert_eq!((e.page.blocks[0].kind.clone(), e.page.blocks[0].text.as_str()), (Kind::YouTube, link));
+        let mut e = Editor::load("P", "");
+        typed(&mut e, 0, link);
+        assert_eq!(e.update(Msg::Enter(0)), Some(1));
+        assert_eq!(kinds(&e), [Kind::YouTube, Kind::Text]);
+        // Inside a sentence it stays text.
+        let mut e = Editor::load("P", "see \n");
+        e.update(Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        e.update(Msg::Edit(0, Action::Edit(Edit::Paste(link.to_string().into()))));
+        assert_eq!(kinds(&e), [Kind::Text]);
+        // From the menu: typed into the card until it's a real link.
+        let mut e = Editor::load("P", "");
+        e.update(Msg::SetKind(0, Kind::YouTube));
+        e.update(Msg::YouTube(0, "nope".into()));
+        assert!(!markdown::serialize(&e.page).contains("nope"));
+        e.update(Msg::YouTube(0, link.into()));
+        assert!(markdown::serialize(&e.page).contains(link));
     }
 }

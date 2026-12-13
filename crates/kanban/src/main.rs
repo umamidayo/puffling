@@ -6,7 +6,6 @@ mod code;
 mod color;
 mod icons;
 mod mcp;
-#[allow(dead_code)] // wired up in the next commit
 mod media;
 mod paths;
 mod prefs;

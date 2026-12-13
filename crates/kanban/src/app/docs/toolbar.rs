@@ -34,6 +34,7 @@ pub fn choices() -> Vec<Choice> {
         Choice("Danger", callout(CalloutKind::Danger)),
         Choice("Code", Kind::Code { lang: String::new(), file: None }),
         Choice("Divider", Kind::Divider),
+        Choice("YouTube link", Kind::YouTube),
     ]
 }
 
@@ -48,7 +49,7 @@ fn current(kind: &Kind) -> Option<Choice> {
 
 pub fn view(e: &Editor) -> Element<'_, Message> {
     let focus = e.focus.filter(|f| e.page.blocks.get(*f).is_some_and(|b| super::editor::editable(&b.kind)));
-    let styles: Vec<Choice> = choices().into_iter().filter(|c| c.1 != Kind::Divider).collect();
+    let styles: Vec<Choice> = choices().into_iter().filter(|c| !matches!(c.1, Kind::Divider | Kind::YouTube)).collect();
     let selected = focus.and_then(|f| current(&e.page.blocks[f].kind));
     let style = pick_list(styles, selected, move |c: Choice| match focus {
         Some(f) => emsg(Msg::SetKind(f, c.1)),
@@ -63,9 +64,19 @@ pub fn view(e: &Editor) -> Element<'_, Message> {
     };
     let italic = Font { style: font::Style::Italic, ..Font::with_name("Segoe UI") };
     const CODE_FILE: &str = "Code file…";
+    const MEDIA_FILE: &str = "Media file…";
     let mut inserts = choices();
     inserts.push(Choice(CODE_FILE, Kind::Code { lang: String::new(), file: None }));
-    let insert = pick_list(inserts, None::<Choice>, |c: Choice| if c.0 == CODE_FILE { Message::Docs(super::Msg::PickFile) } else { emsg(Msg::Insert(c.1)) }).placeholder("+ Insert").text_size(ts(13.0)).padding([4, 8]).width(120);
+    inserts.push(Choice(MEDIA_FILE, Kind::Embed));
+    let insert = pick_list(inserts, None::<Choice>, |c: Choice| match c.0 {
+        CODE_FILE => Message::Docs(super::Msg::PickFile(false)),
+        MEDIA_FILE => Message::Docs(super::Msg::PickFile(true)),
+        _ => emsg(Msg::Insert(c.1)),
+    })
+    .placeholder("+ Insert")
+    .text_size(ts(13.0))
+    .padding([4, 8])
+    .width(120);
     container(
         row![
             style,

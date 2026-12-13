@@ -19,7 +19,7 @@ const MAX_PIXELS: (u32, u32) = (1720, 4096);
 
 #[derive(Debug, Clone)]
 pub enum Loaded {
-    Picture { handle: Handle, width: u32, height: u32 },
+    Picture(Handle),
     /// How long an audio file is, when it says.
     Clip(Option<Duration>),
     Broken(String),
@@ -91,8 +91,7 @@ fn load_picture(path: &Path) -> Result<Loaded, String> {
     if img.width() > MAX_PIXELS.0 || img.height() > MAX_PIXELS.1 {
         img = img.thumbnail(MAX_PIXELS.0, MAX_PIXELS.1);
     }
-    let (width, height) = (img.width(), img.height());
-    Ok(Loaded::Picture { handle: Handle::from_rgba(width, height, img.into_rgba8().into_raw()), width, height })
+    Ok(Loaded::Picture(Handle::from_rgba(img.width(), img.height(), img.into_rgba8().into_raw())))
 }
 
 /// Reads a picture, or an audio file's length.
@@ -202,7 +201,7 @@ mod tests {
 
     fn size(l: Loaded) -> Option<(u32, u32)> {
         match l {
-            Loaded::Picture { width, height, .. } => Some((width, height)),
+            Loaded::Picture(Handle::Rgba { width, height, .. }) => Some((width, height)),
             _ => None,
         }
     }
