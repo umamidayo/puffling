@@ -38,7 +38,64 @@ pub enum Kind {
     Callout { kind: CalloutKind, title: String },
     Code { lang: String, file: Option<String> },
     Divider,
+    /// `![[file]]`: a picture, video or audio file of this board. The text is what's inside the brackets.
+    Embed,
+    /// A YouTube link on its own line. The text is the link.
+    YouTube,
     Markdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+}
+
+/// What a file is, by its extension.
+pub fn media_kind(file: &str) -> Option<MediaKind> {
+    Some(match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => MediaKind::Image,
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "wmv" => MediaKind::Video,
+        "wav" | "mp3" | "ogg" | "flac" => MediaKind::Audio,
+        _ => return None,
+    })
+}
+
+/// The file an embed shows, without a `|300` size. Only plain media file names: a page must never
+/// reach a file outside its board.
+pub fn embed_file(text: &str) -> Option<&str> {
+    let name = text.split('|').next()?;
+    let plain = !name.starts_with('.') && !name.contains(['[', ']', '#', '^']) && crate::ops::docs::sanitize_title(name) == name;
+    (plain && media_kind(name).is_some()).then_some(name)
+}
+
+/// The video ID in a YouTube link.
+pub fn youtube_id(url: &str) -> Option<&str> {
+    if url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"') {
+        return None;
+    }
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = rest.split_once('/')?;
+    let start = match host {
+        "youtu.be" => path,
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => match path.strip_prefix("watch?") {
+            Some(query) => query.split(['&', '#']).find_map(|p| p.strip_prefix("v="))?,
+            None => ["shorts/", "live/", "embed/"].iter().find_map(|p| path.strip_prefix(p))?,
+        },
+        _ => return None,
+    };
+    let id = start.split(['?', '&', '#', '/']).next()?;
+    (id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(id)
+}
+
+/// The block a single line is, if it's an embed or a YouTube link.
+fn media_line(line: &str) -> Option<(Kind, &str)> {
+    if youtube_id(line).is_some() {
+        return Some((Kind::YouTube, line));
+    }
+    let inner = line.strip_prefix("![[")?.strip_suffix("]]")?;
+    embed_file(inner).map(|_| (Kind::Embed, inner))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +205,7 @@ pub fn parse(src: &str) -> Page {
         // Leading blank lines ride on an empty block so they survive.
         blocks.push(Block { kind: Kind::Markdown, text: String::new(), spans: Vec::new(), source: Some(String::new()), gap: lines[..i].concat() });
     }
+    let media = |l: &str| media_line(l.trim_end_matches(['\r', '\n'])).is_some();
     while i < lines.len() {
         let start = i;
         if let Some(fence) = fence_of(lines[i]) {
@@ -156,9 +214,11 @@ pub fn parse(src: &str) -> Page {
                 i += 1;
             }
             i = (i + 1).min(lines.len());
+        } else if media(lines[i]) {
+            i += 1;
         } else {
             i += 1;
-            while i < lines.len() && !blank(lines[i]) && !lines[i].starts_with("- ") && fence_of(lines[i]).is_none() {
+            while i < lines.len() && !blank(lines[i]) && !lines[i].starts_with("- ") && fence_of(lines[i]).is_none() && !media(lines[i]) {
                 i += 1;
             }
         }
@@ -221,11 +281,10 @@ fn model(norm: &str) -> Option<(Kind, String, Vec<Span>)> {
         let body: Option<Vec<&str>> = lines[1..].iter().map(|l| if *l == ">" { Some("") } else { l.strip_prefix("> ") }).collect();
         return styled(Kind::Callout { kind, title: title.into() }, &body?.join("\n"));
     }
-    let t = norm.trim();
-    let youtube = (t.starts_with("http://") || t.starts_with("https://"))
-        && (t.contains("youtube.com/") || t.contains("youtu.be/"))
-        && !t.contains(' ');
-    if youtube || !lines.iter().all(|l| plain_line(l)) {
+    if let Some((kind, text)) = media_line(norm) {
+        return Some((kind, text.into(), Vec::new()));
+    }
+    if !lines.iter().all(|l| plain_line(l)) {
         return None;
     }
     styled(Kind::Text, norm)
@@ -469,6 +528,9 @@ pub fn render(kind: &Kind, text: &str, spans: &[Span]) -> String {
             format!("{fence}{lang}{title}\n{body}{fence}")
         }
         Kind::Divider => "---".into(),
+        Kind::Embed => format!("![[{text}]]"),
+        // A link still being typed isn't written.
+        Kind::YouTube => if youtube_id(text).is_some() { text.into() } else { String::new() },
         Kind::Markdown => text.into(),
     }
 }
@@ -547,7 +609,7 @@ mod tests {
         }
     }
 
-    const CORPUS: &str = "---\r\ntitle: Guide\r\n---\r\n\r\n# Getting started\r\n\r\nSome **bold** and *italic* with `code` and [a link](https://x.y).  \r\nSecond line\tof para.\r\n\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\n<div>html</div>\r\n\r\nA footnote[^1].\r\n\r\n[^1]: The note.\r\n\r\n- one\r\n  - two\r\n    - three\r\n- four\r\n\r\n> [!warning] Careful\r\n> Body *text*\r\n\r\n```powershell title=\"install.ps1\"\r\nwrite-host hi\r\n```\r\n\r\n\r\n\r\nNo final newline";
+    const CORPUS: &str = "---\r\ntitle: Guide\r\n---\r\n\r\n# Getting started\r\n\r\nSome **bold** and *italic* with `code` and [a link](https://x.y).  \r\nSecond line\tof para.\r\n\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\n<div>html</div>\r\n\r\nA footnote[^1].\r\n\r\n[^1]: The note.\r\n\r\n- one\r\n  - two\r\n    - three\r\n- four\r\n\r\n![[pic.png]]\r\nhttps://youtu.be/aqz-KE-bpKQ\r\n\r\n> [!warning] Careful\r\n> Body *text*\r\n\r\n```powershell title=\"install.ps1\"\r\nwrite-host hi\r\n```\r\n\r\n\r\n\r\nNo final newline";
     const PARA: &str = "Some **bold** and *italic* with `code` and [a link](https://x.y).  \r\nSecond line\tof para.";
 
     #[test]
@@ -616,11 +678,47 @@ mod tests {
 
     #[test]
     fn unknown_inline_becomes_markdown_block() {
-        for s in ["~~gone~~", "_x_", "a <b>tag</b>", "![[pic.png]]", "https://youtu.be/abc", "- [ ] task", "1. one", "  - nested", "&amp;"] {
+        for s in ["~~gone~~", "_x_", "a <b>tag</b>", "![[a note]]", "- [ ] task", "1. one", "  - nested", "&amp;"] {
             assert_eq!(parse(s).blocks[0].kind, Kind::Markdown, "{s:?}");
         }
         // A Markdown escape is plain text now, and keeps its bytes.
         assert_eq!((parse("x\\*").blocks[0].kind.clone(), parse("x\\*").blocks[0].text.as_str()), (Kind::Text, "x*"));
         assert_eq!(serialize(&parse("x\\*")), "x\\*");
+    }
+
+    #[test]
+    fn media_lines_are_blocks_and_round_trip() {
+        let src = "Intro\n![[a.png]]\nmore\n\n![[clip.mp3]]\n\n![[b.jpg|300]]\n\nhttps://youtu.be/aqz-KE-bpKQ?t=5\n";
+        let p = parse(src);
+        let kinds: Vec<&Kind> = p.blocks.iter().map(|b| &b.kind).collect();
+        assert_eq!(kinds, [&Kind::Text, &Kind::Embed, &Kind::Text, &Kind::Embed, &Kind::Embed, &Kind::YouTube]);
+        assert_eq!(p.blocks[4].text, "b.jpg|300");
+        assert_eq!(embed_file(&p.blocks[4].text), Some("b.jpg"));
+        assert_eq!(serialize(&p), src);
+        let mut q = p.clone();
+        q.blocks.iter_mut().for_each(|b| b.source = None);
+        assert_eq!(serialize(&q), src);
+    }
+
+    /// Review Focus 2.
+    #[test]
+    fn only_plain_media_names_are_embeds() {
+        for s in ["![[..\\x.mp4]]", "![[../x.mp4]]", "![[C:\\x.mp4]]", "![[sub/x.png]]", "![[CON.png]]", "![[.thumbs.png]]", "![[x.png ]]", "![[run.exe]]", "![[Other note]]", "![[]]", "![[a.png]] text"] {
+            let p = parse(&format!("{s}\n"));
+            assert_eq!(p.blocks[0].kind, Kind::Markdown, "{s}");
+            assert_eq!(serialize(&p), format!("{s}\n"));
+        }
+    }
+
+    #[test]
+    fn youtube_ids() {
+        for u in ["https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://youtube.com/watch?list=x&v=aqz-KE-bpKQ&t=3", "https://youtu.be/aqz-KE-bpKQ?si=1", "https://m.youtube.com/shorts/aqz-KE-bpKQ", "https://music.youtube.com/watch?v=aqz-KE-bpKQ", "http://www.youtube.com/live/aqz-KE-bpKQ", "https://www.youtube.com/embed/aqz-KE-bpKQ"] {
+            assert_eq!(youtube_id(u), Some("aqz-KE-bpKQ"), "{u}");
+        }
+        for u in ["https://evil.com/youtube.com/watch?v=aqz-KE-bpKQ", "https://youtube.com.evil.com/watch?v=aqz-KE-bpKQ", "https://youtu.be/short", "https://youtu.be/aqz-KE-bpKQ9", "https://www.youtube.com/playlist?list=PL1", "youtu.be/aqz-KE-bpKQ", "https://youtu.be/aqz-KE-bpKQ \"x"] {
+            assert_eq!(youtube_id(u), None, "{u}");
+        }
+        // A playlist is an ordinary line of text, not a read-only box.
+        assert_eq!(parse("https://www.youtube.com/playlist?list=PL1\n").blocks[0].kind, Kind::Text);
     }
 }

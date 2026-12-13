@@ -35,9 +35,9 @@ pub fn block_id(i: usize) -> String {
     format!("doc-block-{i}")
 }
 
-/// Blocks with an editor of their own (not dividers or kept-as-written Markdown).
+/// Blocks with an editor of their own (not dividers, media or kept-as-written Markdown).
 pub fn editable(k: &Kind) -> bool {
-    !matches!(k, Kind::Markdown | Kind::Divider)
+    !matches!(k, Kind::Markdown | Kind::Divider | Kind::Embed | Kind::YouTube)
 }
 
 fn text_like(k: &Kind) -> bool {
@@ -166,7 +166,7 @@ impl Editor {
             (Kind::Code { lang, file }, Kind::Code { .. }) => Kind::Code { lang: lang.clone(), file: file.clone() },
             (_, k) => k,
         };
-        if matches!(b.kind, Kind::Code { .. } | Kind::Divider) {
+        if matches!(b.kind, Kind::Code { .. } | Kind::Divider | Kind::Embed | Kind::YouTube) {
             b.spans.clear();
         }
         self.touch(i);
@@ -489,12 +489,6 @@ fn callout_look(k: CalloutKind) -> (&'static str, Color) {
     }
 }
 
-/// Embeds and bare video links are kept as written until media blocks exist.
-fn is_media(raw: &str) -> bool {
-    let t = raw.trim();
-    t.starts_with("![[") || (t.starts_with("http") && (t.contains("youtube.com/") || t.contains("youtu.be/")))
-}
-
 fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message> {
     let body = Font::with_name("Segoe UI");
     match &b.kind {
@@ -538,9 +532,8 @@ fn block_view<'a>(e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message>
         }
         Kind::Divider => container(Space::new().height(1).width(Fill)).padding([10, 0]).style(|_| container::Style { background: Some(tok().line.into()), ..Default::default() }).height(21).into(),
         Kind::Markdown if b.text.trim().is_empty() => Space::new().height(0).into(),
-        Kind::Markdown => {
-            let label = if is_media(&b.text) { "Media (coming soon)" } else { "Markdown (kept as written)" };
-            container(column![text(label).size(ts(11.0)).color(tok().muted), text(b.text.as_str()).font(MONO).size(ts(12.0)).color(SOFT)].spacing(6))
+        Kind::Markdown | Kind::Embed | Kind::YouTube => {
+            container(column![text("Markdown (kept as written)").size(ts(11.0)).color(tok().muted), text(b.text.as_str()).font(MONO).size(ts(12.0)).color(SOFT)].spacing(6))
                 .padding([10, 12])
                 .width(Fill)
                 .style(boxed(tok().panel, tok().line))
