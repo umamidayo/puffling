@@ -70,6 +70,8 @@ pub fn describe(op: &Op, before: &BoardCtx) -> (String, Option<String>) {
             (format!("{} doc {title}", if exists { "Edited" } else { "Created" }), None)
         }
         RenameDoc { from, to } => (format!("Renamed doc {from} to {to}"), None),
+        RemoveFile { name } => (format!("Removed file {name}"), None),
+        RestoreFile { name } => (format!("Restored file {name}"), None),
         Batch { ops } => (format!("{} changes", ops.len()), None),
     }
 }
@@ -97,6 +99,8 @@ mod tests {
         let done = c.board.columns[2].id.clone();
         assert_eq!(describe(&Op::MoveColumn { column_id: done, to_index: 0 }, &c).0, "Moved column Done to position 1");
         assert_eq!(describe(&Op::WriteDoc { title: "Guide".into(), text: None }, &c).0, "Deleted doc Guide");
+        assert_eq!(describe(&Op::RemoveFile { name: "a.png".into() }, &c).0, "Removed file a.png");
+        assert_eq!(describe(&Op::RestoreFile { name: "a.png".into() }, &c).0, "Restored file a.png");
         assert_eq!(describe(&Op::Batch { ops: vec![] }, &c).0, "0 changes");
     }
 }

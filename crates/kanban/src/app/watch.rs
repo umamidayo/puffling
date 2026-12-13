@@ -30,6 +30,8 @@ pub fn classify_path(data_dir: &Path, path: &Path) -> Option<DiskEvent> {
         ["boards.json"] => Some(DiskEvent::Boards),
         ["mcp-status.json"] => Some(DiskEvent::Status),
         ["prefs.json"] => Some(DiskEvent::Prefs),
+        // Fetched thumbnails change nothing on a page.
+        ["boards", _, "attachments", ".thumbs", ..] => None,
         ["boards", id, _, ..] => Some(DiskEvent::Board(id.to_string())),
         _ => None,
     }
@@ -86,6 +88,8 @@ mod tests {
         let d = Path::new("C:/data");
         assert_eq!(classify_path(d, &d.join("boards/b1/board.json")), Some(DiskEvent::Board("b1".into())));
         assert_eq!(classify_path(d, &d.join("boards/b1/docs/x.md")), Some(DiskEvent::Board("b1".into())));
+        assert_eq!(classify_path(d, &d.join("boards/b1/attachments/a.png")), Some(DiskEvent::Board("b1".into())));
+        assert_eq!(classify_path(d, &d.join("boards/b1/attachments/.thumbs/x.jpg")), None);
         assert_eq!(classify_path(d, &d.join("boards/b1/board.json.tmp")), None);
         assert_eq!(classify_path(d, &d.join("boards/b1/board.lock")), None);
         assert_eq!(classify_path(d, &d.join("boards/b1/board.json.bak")), None);

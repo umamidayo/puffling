@@ -252,7 +252,7 @@ impl Store {
                 (RootOp::DeleteBoard { id: id.clone(), index: at }, Some(RootOp::RestoreBoard { id: id.clone(), index: at }))
             }
             RootOp::RestoreBoard { id, index: at } => {
-                self.restore_from_bin(id)?;
+                crate::storage::restore_from_bin(&self.board_dir(id)).map_err(StoreError::Trash)?;
                 index.order.insert((*at).min(index.order.len()), id.clone());
                 (op.clone(), Some(RootOp::DeleteBoard { id: id.clone(), index: *at }))
             }
@@ -266,19 +266,6 @@ impl Store {
         };
         save_json(&self.index_path(), &index)?;
         Ok(result)
-    }
-
-    fn restore_from_bin(&self, id: &str) -> Result<(), StoreError> {
-        let dir = self.board_dir(id);
-        let items: Vec<_> = trash::os_limited::list()
-            .map_err(|e| StoreError::Trash(e.to_string()))?
-            .into_iter()
-            .filter(|i| i.original_path() == dir)
-            .collect();
-        let Some(newest) = items.into_iter().max_by_key(|i| i.time_deleted) else {
-            return Err(StoreError::Trash(format!("board {id} is no longer in the Recycle Bin")));
-        };
-        trash::os_limited::restore_all([newest]).map_err(|e| StoreError::Trash(e.to_string()))
     }
 
     pub(crate) fn log_root_undo(&self, op: RootOp, inverse: Option<RootOp>, text: String, undoes: String) -> Result<RootEntry, StoreError> {

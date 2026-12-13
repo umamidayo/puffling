@@ -2,6 +2,7 @@
 mod cards;
 mod settings;
 pub mod docs;
+pub mod files;
 
 use crate::model::{ArchivedCard, Author, Board, ChecklistItem, Comment, Entry, EntryKind, Layout, Settings};
 use jiff::{Timestamp, civil::Date};
@@ -117,6 +118,8 @@ pub enum Op {
     SetBoardIcon { icon: Option<String> },
     WriteDoc { title: String, text: Option<String> },
     RenameDoc { from: String, to: String },
+    RemoveFile { name: String },
+    RestoreFile { name: String },
     Batch { ops: Vec<Op> },
 }
 
@@ -195,6 +198,8 @@ fn apply_inner(ctx: &mut BoardCtx, op: &Op, by: Author, now: Timestamp) -> Resul
         }
         WriteDoc { title, text } => docs::write_doc(ctx, title, text.as_deref()),
         RenameDoc { from, to } => docs::rename_doc(ctx, from, to),
+        RemoveFile { name } => files::remove_file(ctx, name),
+        RestoreFile { name } => files::restore_file(ctx, name),
         Batch { ops } => batch(ctx, ops, by, now),
     }
 }
@@ -248,10 +253,10 @@ pub(crate) mod test_util {
         BoardCtx { board, archive: Vec::new(), docs_dir: std::env::temp_dir().join("kanban-no-docs") }
     }
 
-    /// Like `ctx()` with a real, empty docs folder (kept for the test run).
+    /// Like `ctx()` with a real, empty board folder (kept for the test run).
     pub fn ctx_with_docs() -> BoardCtx {
         let mut c = ctx();
-        c.docs_dir = tempfile::tempdir().unwrap().keep();
+        c.docs_dir = tempfile::tempdir().unwrap().keep().join("docs");
         c
     }
 }

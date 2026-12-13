@@ -38,6 +38,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Puts back what was last deleted from `path`.
+pub fn restore_from_bin(path: &Path) -> Result<(), String> {
+    let items = trash::os_limited::list().map_err(|e| e.to_string())?;
+    let Some(newest) = items.into_iter().filter(|i| i.original_path() == path).max_by_key(|i| i.time_deleted) else {
+        return Err(format!("“{}” is no longer in the Recycle Bin", path.file_name().unwrap_or_default().to_string_lossy()));
+    };
+    trash::os_limited::restore_all([newest]).map_err(|e| e.to_string())
+}
+
 /// Load JSON from `path`, falling back to `<path>.bak` if the main file doesn't parse.
 /// Never writes: a damaged file is left exactly as it is.
 pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
