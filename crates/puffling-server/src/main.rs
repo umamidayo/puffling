@@ -104,8 +104,9 @@ fn print_link(code: &str) {
 
 /// Held as long as the folder is in use.
 fn alone(folder: &Path) -> Result<File, Error> {
-    std::fs::create_dir_all(folder)?;
-    let lock = File::create(folder.join("puffling.lock"))?;
+    let lock = std::fs::create_dir_all(folder)
+        .and_then(|()| File::create(folder.join("puffling.lock")))
+        .map_err(|e| Error::No(format!("the server can't write to its folder {}: {e}", folder.display())))?;
     match lock.try_lock() {
         Ok(()) => Ok(lock),
         Err(TryLockError::WouldBlock) => no("a server is already running on this folder"),

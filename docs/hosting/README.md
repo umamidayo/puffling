@@ -33,6 +33,7 @@ This sets up the server, and Caddy in front of it for https.
    ```
    docker compose logs puffling
    ```
+   If it says that it can't write to its folder, repeat the `chown` of step 4.
 
 The link works once and makes you the owner. From then on you invite people in Puffling.
 

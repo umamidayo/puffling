@@ -256,7 +256,7 @@ Anything in the app (part 3) and on screen (part 4); file contents, fetching and
 ## Built, and left for later
 Built 2026-12-13. Different from the plan: a command `restore <backup>`; a first message may be 1 MB; `UnknownBoard` beside `BoardGone`; asking for a whole board is answered as `parted`; batches go at most 8 deep; ids are lower case and safe as file names.
 
-**Not tried yet:** task 8's steps 1 to 3, so everything on Linux, the container and the guide.
+**Tried on Linux** in Docker the same day: all tests, the container, and each command in the guide. **Not tried:** Caddy with a real web address, the `chown` step on a Linux host, and running without Docker on Linux.
 
 **For part 3 (the app).** `crates/puffling-server/src/test_app.rs` shows what to do with each message.
 - Don't make a change over 20 MB: the server refuses it, and cuts the line over 24 MB.

@@ -32,6 +32,15 @@ fn a_second_one_on_the_folder_stops() {
 }
 
 #[test]
+fn a_folder_it_cant_use_is_named() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("in the way");
+    std::fs::write(&file, "").unwrap();
+    let o = command(&file, &["--port", "0"]);
+    assert!(!o.status.success() && said(&o).contains("in the way"), "{}", said(&o));
+}
+
+#[test]
 fn commands_work_while_it_runs_and_need_a_server() {
     let d = tempfile::tempdir().unwrap();
     let _p = Program::start(d.path());
