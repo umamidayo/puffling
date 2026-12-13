@@ -2026,6 +2026,96 @@ pub(crate) mod tests {
         assert_eq!(card_ids(&app, 0)[0], a);
     }
 
+    fn seen(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view())
+    }
+
+    /// Picks up card `idx` of column `col`, moves the pointer over each place in turn, and lets go.
+    fn carry_over(app: &mut App, (col, idx): (usize, usize), places: &[Point]) {
+        let item = drag::Item::Card { id: card_ids(app, col)[idx].clone(), from_col: col, from_idx: idx };
+        let _ = app.update(Message::Drag(drag::Event::Press(item)));
+        for p in [Point::ORIGIN, Point::new(30.0, 0.0)] {
+            let _ = app.update(Message::CursorMoved(p));
+        }
+        for p in places {
+            let mut ui = seen(app);
+            // The first move only enters what is there.
+            for position in [*p - iced::Vector::new(1.0, 0.0), *p] {
+                ui.point_at(position);
+                let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position })]);
+            }
+            for m in ui.into_messages().collect::<Vec<_>>() {
+                let _ = app.update(m);
+            }
+        }
+        let _ = app.update(Message::Drag(drag::Event::Release));
+    }
+
+    #[test]
+    fn a_card_lands_anywhere_on_an_empty_column_and_below_it() {
+        use kanban_core::model::{Layout, LayoutMode};
+        for (mode, lanes) in [(LayoutMode::Row, None), (LayoutMode::Wrap, None), (LayoutMode::Stack, None), (LayoutMode::Row, Some(LaneBy::Priority))] {
+            let (_d, mut app) = test_app();
+            let last = board(&app).columns.len() - 1;
+            let a = add_card(&mut app, 0, "a");
+            let layout = Layout { mode, swimlanes: lanes, ..board(&app).layout };
+            let _ = app.update(Message::SetLayout(layout));
+            app.toasts.items.clear();
+            let head = seen(&app).find(board(&app).columns[last].name.as_str()).unwrap().bounds();
+            // Lanes have their title between the head and the cells.
+            let empty = Point::new(head.x, head.y + if lanes.is_some() { 110.0 } else { 60.0 });
+            let below = Point::new(head.x, app.size.height - 20.0);
+            for place in [head.center(), empty, below] {
+                carry_over(&mut app, (0, 0), &[place]);
+                assert_eq!(card_ids(&app, last), std::slice::from_ref(&a), "{mode:?} {lanes:?} {place:?}");
+                let _ = app.update(Message::Key(Action::Undo));
+                app.toasts.items.clear();
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_with_cards_keeps_the_place_that_was_picked() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let [x, y] = ["xx", "yy"].map(|t| add_card(&mut app, 1, t));
+        app.toasts.items.clear();
+        let head = seen(&app).find(board(&app).columns[1].name.as_str()).unwrap().bounds().center();
+        let on_y = seen(&app).find("yy").unwrap().bounds();
+        let before_y = Point::new(on_y.x, on_y.y - 8.0);
+        let below = Point::new(head.x, app.size.height - 20.0);
+        for after in [head, below] {
+            carry_over(&mut app, (0, 0), &[before_y, after]);
+            assert_eq!(card_ids(&app, 1), [&x, &a, &y].map(|s| s.clone()), "{after:?}");
+            let _ = app.update(Message::Key(Action::Undo));
+            app.toasts.items.clear();
+        }
+        // Past an empty column, to the header of one with cards: not left behind in the empty one.
+        let far = seen(&app).find(board(&app).columns[2].name.as_str()).unwrap().bounds().center();
+        carry_over(&mut app, (0, 0), &[far, head]);
+        assert_eq!(card_ids(&app, 1), [&x, &y, &a].map(|s| s.clone()));
+        // Back on its own column it stays where it was.
+        carry_over(&mut app, (1, 0), &[far, head]);
+        assert_eq!(card_ids(&app, 1), [x, y, a]);
+    }
+
+    #[test]
+    fn an_empty_column_keeps_its_height_while_a_card_is_dragged() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let add = |app: &App| {
+            let mut ui = seen(app);
+            let all = ui.find(|c: iced_test::selector::Candidate<'_>| match c {
+                iced_test::selector::Candidate::Text { content, visible_bounds: Some(b), .. } if content == "+ Add card" && b.x > 500.0 => Some(b),
+                _ => None,
+            });
+            all.unwrap().y
+        };
+        let before = add(&app);
+        let _ = app.update(Message::Drag(drag::Event::Press(drag::Item::Card { id: a, from_col: 0, from_idx: 0 })));
+        assert_eq!(add(&app), before);
+    }
+
     fn landings(app: &App, id: &str) -> Option<bool> {
         app.anims.landing(id, Instant::now()).map(|l| l.last)
     }

@@ -5,6 +5,7 @@ use crate::icons;
 use super::menus::MenuId;
 use super::anim::pop;
 use crate::widgets::away::away;
+use crate::widgets::below::below;
 use crate::widgets::carry::carry;
 use crate::widgets::controls::{SHAKE, action, hint, nothing, round_in, shake, well};
 use crate::widgets::live::{glyph, live};
@@ -214,7 +215,7 @@ pub fn row_ranges(len: usize, n: usize) -> Vec<std::ops::Range<usize>> {
 
 /// The plain layout: one column after another, with drop gaps between them.
 fn columns_row<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
-    columns_in(app, b, 0..b.columns.len(), cw, dir, now).into()
+    columns_in(app, b, 0..b.columns.len(), cw, dir, now)
 }
 
 /// The Rows arrangement: the same columns, `per_row` to a row. Gaps and hover use the real column index.
@@ -231,14 +232,15 @@ fn columns_rows<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: Ins
 }
 
 /// Columns `range` with their drop gaps; the last range also gets the end gap and "+ Add column".
-fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw: f32, dir: &'a Path, now: Instant) -> iced::widget::Row<'a, Message> {
+fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
     let dragging_column = match app.drag.item() {
         Some(Item::Column { id, .. }) => Some(id.as_str()),
         _ => None,
     };
     let mut cols = row![];
     let last = range.end == b.columns.len();
-    for (ci, col) in b.columns.iter().enumerate().take(range.end).skip(range.start) {
+    let first = range.start;
+    for (ci, col) in b.columns.iter().enumerate().take(range.end).skip(first) {
         cols = cols.push(column_gap(app, ci, cw, now));
         let view = column_view(app, b, ci, col, cw, dir, now, dragging_column == Some(col.id.as_str()));
         let view = carry(view, |g| Message::Grab(g, false)).fall(app.anims.fall(&col.id, now)).nudge(Vector::new(app.anims.nudged(&col.id, now), 0.0));
@@ -249,7 +251,7 @@ fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw:
         cols = cols.push(area);
     }
     if !last {
-        return cols;
+        return card_area(app, b, cols, first, false, None, cw);
     }
     cols = cols.push(column_gap(app, b.columns.len(), cw, now));
     let len = b.columns.len();
@@ -257,7 +259,18 @@ fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw:
     if !app.drag.is_idle() {
         end = end.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: len, x: 0.0, width: 1.0 }));
     }
-    cols.push(end)
+    card_area(app, b, cols.push(end), first, true, None, cw)
+}
+
+/// A row of columns from `first` on, where a dragged card can be let go anywhere: on a column's head, in its
+/// empty space, or below it (with `to_end`, down to the bottom of the board).
+fn card_area<'a>(app: &'a App, b: &'a Board, cols: iced::widget::Row<'a, Message>, first: usize, to_end: bool, lane: Option<usize>, cw: f32) -> Element<'a, Message> {
+    let on = app.drag.is_dragging();
+    below(cols, to_end, move |p| {
+        let col = first + (p.x / (cw + COL_GAP)) as usize;
+        let len = b.columns.get(col).filter(|_| on)?.cards.len();
+        Some(Message::Drag(DragEvent::HoverColumnArea { col, len, lane }))
+    })
 }
 
 /// The growing gap where a dragged column will land.
@@ -514,7 +527,8 @@ fn columns_stack<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: In
             // Bands vary in height, so a dropped column lands before the band under the pointer.
             area = area.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: ci, x: 0.0, width: 1.0 }));
         }
-        bands = bands.push(area);
+        let (on, len) = (app.drag.is_dragging(), col.cards.len());
+        bands = bands.push(below(area, ci + 1 == b.columns.len(), move |_| on.then_some(Message::Drag(DragEvent::HoverColumnArea { col: ci, len, lane: None }))));
     }
     let len = b.columns.len();
     bands = bands.push(band_gap(app, len, now));
@@ -599,7 +613,7 @@ fn add_card<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, li: Opti
 fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32, dir: &'a Path, now: Instant, dim: bool) -> Element<'a, Message> {
     let typing = matches!(&app.editing, Editing::NewCard { column_id, .. } if *column_id == col.id);
     // The button under it is the one that helps.
-    let empty = (col.cards.is_empty() && !typing && app.drag.is_idle()).then(|| nothing("No cards yet", None));
+    let empty = (col.cards.is_empty() && !typing).then(|| nothing("No cards yet", None));
     let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(empty).push(add_card(app, b, ci, col, None, None));
     space(container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)), col, None)
 }
@@ -618,7 +632,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
         }
         heads = heads.push(area);
     }
-    let mut body = column![heads].spacing(10);
+    let mut body = column![card_area(app, b, heads, 0, false, None, cw)].spacing(10);
     let all = lanes::lanes(&b.settings, by);
     let mut buckets: Vec<Vec<Vec<(usize, &Card)>>> = b.columns.iter().map(|c| lane_buckets(app, &b.settings, c, by, &all)).collect();
     for (li, lane) in all.iter().enumerate() {
@@ -636,7 +650,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
             let content = column![card_list(app, b, ci, col, cw, dir, now, Some((li, cards))), add_card(app, b, ci, col, Some(li), Some(lane.key.clone()))].spacing(6);
             cells = cells.push(space(cell(content.into(), col), col, Some(lane.key.clone())));
         }
-        body = body.push(cells);
+        body = body.push(card_area(app, b, cells, 0, li + 1 == all.len(), Some(li), cw));
     }
     body.into()
 }
