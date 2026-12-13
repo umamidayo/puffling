@@ -32,10 +32,14 @@ pub struct State {
     /// Whether Kanban is the active window.
     pub focused: bool,
     /// The newest activity entry looked at, per board.
-    seen: HashMap<String, Option<String>>,
+    seen: HashMap<String, String>,
+    /// Claude's changes from before this aren't news.
+    started: jiff::Timestamp,
     /// Per board: when Claude last made a pop-up or sound, and how many changes came since.
     burst: HashMap<String, (Instant, usize)>,
     announced: Announced,
+    /// The cards in the last due note, until Windows has shown it.
+    due_sent: Vec<String>,
 }
 
 impl Default for State {
@@ -47,8 +51,10 @@ impl Default for State {
             notes: Vec::new(),
             focused: true,
             seen: HashMap::new(),
+            started: jiff::Timestamp::now(),
             burst: HashMap::new(),
             announced: Announced::new(),
+            due_sent: Vec::new(),
         }
     }
 }
@@ -80,6 +86,12 @@ struct DueCard {
     stage: Stage,
 }
 
+impl DueCard {
+    fn key(&self) -> String {
+        format!("{}/{}", self.board, self.card)
+    }
+}
+
 /// What each card was last announced for, by "board/card".
 type Announced = BTreeMap<String, (Date, Stage)>;
 
@@ -101,7 +113,7 @@ fn newly_due(announced: &mut Announced, found: Vec<DueCard>) -> Vec<DueCard> {
     found
         .into_iter()
         .filter(|c| {
-            let key = format!("{}/{}", c.board, c.card);
+            let key = c.key();
             let now = (c.due, c.stage);
             let known = before.get(&key) == Some(&now);
             announced.insert(key, now);
@@ -143,6 +155,8 @@ pub enum Msg {
     Hourly,
     Clicked(Target),
     Focus(bool),
+    /// The notifications went out: the tags of those that failed, and the sound to play now.
+    Shown { failed: Vec<String>, then: Option<SoundEvent> },
 }
 
 pub fn event_name(e: SoundEvent) -> &'static str {
@@ -183,9 +197,7 @@ impl App {
         Some(sound::file(self.store.data_dir(), name).unwrap_or_default())
     }
 
-    /// Remembers where every board's activity stands, so only later changes are announced.
     pub(super) fn start_alerts(&mut self) {
-        self.alerts.seen = self.boards.iter().map(|(id, _)| (id.clone(), self.newest_entry(id))).collect();
         self.alerts.announced = load_json(&self.prefs_dir.join(ANNOUNCED_FILE)).unwrap_or_default();
     }
 
@@ -194,13 +206,11 @@ impl App {
         if !self.prefs.notify.due || self.prefs.notify.is_quiet(now.time()) {
             return;
         }
-        let Ok((boards, mut unread)) = self.store.list_boards_lenient() else { return };
-        let mut found = Vec::new();
+        let Ok((boards, _)) = self.store.list_boards_lenient() else { return };
+        let (mut found, mut read) = (Vec::new(), HashSet::new());
         for (id, _) in boards {
-            let Ok(ctx) = self.store.load_board(&id) else {
-                unread.push(id);
-                continue;
-            };
+            let Ok(ctx) = self.store.load_board(&id) else { continue };
+            read.insert(id.clone());
             let b = ctx.board;
             // The last column means done.
             let open = if b.columns.len() > 1 { &b.columns[..b.columns.len() - 1] } else { &b.columns[..] };
@@ -215,23 +225,30 @@ impl App {
         found.sort_by_key(|c| c.due);
         let before = self.alerts.announced.clone();
         let new = newly_due(&mut self.alerts.announced, found);
-        // A board that can't be read right now keeps what was announced.
-        let kept = before.iter().filter(|(k, _)| unread.iter().any(|b| k.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with('/'))));
+        // Boards that can't be read right now or live in another data folder keep what was announced.
+        let kept = before.iter().filter(|(k, _)| k.split_once('/').is_some_and(|(b, _)| !read.contains(b)));
         self.alerts.announced.extend(kept.map(|(k, v)| (k.clone(), *v)));
         if !new.is_empty() {
             self.alerts.notes.push(due_note(&new, now));
+            self.alerts.due_sent = new.iter().map(DueCard::key).collect();
         }
         if self.alerts.announced != before {
-            // If this fails, the copy in memory still prevents repeats until the app closes.
-            let _ = save_json(&self.prefs_dir.join(ANNOUNCED_FILE), &self.alerts.announced);
+            self.save_announced();
         }
+    }
+
+    /// If this fails, the copy in memory still prevents repeats until the app closes.
+    fn save_announced(&self) {
+        let _ = save_json(&self.prefs_dir.join(ANNOUNCED_FILE), &self.alerts.announced);
     }
 
     /// Announces what Claude changed on `board` since the last look.
     pub(super) fn claude_changed(&mut self, board: &str, now: Instant) {
-        let log = self.activity(board);
-        let seen = self.alerts.seen.insert(board.into(), log.last().map(|e| e.id.clone())).flatten();
-        let since = jiff::Timestamp::now() - NEWS;
+        // A log that can't be read right now changes nothing; the next event looks again.
+        let log = kanban_core::activity::read(&self.store.activity_path(board)).unwrap_or_default();
+        let Some(last) = log.last() else { return };
+        let seen = self.alerts.seen.insert(board.into(), last.id.clone());
+        let since = self.alerts.started.max(jiff::Timestamp::now() - NEWS);
         let news: Vec<_> = kanban_core::activity::entries_after(&log, seen.as_deref())
             .iter()
             .filter(|e| e.by == Author::Claude && e.at >= since)
@@ -244,7 +261,8 @@ impl App {
             self.alerts.cues.push(SoundEvent::Claude);
         }
         if self.prefs.notify.claude && !self.alerts.focused {
-            let mut body = self.boards.iter().find(|(id, _)| id == board).map(|(_, n)| n.clone()).unwrap_or_default();
+            // From disk: the sidebar's list may not have Claude's new board yet.
+            let mut body = self.store.load_board(board).map(|c| c.board.name).unwrap_or_default();
             if count > 1 {
                 body.push_str(&format!("\nand {} more", count - 1));
             }
@@ -286,14 +304,22 @@ impl App {
             cues.push(SoundEvent::Notification);
         }
         let sound = pick(&cues, &self.prefs, quiet);
-        let silent = sound.is_some();
-        let show = if notes.is_empty() {
-            Task::none()
-        } else {
-            // Failures are shown by the test button in Preferences.
-            Task::future(blocking(move || notes.iter().for_each(|n| drop(winnotify::show(n, silent))))).discard()
+        if notes.is_empty() {
+            return self.play_cue(sound);
+        }
+        // The notification's own sound waits until Windows has shown one.
+        let (after, at_once) = if sound == Some(SoundEvent::Notification) { (sound, None) } else { (None, sound) };
+        let show = move || {
+            let total = notes.len();
+            let failed: Vec<String> = notes.into_iter().filter(|n| winnotify::show(n, sound.is_some()).is_err()).map(|n| n.tag).collect();
+            Msg::Shown { then: after.filter(|_| failed.len() < total), failed }
         };
-        Task::batch([show, sound.map_or_else(Task::none, |e| self.play_sound(e, move |r| Message::Alerts(Msg::Played(e, r))))])
+        let show = Task::future(blocking(show)).and_then(|m| Task::done(Message::Alerts(m)));
+        Task::batch([show, self.play_cue(at_once)])
+    }
+
+    fn play_cue(&self, sound: Option<SoundEvent>) -> Task<Message> {
+        sound.map_or_else(Task::none, |e| self.play_sound(e, move |r| Message::Alerts(Msg::Played(e, r))))
     }
 
     pub(super) fn play_sound(&self, e: SoundEvent, done: impl FnOnce(Result<Option<String>, String>) -> Message + Send + 'static) -> Task<Message> {
@@ -315,6 +341,16 @@ impl App {
             // Without a sound device there's nothing to hear; the ▶ button in Preferences says so.
             Msg::Played(..) => {}
             Msg::Hourly => self.check_due(jiff::ZonedDateTime::now().datetime()),
+            // Windows has Kanban's notifications turned off, say. The test button in Preferences tells why.
+            Msg::Shown { failed, then } => {
+                if failed.iter().any(|tag| tag.starts_with("due-")) {
+                    for key in std::mem::take(&mut self.alerts.due_sent) {
+                        self.alerts.announced.remove(&key);
+                    }
+                    self.save_announced();
+                }
+                return self.play_cue(then);
+            }
             Msg::Focus(on) => self.alerts.focused = on,
             Msg::Clicked(target) => {
                 self.open_target(target);
@@ -614,6 +650,88 @@ mod tests {
         claude_adds(&app, &other, &["newer"]);
         let _ = app.handle(Message::Disk(vec![DiskEvent::All]));
         assert_eq!(notes(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn another_data_folder_keeps_what_was_announced() {
+        let (_d, mut app) = test_app();
+        let other = tempfile::tempdir().unwrap();
+        let now = jiff::ZonedDateTime::now().datetime();
+        let card = add_card(&mut app, 0, "a");
+        set_due(&mut app, &card, Some(date(2026, 12, 1)));
+        app.check_due(now);
+        assert_eq!(notes(&mut app).len(), 1);
+        app.switch_data_folder(Some(other.path().into())).unwrap();
+        app.switch_data_folder(None).unwrap();
+        assert_eq!(notes(&mut app), []);
+    }
+
+    #[test]
+    fn due_cards_that_couldnt_be_shown_are_tried_again() {
+        let (d, mut app) = test_app();
+        let noon = date(2026, 12, 12).at(12, 0, 0, 0);
+        let card = add_card(&mut app, 0, "a");
+        set_due(&mut app, &card, Some(date(2026, 12, 1)));
+        app.check_due(noon);
+        let tag = notes(&mut app).remove(0).tag;
+        // Another note failing says nothing about this one.
+        let _ = app.update(Message::Alerts(Msg::Shown { failed: vec!["claude-x".into()], then: None }));
+        app.check_due(noon);
+        assert_eq!(notes(&mut app), []);
+        let _ = app.update(Message::Alerts(Msg::Shown { failed: vec![tag], then: None }));
+        app.check_due(noon);
+        let tag = notes(&mut app).remove(0).tag;
+        // Also after a restart.
+        let _ = app.update(Message::Alerts(Msg::Shown { failed: vec![tag], then: None }));
+        let (mut again, _) = App::open(d.path().into(), d.path().into());
+        again.check_due(noon);
+        assert_eq!(notes(&mut again).len(), 1);
+    }
+
+    #[test]
+    fn unreadable_log_repeats_nothing() {
+        let (_d, mut app) = test_app();
+        app.alerts.focused = false;
+        let id = app.current.clone().unwrap();
+        claude_adds(&app, &id, &["a"]);
+        app.claude_changed(&id, Instant::now());
+        assert_eq!(notes(&mut app).len(), 1);
+        let log = app.store.activity_path(&id);
+        let away = log.with_extension("away");
+        std::fs::rename(&log, &away).unwrap();
+        app.claude_changed(&id, Instant::now());
+        std::fs::create_dir(&log).unwrap(); // a folder can't be read as a file
+        app.claude_changed(&id, Instant::now());
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&away, &log).unwrap();
+        app.claude_changed(&id, Instant::now());
+        assert_eq!(notes(&mut app), []);
+    }
+
+    #[test]
+    fn log_unreadable_at_startup_repeats_nothing() {
+        let (d, app) = test_app();
+        let id = app.current.clone().unwrap();
+        claude_adds(&app, &id, &["old"]);
+        let log = app.store.activity_path(&id);
+        let away = log.with_extension("away");
+        std::fs::rename(&log, &away).unwrap();
+        let (mut app, _) = App::open(d.path().into(), d.path().into());
+        app.alerts.focused = false;
+        std::fs::rename(&away, &log).unwrap();
+        app.claude_changed(&id, Instant::now());
+        assert_eq!(notes(&mut app), []);
+    }
+
+    #[test]
+    fn new_board_by_claude_is_named() {
+        let (_d, mut app) = test_app();
+        app.alerts.focused = false;
+        let new = claude(&app).create_board("Trip", Preset::Software).unwrap();
+        claude_adds(&app, &new, &["a"]);
+        // Its change can arrive before the board list is read again.
+        app.claude_changed(&new, Instant::now());
+        assert_eq!(notes(&mut app)[0].body, "Trip");
     }
 
     #[test]
