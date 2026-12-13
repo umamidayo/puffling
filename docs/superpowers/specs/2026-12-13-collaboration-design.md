@@ -105,7 +105,7 @@ It runs while Puffling is open or in the tray, whichever profile is showing.
 |---|---|
 | Different fields of one card | Both count |
 | The same field | The one that reaches the server last counts. If it was made without having seen the other, that person is told: "Sam also changed the title of “Fix login”", with **Put mine back** |
-| The same description or comment text | Merged by paragraph, like pages (below); the card window shows the choice as it does today |
+| The same description | Merged by paragraph, like pages (below); the card window shows the choice as it does today |
 | Tags, people, checklist | Merged item by item against the replaced value: what either person added, removed or ticked counts. Checklist items get an id for this |
 | Two moves of one card | The last one counts |
 | A card dropped among cards that moved meanwhile | It goes after the same card as when it was dropped; if that one has gone, to the same place by number. `MoveCard`, `AddCard`, `RestoreCard` and `MoveColumn` carry the neighbour's id for this |
