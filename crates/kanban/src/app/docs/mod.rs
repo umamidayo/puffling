@@ -89,6 +89,8 @@ pub enum Msg {
     /// Opens an attachment, or a YouTube link, outside the app.
     OpenFile(String),
     OpenLink(String),
+    /// Moves an attachment to the Recycle Bin (the toast can undo it).
+    RemoveFile(String),
     /// Plays a clip, or pauses and continues it.
     Play(PathBuf),
     Scrub(PathBuf, f32),
@@ -460,6 +462,13 @@ impl App {
                     Some(Err(e)) => self.error(e),
                     None => self.error(format!("“{name}” isn't a media file of this board")),
                 }
+            }
+            Msg::RemoveFile(name) => {
+                // Windows can't move a file that's in use.
+                if self.docs.audio.as_ref().is_some_and(|a| a.path.file_name().is_some_and(|f| f.eq_ignore_ascii_case(&name))) {
+                    self.docs.audio = None;
+                }
+                self.run_op(Op::RemoveFile { name });
             }
             Msg::Play(path) => match self.docs.audio.as_ref().filter(|a| a.path == path) {
                 Some(clip) => clip.toggle(),
@@ -901,6 +910,20 @@ mod tests {
             go(&mut app);
             assert!(!app.keeps_playing(&clip), "case {n}");
         }
+    }
+
+    #[test]
+    #[ignore = "uses the real Recycle Bin; run by hand"]
+    fn removed_file_is_undoable_from_its_toast() {
+        let (_d, mut app) = open_page("![[a.wav]]\n");
+        put_file(&app, "a.wav", &crate::media::wav(1));
+        app.refresh_docs();
+        let _ = app.update(Message::Docs(Msg::RemoveFile("a.wav".into())));
+        assert!(app.docs.files.is_empty());
+        assert_eq!((last_toast(&app), file(&app, "A").as_str()), ("Removed file a.wav", "![[a.wav]]\n"));
+        let toast = app.toasts.items.last().unwrap().id;
+        let _ = app.update(Message::UndoToast(toast));
+        assert_eq!(app.docs.files, ["a.wav"]);
     }
 
     #[test]

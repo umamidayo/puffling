@@ -5,6 +5,7 @@ use crate::icons;
 use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, Padding};
+use kanban_core::markdown::{MediaKind, media_kind};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let d = &app.docs;
@@ -48,6 +49,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .into()
         };
         list = list.push(item);
+    }
+    if !d.files.is_empty() {
+        list = list.push(container(text("Files").size(ts(12.0)).color(tok().muted)).padding(Padding::from([4, 8]).top(14)));
+    }
+    for f in &d.files {
+        let kind = media_kind(f);
+        let icon = match kind {
+            Some(MediaKind::Image) => "image",
+            Some(MediaKind::Video) => "film",
+            Some(MediaKind::Audio) => "music",
+            None => "file",
+        };
+        // One line: a long name is cut off, not wrapped.
+        let name = container(text(f.as_str()).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true);
+        let open = button(row![icons::ui(icon, 14.0, SOFT), name].spacing(6).align_y(Alignment::Center))
+            .width(Fill)
+            .padding([5, 8])
+            .style(theme::button_ghost)
+            .on_press_maybe(kind.map(|_| msg(Msg::OpenFile(f.clone()))));
+        let remove = button(icons::ui("trash-2", 13.0, SOFT)).padding(4).style(theme::button_ghost).on_press(msg(Msg::RemoveFile(f.clone())));
+        list = list.push(row![open, remove].spacing(2).align_y(Alignment::Center));
     }
     let page: Element<'_, Message> = match &d.open {
         Some(e) => {
