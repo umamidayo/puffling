@@ -1720,7 +1720,7 @@ impl App {
                 }
                 self.error("Something isn't saved yet. Close again to close without it.");
             }
-            Message::Window(titlebar::Msg::Opened(id)) if self.tray.menu == Some(id) => return window::run(id, |w| tray::prepare(w)).discard(),
+            Message::Window(titlebar::Msg::Opened(id)) if self.tray.menu == Some(id) => return tray::put_away(id),
             Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {
                 self.modal = Modal::Settings(settings::State::new(EntryKind::Priority));

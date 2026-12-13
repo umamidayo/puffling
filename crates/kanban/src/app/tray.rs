@@ -1,5 +1,6 @@
 //! The icon beside the clock, and its menu: a small window of our own, because Windows' menus can't be styled.
-//! The window waits outside the screen, so it is there at once when it is asked for.
+//! The window waits hidden, so it is there at once when it is asked for. Hidden, not off the screen: iced draws every
+//! visible window after each message, and while the mouse moves fast only the first of two gets its turn.
 use super::{App, Message, alerts, titlebar};
 use crate::theme::{self, SEMIBOLD, resolve, tok, ts};
 use crate::widgets::controls::{Badge, Strip, strip, strip_height};
@@ -7,7 +8,7 @@ use crate::widgets::puffling::puffling;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Fill, Size, Subscription, Task, window};
-pub use native::{prepare, quit_running, wake};
+pub use native::{quit_running, wake};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Msg {
@@ -17,6 +18,8 @@ pub enum Msg {
     /// The icon was right-clicked, with the pointer here (in pixels).
     Menu(i32, i32),
     CloseMenu,
+    /// Hides the menu's window, now that it has drawn itself without its strips.
+    Hide,
 }
 
 #[derive(Debug, Default)]
@@ -68,10 +71,16 @@ impl App {
     }
 
     pub(super) fn tray_msg(&mut self, m: Msg) -> Task<Message> {
+        if m == Msg::Hide {
+            return match self.tray.menu {
+                Some(id) if !self.tray.open => window::run(id, |w| native::hide(w)).discard(),
+                _ => Task::none(),
+            };
+        }
         let was_open = std::mem::replace(&mut self.tray.open, matches!(m, Msg::Menu(..)));
         self.tray.lit = None;
         let away = match self.tray.menu {
-            Some(id) if was_open && !self.tray.open => window::run(id, |w| native::put_away(w)).discard(),
+            Some(id) if was_open && !self.tray.open => put_away(id),
             _ => Task::none(),
         };
         let then = match m {
@@ -79,7 +88,7 @@ impl App {
                 let size = size();
                 self.tray.menu.map_or_else(Task::none, |id| window::run(id, move |w| native::place(w, (x, y), size)).discard())
             }
-            Msg::CloseMenu => Task::none(),
+            Msg::CloseMenu | Msg::Hide => Task::none(),
             Msg::Open => self.show(),
             Msg::Quit if self.can_leave() => {
                 native::remove();
@@ -123,6 +132,12 @@ impl App {
         self.docs.audio = None;
         titlebar::hide()
     }
+}
+
+/// Takes the menu's window off the screen and hides it once it is drawn, so that it opens without a flash.
+pub fn put_away(id: window::Id) -> Task<Message> {
+    let drawn = async { tokio::time::sleep(std::time::Duration::from_millis(100)).await };
+    window::run(id, |w| native::put_away(w)).discard().chain(Task::perform(drawn, |()| Message::Tray(Msg::Hide)))
 }
 
 /// The menu. Its strips are made afresh each time it opens, so they come in like those of other menus.
@@ -170,8 +185,6 @@ mod native {
     const CLICKED: u32 = WM_APP + 1;
     const OPEN: u32 = WM_APP + 2;
     const QUIT: u32 = WM_APP + 3;
-    /// Far outside every screen.
-    const AWAY: i32 = -20_000;
 
     static EVENTS: Mutex<Option<UnboundedSender<Msg>>> = Mutex::new(None);
     /// The invisible window that owns the icon.
@@ -325,21 +338,20 @@ mod native {
         }
     }
 
-    /// Makes the menu's window one that Alt+Tab and the taskbar leave out, and lets it draw outside the screen.
-    pub fn prepare(w: &dyn Window) {
+    /// Off every screen but still drawn; out of Alt+Tab and the taskbar too.
+    pub fn put_away(w: &dyn Window) {
         let Some(h) = handle(w) else { return };
         // SAFETY: plain Win32 calls on our own live window.
         unsafe {
             SetWindowLongW(h, GWL_EXSTYLE, (GetWindowLongW(h, GWL_EXSTYLE) as u32 & !WS_EX_APPWINDOW | WS_EX_TOOLWINDOW) as i32);
-            SetWindowPos(h, HWND_TOPMOST, AWAY, AWAY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-            ShowWindow(h, SW_SHOWNOACTIVATE);
+            SetWindowPos(h, 0, -20_000, -20_000, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
         }
     }
 
-    pub fn put_away(w: &dyn Window) {
+    pub fn hide(w: &dyn Window) {
         if let Some(h) = handle(w) {
             // SAFETY: plain Win32 call on our own live window.
-            unsafe { SetWindowPos(h, 0, AWAY, AWAY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER) };
+            unsafe { ShowWindow(h, SW_HIDE) };
         }
     }
 
@@ -360,7 +372,7 @@ mod native {
             let (x, y) = corner(at, (wide, high), (left, top, right, bottom), px(8.0));
             // shortcut: these round corners have hard edges, use a see-through window once iced can make one on every computer.
             SetWindowRgn(h, CreateRoundRectRgn(0, 0, wide + 1, high + 1, px(40.0), px(40.0)), 1);
-            SetWindowPos(h, HWND_TOPMOST, x, y, wide, high, 0);
+            SetWindowPos(h, HWND_TOPMOST, x, y, wide, high, SWP_SHOWWINDOW);
             SetForegroundWindow(h);
         }
     }
@@ -413,6 +425,8 @@ mod tests {
         at_menu(&mut app, key(Named::Enter));
         assert!(!app.tray.open && !app.tray.hidden, "opened the window");
         let _ = app.update(Message::Tray(Msg::Menu(0, 0)));
+        let _ = app.update(Message::Tray(Msg::Hide));
+        assert!(app.tray.open, "a late hide leaves it open");
         at_menu(&mut app, Message::Alerts(alerts::Msg::Focus(false)));
         assert!(!app.tray.open, "a click elsewhere closes it");
     }
