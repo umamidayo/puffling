@@ -287,7 +287,7 @@ mod tests {
     }
 
     /// Pictures of the main screens at several sizes: `FIT_DIR=… cargo test -p kanban gallery -- --ignored`;
-    /// `FIT_ONLY=card` takes only those with "card" in their name.
+    /// `FIT_ONLY=card` takes only those with "card" in their name, `FIT_THEME=nord` another theme.
     #[test]
     #[ignore = "writes pictures for a person to look at"]
     fn gallery() {
@@ -296,6 +296,9 @@ mod tests {
         let (_d, mut app) = test_app();
         app.prefs.animations = false;
         app.anims.enabled = false;
+        if let Ok(t) = std::env::var("FIT_THEME") {
+            app.prefs.theme = crate::theme::THEMES.iter().find(|x| format!("{:?}", x.0).eq_ignore_ascii_case(&t)).expect("a theme").0;
+        }
         app.apply_look();
         let mut card = String::new();
         for (n, (c, t)) in [(0, "Book the flights"), (0, "Renew passport before March"), (1, "Compare hotels near the station"), (2, "Pick dates"), (0, "Plain card")].into_iter().enumerate() {
