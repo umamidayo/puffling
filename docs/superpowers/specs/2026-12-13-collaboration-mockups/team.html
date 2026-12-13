@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Working together</title>
+<style>
+:root{--bg:#0f1117;--panel:#171c2a;--card:#1c2234;--strip:#252c41;--tool:#222940;--badge:#3a4463;--well:#12151f;--accent:#7c6cf6;--text:#e6e8ee;--soft:#9aa1b5;--sky:#60a5fa;--cloud:#3470c4}
+*{box-sizing:border-box;margin:0}button,input{font:inherit;color:inherit;background:none;border:0}button{cursor:pointer;text-align:left}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body{font:13px "Segoe UI",sans-serif;color:var(--text);background:#08090d;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+b{font-weight:600}.soft{color:var(--soft)}.small{font-size:11.5px}.sp{flex:1}
+#try{display:flex;gap:4px 20px;padding:9px 14px;align-items:center;flex-wrap:wrap;color:var(--soft);min-height:50px}
+#try div{display:flex;gap:3px;align-items:center;flex-wrap:wrap}#try button{padding:6px 11px;border-radius:12px;color:var(--soft)}#try button:hover{color:var(--text)}#try button.on{background:var(--strip);color:var(--text);font-weight:600}
+#app{flex:1;min-height:0;background:var(--bg);border-radius:14px 14px 0 0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+#bar{height:34px;display:flex;align-items:center;gap:10px;padding:0 14px;color:var(--soft);font-weight:600;flex:none}
+#main{flex:1;min-height:0;display:flex;gap:18px;padding:0 10px 10px;transition:transform .19s}
+#side{width:206px;flex:none;background:var(--panel);border-radius:22px;padding:7px 5px 8px;display:flex;flex-direction:column;gap:3px}
+.row{display:flex;align-items:center;gap:9px;width:100%;min-height:46px;padding:0 6px 0 3px;border-radius:14px;white-space:nowrap}.row:hover{background:#e6e8ee0d}.row.on{background:#7c6cf640;min-height:54px}
+.row span.w{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis}
+.b{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:17px;flex:none;color:#fff;background:var(--c,#2c3245);transition:transform .12s;position:relative}button:hover>.b{transform:scale(1.07)}
+.n{position:absolute;right:-3px;top:-3px;min-width:16px;height:16px;border-radius:8px;background:#f59e0b;color:#1a1200;font-size:10.5px;font-weight:700;display:grid;place-items:center;padding:0 4px}
+#work{flex:1;min-width:0;padding-top:14px;display:flex;flex-direction:column;position:relative}
+#top{display:flex;align-items:center;gap:8px;min-height:40px;margin-bottom:14px}#top h1{font-size:20px;font-weight:600;white-space:nowrap}
+.tab{height:38px;min-width:38px;border-radius:14px;background:#1b2030;display:flex;gap:9px;align-items:center;justify-content:center;font-size:17px;color:var(--soft)}.tab.on{background:#2d2852;color:var(--text);padding:0 13px}.tab span{font-size:13px}
+.round{width:38px;height:38px;border-radius:50%;background:var(--tool);display:grid;place-items:center;font-size:17px;color:var(--soft);position:relative;flex:none}.round:hover{color:var(--text);background:var(--badge)}
+.face{--z:28px;width:var(--z);height:var(--z);border-radius:50%;display:inline-grid;place-items:center;font-size:calc(var(--z)*.43);font-weight:600;color:#11141d;background:var(--c);position:relative;flex:none}
+.faces{display:flex;padding-left:7px}.faces .face{margin-left:-7px;box-shadow:0 0 0 2px var(--bg)}.card .faces .face{--z:22px;box-shadow:0 0 0 2px var(--card)}
+.face.away{filter:saturate(.25) brightness(.6)}
+#cols{display:flex;gap:14px;overflow:auto;align-items:flex-start;flex:1;padding:2px}
+.col{width:268px;flex:none;background:var(--panel);border-radius:22px;padding:11px}.col header{display:flex;gap:10px;align-items:center;font-weight:600;font-size:14px;margin-bottom:12px}
+.ring{width:36px;height:36px;border-radius:50%;border:4px solid;display:grid;place-items:center}
+.card{display:block;width:100%;background:var(--card);border-radius:14px;padding:11px 14px;margin-bottom:10px;box-shadow:0 3px 8px #0005;font-size:14px;line-height:1.4;position:relative}.card:hover{background:#222a40}
+.card footer{display:flex;align-items:center;min-height:22px;margin-top:6px;font-size:11.5px}.dot{width:6px;height:6px;border-radius:50%;display:inline-block;margin-right:5px;vertical-align:2px}
+.open{box-shadow:0 0 0 2px var(--who),0 3px 8px #0005}.seen{color:var(--who);font-size:11px;margin-top:5px;display:block}
+
+.go{background:var(--accent);border-radius:16px;padding:10px 20px;font-weight:600;text-align:center}.go:hover{filter:brightness(1.12)}.go:disabled{opacity:.4;cursor:default;filter:none}.go.calm{background:var(--strip)}
+.field{width:100%;background:var(--well);border-radius:16px;padding:13px 16px;text-align:center}
+.join{max-width:410px;margin:7vh auto 0;text-align:center;display:grid;gap:13px;justify-items:center}.join>.b{width:76px;height:76px;font-size:38px}.say{min-height:18px;font-size:12.5px}
+@keyframes tool{from{transform:translateX(22px);opacity:0}}.tool{animation:tool .16s backwards}@keyframes pop{from{transform:scale(.9);opacity:0}}@keyframes in{from{transform:translateX(16px);opacity:0}}@keyframes up{from{transform:translateY(10px);opacity:0}}@keyframes wash{from{background:var(--c)}}@keyframes hop{0%,60%,100%{transform:none}30%{transform:translateY(-3px)}}
+.shade{position:absolute;inset:0;background:#080a1099;z-index:5;animation:up .12s}
+.sheet{position:absolute;z-index:6;background:var(--panel);border-radius:26px;padding:18px;width:500px;max-width:calc(100% - 24px);max-height:calc(100% - 50px);overflow:auto;left:50%;top:46%;translate:-50% -50%;animation:pop .17s;box-shadow:0 20px 60px #000a}
+.sheet.drawer{left:auto;top:10px;right:10px;bottom:10px;translate:none;max-height:none;width:350px;animation:in .19s}
+.h{display:flex;align-items:center;gap:10px;margin-bottom:14px}.h h2{font-size:18px;font-weight:600;flex:1}
+.strip{display:flex;align-items:center;gap:10px;background:var(--strip);border-radius:15px;padding:7px 12px 7px 8px;width:100%;animation:up .13s backwards}.strip:hover{filter:brightness(1.15)}.strip .b{width:30px;height:30px;font-size:15px}div.strip:hover{filter:none}
+.stack{display:grid;gap:6px}
+.pop{position:absolute;z-index:8;width:236px}
+.person{display:flex;align-items:center;gap:12px;width:100%;padding:7px 8px;border-radius:16px}.person:hover{background:#e6e8ee0d}.person .more{opacity:0;font-size:17px;color:var(--soft)}.person:hover .more,.person:focus .more{opacity:1}
+.plus{width:58px;height:58px;border-radius:50%;border:2px dashed #56607f;display:grid;place-items:center;font-size:24px;color:var(--soft)}
+.more3{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}.more3 button{display:flex;align-items:center;gap:8px;padding:5px 12px 5px 5px;border-radius:17px;color:var(--soft)}.more3 button:hover,.more3 button.on{color:var(--text);background:#e6e8ee0d}.more3 .b{width:28px;height:28px;font-size:14px}
+.link{display:flex;gap:8px;align-items:center;background:var(--well);border-radius:16px;padding:6px 6px 6px 16px}.link code{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12.5px Consolas,monospace;color:#c9d1ea}
+/* the page */
+#paper{flex:1;overflow:auto;background:#141824;border-radius:24px;padding:26px 60px 60px;position:relative}#paper .in{max-width:760px;margin:auto;position:relative}
+#paper h1{font-size:28px;font-weight:600;margin-bottom:18px}.p{font-size:15px;line-height:1.7;padding:5px 10px;margin:0 -10px 7px;border-radius:12px;position:relative;transition:background .2s;outline:0}.p.me{background:#e6e8ee08}
+.new{border-radius:5px;animation:wash 1.6s;animation-timing-function:ease-out}
+.car{display:inline-block;width:2px;height:1.25em;background:var(--c);vertical-align:-.25em;margin:0 -1px;position:relative;border-radius:1px}
+.flag{position:absolute;left:0;bottom:calc(100% - 1px);background:var(--c);color:#11141d;font-size:11px;font-weight:600;line-height:1;padding:4px 7px;border-radius:9px 9px 9px 0;white-space:nowrap;display:flex;gap:5px;align-items:center;transition:opacity .25s;z-index:2}.flag.idle{opacity:0}.car:hover .flag{opacity:1}
+.car::before{content:"";position:absolute;left:-2px;top:-3px;width:6px;height:6px;border-radius:50%;background:var(--c)}
+.dots{display:inline-flex;gap:2.5px}.dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:hop .9s infinite}.dots i:nth-child(2){animation-delay:.12s}.dots i:nth-child(3){animation-delay:.24s}
+/* messages */
+.msg{background:var(--strip);border-radius:17px;padding:10px 12px;display:flex;gap:11px;align-items:flex-start;animation:up .15s backwards;line-height:1.4}.msg .b{width:32px;height:32px;font-size:16px}.msg .acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.msg .acts button{background:#39425f;border-radius:12px;padding:5px 12px;font-weight:600;font-size:12px}.msg .acts button:first-child{background:var(--accent)}.msg .acts button:hover{filter:brightness(1.13)}
+.x{color:var(--soft);font-size:15px;padding:5px;border-radius:50%;flex:none;display:grid}.x:hover{color:var(--text);background:#e6e8ee14}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two>button{background:var(--card);border-radius:18px;padding:13px;display:grid;gap:9px;align-content:start;line-height:1.55;font-size:14px;box-shadow:0 0 0 0 var(--c);transition:box-shadow .12s}.two>button:hover{box-shadow:0 0 0 2px var(--c)}.two mark{background:color-mix(in srgb,var(--c) 30%,transparent);color:inherit;border-radius:4px;padding:0 2px}
+#toast{position:absolute;right:16px;bottom:16px;z-index:20;background:var(--strip);border-radius:17px;padding:9px 16px 9px 9px;display:flex;gap:10px;align-items:center;animation:in .2s;box-shadow:0 8px 24px #0008}#toast:empty{display:none}
+.piece{display:flex;align-items:center;gap:11px;width:100%;padding:8px 10px;border-radius:16px}.piece:hover{background:#e6e8ee0d}.circles{display:flex;gap:12px;padding:8px 10px 4px 54px;flex-wrap:wrap}.circles button{display:grid;justify-items:center;gap:5px;font-size:11.5px;animation:up .13s backwards}.circles .face{--z:36px;transition:transform .12s}.circles button:hover .face{transform:scale(1.1)}.circles .on .face{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--text)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<div id="try"></div>
+<div id="app"><div id="bar"></div><div id="main"><nav id="side"></nav><main id="work"></main></div><div id="over"></div><div id="toast"></div></div>
+<script>
+const P={funnel:'<path d="M3 4h18l-7 8.500V19l-4 2v-8.500z"/>',find:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',up:'<path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/>',plus:'<path d="M5 12h14M12 5v14"/>',sliders:'<path d="M21 5h-7M10 5H3M21 12h-9M8 12H3M21 19h-5M12 19H3M14 3v4M8 10v4M16 17v4"/>',grid:'<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',dots:'<path d="M5 12h.01M12 12h.01M19 12h.01"/>',cols:'<path d="M5 3v14M12 3v8M19 3v18"/>',box:'<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>',file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM8 13h8M8 17h5"/>',sort:'<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>',team:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/>',x:'<path d="M18 6 6 18M6 6l12 12"/>',copy:'<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/>',check:'<path d="m5 12 5 5L20 7"/>',trash:'<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 11v6M14 11v6"/>',pc:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',server:'<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>',out:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',crown:'<path d="m2 6 4.5 9h11L22 6l-6 4-4-7-4 7zM6 20h12"/>',key:'<circle cx="8" cy="15" r="5"/><path d="m11.5 11.5 8-8M17 6l3 3"/>',split:'<path d="M12 21V10M12 10 5 3M12 10l7-7M5 8V3h5M14 3h5v5"/>',gift:'<path d="M20 12v9H4v-9M2 7h20v5H2zM12 21V7M12 7S10 2 7.5 2a2.5 2.5 0 0 0 0 5zM12 7s2-5 4.500-5a2.500 2.500 0 0 1 0 5z"/>',bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.300 21a2 2 0 0 0 3.400 0"/>',pen:'<path d="M17 3a2.800 2.800 0 0 1 4 4L7.500 20.500 2 22l1.500-5.500z"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24">${P[n]}</svg>`, b=(i,c,n)=>`<span class="b" style="${c?'--c:'+c:''}">${ic(i)}${n?`<span class="n">${n}</span>`:''}</span>`;
+const C={You:'#60a5fa',Sam:'#f472b6',Robin:'#34d399',Mika:'#facc15'}, face=(p,x='')=>`<span class="face ${x}" style="--c:${C[p]}" title="${p}">${p[0]}</span>`;
+const $=s=>document.querySelector(s);
+let st={s:'join',tools:false,link:'',name:'',team:{who:null,part:null,invite:null},news:[0,1,2,3],pop:null,both:false,card:null,who:{0:['Sam'],1:['Mika'],2:['Robin'],3:['Sam','Robin'],4:['You']},pick:false,joining:false,people:['You','Sam','Robin','Mika'],owner:'You'};
+const scenes={join:'Joining',board:'The board',type:'Typing together',team:'Team',news:'Messages'};
+const cards=[['Design the invite page','High','#fb923c',0],['Write the server guide','Medium','#facc15',0],['Merge docs by paragraph','Urgent','#f87171',1],['Test on a slow connection','Medium','#facc15',1],['Pick a host','Low','#60a5fa',2]];
+const news=[
+ {i:'split',c:'#f59e0b',t:'<b>Robin</b> changed the same part of <b>Guide</b>. Your version is kept.',a:[['See both','both']]},
+ {i:'trash',c:'#f87171',t:'<b>Sam</b> deleted <b>Feed the birds</b>. Your change wasn’t saved.',a:[['Bring it back','done:Feed the birds is back, with your change']]},
+ {i:'pen',c:'#f472b6',t:'<b>Sam</b> also renamed <b>Pick a host</b>. Yours came later, so it’s on the card now.',a:[['Use Sam’s','done:The card is called “Choose where to host” now'],['Keep mine','done']]},
+ {i:'gift',c:'#60a5fa',t:'<b>Mika</b> gave you <b>Pick a host</b>.',a:[['Open it','open:4']]}];
+let tt;function toast(t,i='check'){$('#toast').innerHTML=b(i,'#7c6cf6')+t;clearTimeout(tt);tt=setTimeout(()=>$('#toast').innerHTML='',3500)}
+
+function tryBar(){
+ $('#try').innerHTML=`<div>${Object.entries(scenes).map(([k,v])=>`<button data-go="${k}" class="${k==st.s?'on':''}">${v}</button>`).join('')}</div>${st.s=='join'?`<div>Try: <button data-sample="1">Paste a good link</button><button data-sample="0">Paste a wrong one</button></div>`:''}${st.s=='news'&&st.news.length<4?'<div><button data-again="1">Bring the messages back</button></div>':''}`}
+function side(){const j=st.s=='join';
+ $('#side').innerHTML=`<button class="row">${b('cloud','var(--cloud)')}<span class="w"><b style="font-size:14px">Cloud</b></span><span class="soft">${ic('sort')}</span></button>`+(j?'<div class="sp"></div>':`<button class="row on" data-go="board">${b('grid','#22a3c4')}<span class="w">Puffling app<br><span class="soft small">9 to do, 5 done</span></span></button><button class="row">${b('file','#f472b6')}<span class="w">Website<br><span class="soft small">3 to do, 8 done</span></span></button><button class="row">${b('plus')}<span class="w soft">New board</span></button><div class="sp"></div><button class="row" data-go="team">${b('team','#6d5fe0')}<span class="w">Team</span></button>`)+`<button class="row">${b('sliders')}<span class="w">Preferences</span></button>`}
+const top_=(t)=>`<div id="top"><span style="color:var(--sky);font-size:20px;display:flex" title="Your team sees this">${ic('cloud')}</span><h1>Puffling app</h1><button class="tab ${t=='board'?'on':''}" data-go="board">${ic('cols')}${t=='board'?'<span>Board</span>':''}</button><span class="tab">${ic('box')}</span><button class="tab ${t=='doc'?'on':''}" data-go="type">${ic('file')}${t=='doc'?'<span>Docs</span>':''}</button><span class="sp"></span><button class="faces" data-pop="here" title="Who's here">${face('Sam')}${face('Robin')}</button>${dotsMenu()}</div>`;
+const count=()=>st.s=='news'?st.news.length:0;
+function dotsMenu(){const n=count();return(st.tools?['sliders:View','funnel:Filter','find:Search','clock:Activity','bell:Messages','pen:Board settings'].map((x,i)=>{const[c,t]=x.split(':'),m=c=='bell';return`<button class="round tool" style="animation-delay:${(5-i)*18}ms;${m&&n?'background:#4a3610;color:#fbbf24':''}" ${m?'data-pop="news"':'data-tool="'+t+'"'} title="${t}">${ic(c)}${m&&n?`<span class="n">${n}</span>`:''}</button>`}).join(''):'')+`<button class="round" data-tools="1" title="${st.tools?'Close':n?n+' to look at':'More'}" ${st.tools?'style="color:var(--text);background:var(--badge)"':''}>${ic(st.tools?'x':'dots')}${n&&!st.tools?`<span class="n">${n}</span>`:''}</button>`}
+function msg(k,i){const m=news[k];return`<div class="msg" style="animation-delay:${i*16}ms">${b(m.i,m.c)}<div style="flex:1">${m.t}<div class="acts">${m.a.map(a=>`<button data-act="${a[1]}" data-k="${k}">${a[0]}</button>`).join('')}</div></div><button class="x" data-act="done" data-k="${k}" title="Done with this">${ic('x')}</button></div>`}
+function board(){return top_('board')+`<div id="cols">${['To do','Doing','Done'].map((n,i)=>{const l=cards.map((c,k)=>[c,k]).filter(x=>x[0][3]==i),k=['#60a5fa','#facc15','#34d399'][i];return`<section class="col" style="position:relative"><header><span class="ring" style="border-color:${k}">${l.length}</span>${n}</header>${l.map(([c,k])=>`<button class="card ${k==2?'open':''}" style="--who:#34d399" data-card="${k}">${c[0]}<footer><span style="color:${c[2]}"><i class="dot" style="background:${c[2]}"></i>${c[1]}</span><span class="sp"></span><span class="faces">${st.who[k].map(p=>face(p)).join('')}</span></footer>${k==2?'<span class="seen">Robin has this open</span>':''}</button>`).join('')}<div style="padding:8px 10px">+ Add card</div></section>`}).join('')}</div>`}
+function join(){const l=st.link.trim(),m=l.match(/^(?:https?:\/\/)?([^/\s]+)\/join\/\w+/),bad=l&&!m,ok=m&&st.name.trim();
+ return`<div class="join">${b('cloud','var(--cloud)')}<h1 style="font-size:24px;font-weight:600">Work with your team</h1><p class="soft" style="font-size:14px;line-height:1.5">Ask your team's owner for an invite link.<br>Your own boards stay on this computer.</p><input class="field" id="link" placeholder="Paste your invite link" value="${l.replace(/"/g,'')}" style="${bad?'box-shadow:0 0 0 2px #f87171':m?'box-shadow:0 0 0 2px #34d399':''}"><div class="say" id="say">${bad?'<span style="color:#f87171">That isn’t an invite link. It has “/join/” in it.</span>':m?`<span style="color:#34d399">Your team's server: ${m[1]}</span>`:''}</div><input class="field" id="name" placeholder="Your name" value="${st.name.replace(/"/g,'')}"><button class="go" id="go" data-join="1" ${ok&&!st.joining?'':'disabled'}>${st.joining?'Joining…':'Join'}</button><p class="soft small">Whoever runs your team's server can read the boards in it.</p></div>`}
+/* typing together */
+const text=['The server puts everyone’s changes in order. Each computer keeps a full copy, so a click never waits.','People join with a link that works once.','You can write here too: click in this line and type.','Offline changes are sent when the connection is back.'];
+const more=[' The owner makes it',' in the Team window,',' and it stops working',' after 7 days.'];
+let run=0,timers=[];
+const car=(p,typing)=>`<span class="car" contenteditable="false" style="--c:${C[p]}"><span class="flag ${typing?'':'idle'}">${p}${typing?'<span class="dots"><i></i><i></i><i></i></span>':''}</span></span>`;
+function paper(){return top_('doc')+`<div id="paper"><div class="in"><h1>Guide</h1>${text.map((t,i)=>`<div class="p" id="p${i}" ${i==2?'contenteditable="true" spellcheck="false"':''}>${t}</div>`).join('')}</div></div><p class="soft small" style="padding:8px 4px 0">Sam is in line 2 and Robin looks around. Their words arrive a few at a time, when they pause.</p>`}
+function place(p,i,at,typing,got=0){const el=$('#p'+i);if(!el)return;const extra=i==1?more.slice(0,got):[];
+ const t=text[i],n=at??t.length;const add=extra.map((e,k)=>k==got-1?`<span class="new" style="--c:${C[p]}88">${e}</span>`:e).join('');
+ el.innerHTML=t.slice(0,n)+(i==1?add:'')+car(p,typing)+t.slice(n);el.className='p';el.style.setProperty('--c',C[p])}
+function play(){timers.forEach(clearTimeout);timers=[];const at=(ms,f)=>timers.push(setTimeout(f,ms));
+ place('Sam',1,null,false);place('Robin',3,7,false);let t=900;
+ more.forEach((_,k)=>{at(t,()=>place('Sam',1,null,true,k));t+=1500;at(t,()=>place('Sam',1,null,k<3,k+1));t+=500});
+ [[0,30],[0,61],[3,24],[3,51]].forEach(([i,n],k)=>at(1700+k*1900,()=>{const o=$(i?'#p0':'#p3');if(o){const j=i?0:3;o.textContent=text[j];o.className='p'}place('Robin',i,n,false)}));
+ at(t+2600,play)}
+/* team */
+const role=p=>p==st.owner?'Owner':p=='You'?'Member':({Sam:'Here now',Robin:'Here now',Mika:'Last here yesterday'}[p]);
+function menuFor(p){const l=p=='You'?[['pen','#60a5fa','Change my name or color'],['pc','#22a3c4','My computers','part:pcs'],['out','#f87171','Leave this team']]:[['pc','#22a3c4',`${p}'s computers`,'part:pcs'],['key','#a78bfa',`New link for ${p}`,'invite:'+p],['crown','#f59e0b','Make owner','own:'+p],['out','#f87171','Remove from team','rm:'+p]];
+ return`<div class="stack">${l.map((x,i)=>`<button class="strip" data-t="${x[3]||''}" style="animation-delay:${i*16}ms">${b(x[0],x[1])}${x[2]}</button>`).join('')}</div>`}
+const inviteBox=()=>`<div style="display:grid;gap:8px;margin-bottom:14px;animation:up .15s">${st.team.invite===true?'':`<b>A new link for ${st.team.invite}</b><span class="soft small">For a new computer, or if the old one is lost.</span>`}<div class="link"><code>https://boards.example.com/join/k7Qm2xV9tB</code><button class="go" style="padding:8px 14px;display:flex;gap:7px;align-items:center" data-t="copy">${ic('copy')}Copy</button></div><span class="soft small">Works once, for 7 days. Send it to one person.</span></div>`;
+function part(){const t=st.team.part;if(!t)return'';const r=(i,c,a,s,x,y)=>`<div class="strip">${b(i,c)}<span style="flex:1">${a}<br><span class="soft small">${s}</span></span>${x?`<button class="x" data-t="${y||'say:'+x}" title="${x}">${ic(x=='Bring back'?'up':'x')}</button>`:''}</div>`;
+ return`<div class="stack" style="margin-top:12px">${{pcs:r('pc','#22a3c4','Desk','This computer, here now')+r('pc','#56607f','Laptop','Last here on Friday','Remove this computer'),gone:r('trash','#f87171','Old website','Deleted by Sam 3 days ago, kept 27 more','Bring back'),server:r('server','#a78bfa','boards.example.com','Connected. Whoever runs it can read these boards'),links:r('key','#f59e0b','Link made today','Not used yet, works 7 more days','Stop this link')}[t]}</div>`}
+const tools=()=>`<div class="more3">${[['links','key','#f59e0b','Open links'],['pcs','pc','#22a3c4','My computers'],['gone','trash','#f87171','Deleted boards'],['server','server','#a78bfa','Server']].map(x=>`<button data-t="part:${x[0]}" class="${st.team.part==x[0]?'on':''}">${b(x[1],x[2])}${x[3]}</button>`).join('')}</div>${part()}`;
+function team(){const w=st.team.who;const head=`<div class="h">${b('team','#6d5fe0')}<h2>Team</h2><button class="go" style="padding:8px 15px" data-t="invite">Invite</button><button class="x" style="font-size:19px" data-go="board" title="Close">${ic('x')}</button></div>`;
+ const body=`${st.team.invite?inviteBox():''}<div style="margin-bottom:12px">${st.people.map(p=>`<button class="person" data-t="who:${p}">${face(p,p=='Mika'?'away':'').replace('style="','style="--z:38px;')}<span style="flex:1"><b>${p}</b><br><span class="soft small">${role(p)}</span></span><span class="more">${ic('dots')}</span></button>${w==p?`<div style="padding:4px 8px 8px 58px">${menuFor(p)}</div>`:''}`).join('')}</div>${tools()}`;
+ return`<div class="sheet drawer">${head}${body}</div>`}
+function sheet(k){const c=cards[k];return`<div class="shade" data-card="x"></div><div class="sheet" style="width:440px"><div class="h"><h2>${c[0]}</h2><button class="x" style="font-size:19px" data-card="x">${ic('x')}</button></div><button class="piece"><span class="b" style="--c:${c[2]}">${ic('up')}</span><span><span class="soft small">Priority</span><br>${c[1]}</span></button><button class="piece" data-pick="1">${st.who[k].length?`<span class="faces" style="min-width:34px">${st.who[k].map(p=>face(p)).join('')}</span>`:b('team')}<span><span class="soft small">Who</span><br>${st.who[k].join(' and ')||'Nobody yet'}</span></button>${st.pick?`<div class="circles">${st.people.map((p,i)=>`<button data-who="${p}" class="${st.who[k].includes(p)?'on':''}" style="animation-delay:${i*16}ms">${face(p)}${p}</button>`).join('')}</div>`:''}<p class="soft small" style="padding:14px 10px 2px">Last change: Sam's AI moved it here, 10 minutes ago</p></div>`}
+function both(){return`<div class="shade" data-act="close"></div><div class="sheet" style="width:660px"><div class="h">${b('split','#f59e0b')}<h2>Guide: which one stays?</h2><button class="x" style="font-size:19px" data-act="close">${ic('x')}</button></div><div class="two"><button style="--c:${C.Robin}" data-act="done:Robin’s version stays" data-k="0"><span style="display:flex;gap:9px;align-items:center">${face('Robin')}<b>Robin's, on the page now</b></span><span>Plant the tulips <mark>in May</mark>, when the ground is warm.</span></button><button style="--c:${C.You}" data-act="done:Your version is on the page now" data-k="0"><span style="display:flex;gap:9px;align-items:center">${face('You')}<b>Yours</b></span><span>Plant the tulips <mark>in October</mark>, before the first frost.</span></button></div><p class="soft small" style="padding:12px 4px 0">Click the one to keep. You can undo it.</p></div>`}
+function pop(){const p=st.pop;if(!p)return'';
+ if(p=='here')return`<div class="pop" style="right:64px;top:92px"><div class="stack"><div class="strip">${face('Sam')}<span>Sam<br><span class="soft small">Typing in Guide</span></span></div><div class="strip">${face('Robin')}<span>Robin<br><span class="soft small">Has “Merge docs by paragraph” open</span></span></div></div></div>`;
+ if(!st.news.length)return`<div class="pop" style="right:76px;top:92px"><div class="strip">${b('check','#34d399')}Nothing to look at</div></div>`;
+ return`<div class="pop" style="right:76px;top:92px;width:330px"><div class="stack">${st.news.map(msg).join('')}</div></div>`}
+function draw(){tryBar();side();$('#bar').innerHTML=`<span style="color:#34d399;display:flex;font-size:17px">${ic('cols')}</span>Puffling`;
+ timers.forEach(clearTimeout);timers=[];
+ $('#work').innerHTML=st.s=='join'?join():st.s=='type'?paper():board();
+ $('#main').style.transform=st.s=='team'?'translateX(-28px)':'';
+ $('#over').innerHTML=(st.s=='team'?team():'')+(st.card!=null?sheet(st.card):'')+(st.both?both():pop());
+ if(st.s=='type')play()}
+const app=$('#app');
+document.addEventListener('input',e=>{const t=e.target;if(t.id=='link'||t.id=='name'){st[t.id]=t.value;const a=t.selectionStart,id=t.id;$('#work').innerHTML=join();const n=$('#'+id);n.focus();n.setSelectionRange(a,a)}});
+document.addEventListener('click',e=>{const t=e.target.closest('button,[data-go],[data-card],[data-act]'),d=t?.dataset||{};
+ if(!t){if(st.pop){st.pop=null;draw()}return}
+ const had=st.pop;st.pop=null;
+ if(d.go){st.s=d.go;st.tools=false;st.card=null;st.both=false;st.team={who:null,part:null,invite:null}}
+ else if(d.tools){st.tools=!st.tools}
+ else if(d.sample){st.link=+d.sample?'https://boards.example.com/join/k7Qm2xV9tB':'https://example.com/my-team';st.name=st.name||'Alex'}
+ else if(d.join){st.joining=true;draw();setTimeout(()=>{st.joining=false;st.s='board';draw();toast('You’re in. 2 boards came with it','cloud')},700);return}
+ else if(d.pop)st.pop=had==d.pop?null:d.pop
+ else if(d.card){st.card=d.card=='x'?null:+d.card;st.pick=false}
+ else if(d.pick)st.pick=!st.pick
+ else if(d.who){const l=st.who[st.card],i=l.indexOf(d.who);i<0?l.push(d.who):l.splice(i,1)}
+ else if(d.tool)toast(d.tool)
+ else if(d.again)st.news=[0,1,2,3]
+ else if(d.act){const[a,x]=d.act.split(':');if(a=='both')st.both=true;else if(a=='close')st.both=false;else if(a=='open'){st.news=st.news.filter(n=>n!=d.k);st.card=+x}else{st.news=st.news.filter(n=>n!=d.k);if(!st.both&&st.news.length)st.pop=had;st.both=false;if(x)toast(x)}}
+ else if(d.t!=null){const[a,x]=d.t.split(':'),T=st.team;if(a=='who'){T.who=T.who==x?null:x;T.invite=null}else if(a=='invite'){T.invite=x||(T.invite===true?null:true);T.who=null;T.part=null}else if(a=='part'){T.part=T.part==x?null:x;T.who=null}else if(a=='own'){st.owner=x;T.who=null;toast(x+' is the owner now','crown')}else if(a=='rm'){st.people=st.people.filter(p=>p!=x);Object.values(st.who).forEach(l=>{const i=l.indexOf(x);if(i>=0)l.splice(i,1)});T.who=null;toast(x+' is no longer in the team','out')}else if(a=='copy')toast('Copied. Send it to one person','copy');else if(a=='say')toast(x)}
+ else if(!had)return;
+ draw()});
+document.addEventListener('keydown',e=>{if(e.key!='Escape')return;if(st.both)st.both=false;else if(st.pop)st.pop=null;else if(st.card!=null)st.card=null;else if(st.tools)st.tools=false;else if(st.s=='team')st.s='board';else return;draw()});
+draw();
+</script></body></html>

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Two profiles</title>
+<style>
+:root{--bg:#0f1117;--panel:#171c2a;--card:#1c2234;--strip:#252c41;--tool:#222940;--badge:#3a4463;--well:#12151f;--accent:#7c6cf6;--text:#e6e8ee;--soft:#9aa1b5;--sky:#60a5fa}
+*{box-sizing:border-box;margin:0}button,input{font:inherit;color:inherit;background:none;border:0}button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body{font:13px "Segoe UI",sans-serif;color:var(--text);background:#08090d;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#try{display:flex;gap:6px 18px;padding:10px 14px;align-items:center;flex-wrap:wrap;color:var(--soft)}
+#try div{display:flex;gap:4px;align-items:center}#try button{padding:6px 12px;border-radius:12px;color:var(--soft)}#try button:hover{color:var(--text)}
+#try button.on{background:var(--strip);color:var(--text);font-weight:600}
+#app{flex:1;min-height:0;background:var(--bg);border-radius:14px 14px 0 0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+#bar{height:34px;display:flex;align-items:center;gap:10px;padding:0 14px;color:var(--soft);font-weight:600}
+#main{flex:1;min-height:0;display:flex;gap:18px;padding:0 10px 10px}
+#side{width:214px;background:var(--panel);border-radius:22px;padding:7px 5px 8px;display:flex;flex-direction:column;transition:width .15s,background .17s;position:relative;overflow:hidden}
+.fold #side{width:50px}.fold .w{display:none!important}
+.row{display:flex;align-items:center;gap:9px;width:100%;min-height:48px;padding:0 6px 0 3px;border-radius:14px;text-align:left;white-space:nowrap}
+.row:hover{background:#e6e8ee0d}.row.on{background:#7c6cf640;min-height:56px}
+.b{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:17px;flex:none;color:#fff;transition:transform .12s}.row:hover .b{transform:scale(1.06)}
+.q{background:#2c3245;color:#b5bacb}.w{min-width:0;flex:1}.w small,.soft{color:var(--soft);font-size:11px}.w b{font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis}
+.spread{display:flex;gap:2px;height:4px;margin-top:5px}.spread i{border-radius:2px}
+#list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:3px;margin-top:4px;position:relative}
+.in{animation:in .17s ease-out}@keyframes in{from{transform:translateX(var(--from,14px));opacity:0}}
+.headrow{min-height:42px}.headrow .soft{font-size:17px}.headrow b{font-size:14px}
+/* A */ .sw .b{font-size:18px}
+/* B */ .duo{display:flex;background:var(--well);border-radius:17px;padding:4px;position:relative;margin:2px 2px 4px}
+.duo button{flex:1;height:38px;border-radius:14px;display:flex;gap:7px;align-items:center;justify-content:center;color:var(--soft);z-index:1;font-size:12px;white-space:nowrap}
+.duo button svg{font-size:16px}.duo button.on{color:#fff;font-weight:600}.duo i{position:absolute;top:4px;bottom:4px;left:4px;width:calc(50% - 4px);border-radius:14px;background:#454e6d;transition:transform .15s,background .15s}
+.cloud .duo i{transform:translateX(100%);background:#3470c4}.fold .duo{flex-direction:column}.fold .duo button{flex:none;height:32px}.fold .duo button span{display:none}.fold .duo i{width:auto;right:4px;height:32px;bottom:auto}.fold.cloud .duo i{transform:translateY(100%)}
+/* C */ .C.cloud #side{background:#15243a}.C.cloud #app,.C.cloud{--panel2:#15243a}
+#puffs{position:absolute;left:0;right:0;bottom:0;height:150px;pointer-events:none;opacity:0;transition:opacity .17s}.C.cloud #puffs{opacity:1}.C.cloud.fold #puffs{opacity:0}
+#puffs i{position:absolute;border-radius:50%;background:#3b6ea81f}
+#work{flex:1;min-width:0;padding-top:16px;display:flex;flex-direction:column}
+#top{display:flex;align-items:center;gap:8px;min-height:40px;margin-bottom:16px}#top h1{font-size:20px;font-weight:600;white-space:nowrap}
+.tab{height:38px;min-width:38px;border-radius:14px;background:#1b2030;display:flex;gap:10px;align-items:center;justify-content:center;font-size:17px;color:var(--soft)}.tab.on{background:#2d2852;color:var(--text);padding:0 14px}.tab span{font-size:13px}
+.face{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:600;color:#11141d;border:2px solid var(--bg);margin-left:-7px;position:relative;flex:none}
+.faces{display:flex;padding-left:7px}.card .face{width:22px;height:22px;font-size:10px;border-color:transparent}
+.face.ai::after{content:"✦";position:absolute;right:-4px;bottom:-4px;width:13px;height:13px;border-radius:50%;background:var(--accent);color:#fff;font-size:8px;display:grid;place-items:center}
+.sp{flex:1}.round{width:38px;height:38px;border-radius:50%;background:var(--tool);display:grid;place-items:center;font-size:17px;color:var(--soft)}
+#cols{display:flex;gap:14px;overflow:auto;align-items:flex-start;flex:1}
+.col{width:276px;flex:none;background:#171c2a;border-radius:22px;padding:11px}.col header{display:flex;gap:10px;align-items:center;font-weight:600;font-size:14px;margin-bottom:12px}
+.ring{width:36px;height:36px;border-radius:50%;border:4px solid;display:grid;place-items:center;font-size:13px}
+.card{background:var(--card);border-radius:14px;padding:11px 14px;margin-bottom:10px;box-shadow:0 3px 8px #0005;font-size:14px;line-height:1.4}
+.card footer{display:flex;align-items:center;gap:10px;margin-top:6px;font-size:11.5px}.dot{width:6px;height:6px;border-radius:50%;display:inline-block;margin-right:5px;vertical-align:2px}
+.open{box-shadow:0 0 0 2px #34d399,0 3px 8px #0005}.seen{color:#34d399;font-size:11px;margin-top:5px}
+.menu{position:absolute;z-index:9;display:grid;gap:6px;width:226px}.menu button{display:flex;align-items:center;gap:10px;background:var(--strip);border-radius:15px;padding:7px 10px;text-align:left;box-shadow:0 6px 16px #0007}.menu button:hover{filter:brightness(1.2)}.menu .b{width:30px;height:30px;font-size:15px}
+#state{border-radius:14px;padding:0 6px 0 3px}.join{max-width:420px;margin:8vh auto 0;text-align:center;display:grid;gap:14px;justify-items:center}.join .b{width:76px;height:76px;font-size:38px}
+.join input{width:100%;background:var(--well);border-radius:16px;padding:13px 16px;text-align:center}.go{background:var(--accent);border-radius:16px;padding:11px 22px;font-weight:600}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body class="A">
+<div id="try">
+ <div>Way to switch: <button data-o="A">A · Name on top</button><button data-o="B">B · Two halves</button><button data-o="C">C · Blue list</button></div>
+ <div>Cloud: <button data-s="ok">All sent</button><button data-s="wait">3 waiting</button><button data-s="off">Offline</button><button data-s="new">First time</button></div>
+</div>
+<div id="app"><div id="bar"><svg viewBox="0 0 24 24" style="color:#34d399;font-size:18px"><rect x="4" y="2" width="16" height="20" rx="4"/><path d="M8 8h8M8 12h5"/></svg>Puffling</div>
+<div id="main"><nav id="side"></nav><main id="work"></main></div></div>
+<script>
+const P={laptop:'<path d="M18 5a2 2 0 0 1 2 2v8.5l1.3 3a1 1 0 0 1-.9 1.5H3.6a1 1 0 0 1-.9-1.5l1.3-3V7a2 2 0 0 1 2-2z"/><path d="M20 16H4"/>',cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',off:'<path d="m2 2 20 20M5.8 5.8A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.3-.2M21.5 16.5A4.5 4.5 0 0 0 17.5 10h-1.8A7 7 0 0 0 10 5.1"/>',up:'<path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/>',plus:'<path d="M5 12h14M12 5v14"/>',sliders:'<path d="M21 5h-7M10 5H3M21 12h-9M8 12H3M21 19h-5M12 19H3M14 3v4M8 10v4M16 17v4"/>',fold:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/>',grid:'<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',dots:'<path d="M5 12h.01M12 12h.01M19 12h.01"/>',cols:'<path d="M5 3v14M12 3v8M19 3v18"/>',box:'<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>',file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM8 13h8M8 17h5"/>',sort:'<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>',team:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/>',home:'<path d="M3 10 12 3l9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>',plane:'<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24">${P[n]}</svg>`, b=(i,c)=>`<span class="b ${c?'':'q'}" style="${c?'background:'+c:''}">${ic(i)}</span>`;
+const people={S:'#f472b6',R:'#34d399',M:'#facc15'}, face=(p,ai,t)=>`<span class="face ${ai?'ai':''}" title="${t||''}" style="background:${people[p]}">${p}</span>`;
+const boards={local:[['Trip','plane','#f87171','4 to do, 1 done'],['House','home','#fb923c','6 to do, 3 done'],['Ideas','grid','#a78bfa','2 cards']],cloud:[['Puffling app','grid','#22a3c4','9 to do, 5 done'],['Website','file','#f472b6','3 to do, 8 done']]};
+const cards={local:[[['Book the flights','High','#fb923c'],['Renew passport','Low','#60a5fa']],[['Compare hotels','Medium','#facc15']],[['Pick dates','Low','#60a5fa']]],
+ cloud:[[['Design the invite page','High','#fb923c','S'],['Write the server guide','Medium','#facc15','M']],[['Merge docs by paragraph','Urgent','#f87171','R',0,1],['Test on a slow connection','Medium','#facc15','SR']],[['Pick a host','Low','#60a5fa','M',1]]]};
+let st={p:'local',o:'A',s:'ok',i:{local:0,cloud:0},menu:null};
+const name={local:'This computer',cloud:'Cloud'}, icon={local:'laptop',cloud:'cloud'}, col={local:'#56607f',cloud:'#3470c4'};
+function draw(anim){
+ const c=st.p=='cloud',fresh=c&&st.s=='new',B=document.body;B.className=st.o+(c?' cloud':'')+(st.fold?' fold':'');
+ document.querySelectorAll('#try button').forEach(x=>x.classList.toggle('on',x.dataset.o==st.o||x.dataset.s==st.s));
+ const fold=`<button class="w" style="flex:none;padding:6px;color:var(--soft);font-size:15px" data-a="fold" title="Fold it into a strip">${ic('fold')}</button>`;
+ const plain=`<div class="row headrow"><button class="b soft" data-a="fold" title="Fold or open">${ic('grid')}</button><span class="w"><b>Boards</b></span>${fold}</div>`;
+ const head={A:`<div style="display:flex;align-items:center"><button class="row sw" data-a="menu" title="Switch profile">${b(icon[st.p],col[st.p])}<span class="w" style="flex:none"><b style="font-size:14px;font-weight:600">${name[st.p]}</b></span><span class="w soft" style="font-size:13px">${ic('sort')}</span></button>${fold}</div>`,
+  B:plain+`<div class="duo"><i></i>${['local','cloud'].map(p=>`<button data-p="${p}" class="${st.p==p?'on':''}" title="${name[p]}">${ic(icon[p])}<span>${p=='local'?'Computer':'Cloud'}</span></button>`).join('')}</div>`,C:plain}[st.o];
+ const rows=fresh?'':boards[st.p].map((x,i)=>{const on=i==st.i[st.p];return`<button class="row ${on?'on':''}" data-b="${i}" title="${x[0]}">${b(x[1],x[2])}<span class="w"><b>${x[0]}</b><small>${x[3]}</small>${on?'<span class="spread"><i style="flex:4;background:#60a5fa"></i><i style="flex:2;background:#facc15"></i><i style="flex:2;background:#34d399"></i></span>':''}</span></button>`}).join('')+`<button class="row">${b('plus')}<span class="w soft" style="font-size:13px">New board</span></button>`;
+ const other=c?'local':'cloud';
+ const state=c&&!fresh&&st.s!='ok'?`<button id="state" class="row" title="Show what's waiting">${b(st.s=='off'?'off':'up',st.s=='off'?'#8a6a1e':'#3470c4')}<span class="w"><b>${st.s=='off'?'Offline':'3 waiting'}</b><small>${st.s=='off'?'Changes are sent later':'Sending your changes'}</small></span></button>`:'';
+ side.innerHTML=head+`<div id="list" class="${anim?'in':''}" style="--from:${c?14:-14}px">${rows}</div>`+state+(st.o=='C'?`<button class="row" data-p="${other}" style="z-index:1">${b(icon[other],col[other])}<span class="w"><b>${name[other]}</b><small>${c?'Your own boards':'Boards with your team'}</small></span></button>`:'')+
+  (c&&!fresh?`<button class="row" style="min-height:42px;z-index:1">${b('team')}<span class="w">Team</span></button>`:'')+`<button class="row" style="min-height:42px;z-index:1">${b('sliders')}<span class="w">Preferences</span></button><div id="puffs"><i style="width:150px;height:150px;left:-50px;top:70px"></i><i style="width:120px;height:120px;left:60px;top:50px"></i><i style="width:150px;height:150px;left:120px;top:85px"></i></div>`;
+ const bd=boards[st.p][st.i[st.p]];
+ work.innerHTML=fresh?`<div class="join ${anim?'in':''}">${b('cloud','#3470c4')}<h1 style="font-size:24px;font-weight:600">Work with your team</h1><p class="soft" style="font-size:14px;line-height:1.5">Ask your team's owner for an invite link. Your own boards stay on this computer.</p><input placeholder="Paste your invite link"><input placeholder="Your name"><button class="go" data-s="ok">Join</button><p class="soft">Whoever runs your team's server can read the boards in it.</p></div>`:
+ `<div id="top">${c?`<span style="color:var(--sky);font-size:20px;display:flex" title="In the cloud: your team sees this">${ic(st.s=='off'?'off':'cloud')}</span>`:''}<h1>${bd[0]}</h1><span class="tab on">${ic('cols')}<span>Board</span></span><span class="tab">${ic('box')}</span><span class="tab">${ic('file')}</span><span class="sp"></span>${c&&st.s!='off'?`<span class="faces">${face('S',0,'Sam is here')}${face('R',0,'Robin is here')}</span>`:''}<span class="round">${ic('dots')}</span></div>
+ <div id="cols" class="${anim?'in':''}" style="--from:${c?14:-14}px">${['To do','Doing','Done'].map((n,i)=>{const list=cards[st.p][i],k=['#60a5fa','#facc15','#34d399'][i];return`<section class="col"><header><span class="ring" style="border-color:${k}">${list.length}</span>${n}</header>${list.map(x=>`<article class="card ${x[5]&&st.s!='off'?'open':''}">${x[0]}<footer><span style="color:${x[2]}"><i class="dot" style="background:${x[2]}"></i>${x[1]}</span><span class="sp"></span>${x[3]?`<span class="faces">${[...x[3]].map(p=>face(p,x[4])).join('')}</span>`:''}</footer>${x[5]&&st.s!='off'?'<div class="seen">Robin has this open</div>':''}</article>`).join('')}<div style="padding:8px 10px">+ Add card</div></section>`}).join('')}</div>`;
+ document.querySelector('.menu')?.remove();
+ if(st.menu){const m=document.createElement('div');m.className='menu';m.style.cssText='left:18px;top:92px';m.innerHTML=['local','cloud'].map(p=>`<button data-p="${p}" style="${p==st.p?'box-shadow:0 0 0 2px var(--accent)':''}">${b(icon[p],col[p])}<span><b style="font-weight:600">${name[p]}</b><br><span class="soft">${p=='local'?'Only you':'You, Sam, Robin and Mika'}</span></span></button>`).join('');app.append(m)}
+}
+const side=document.getElementById('side'),work=document.getElementById('work'),app=document.getElementById('app');
+document.onclick=e=>{const t=e.target.closest('button'),d=t?.dataset||{};const was=st.menu;st.menu=null;let a=0;
+ if(d.p){a=d.p!=st.p;st.p=d.p}else if(d.o)st.o=d.o;else if(d.s){a=st.p!='cloud';st.s=d.s;st.p='cloud'}else if(d.b)st.i[st.p]=+d.b;else if(d.a=='fold')st.fold=!st.fold;else if(d.a=='menu')st.menu=!was;else if(!was)return;draw(a)};
+document.onkeydown=e=>{if(e.key=='Escape'&&st.menu){st.menu=null;draw()}};
+draw();
+</script></body></html>

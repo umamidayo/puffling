@@ -40,16 +40,17 @@ Several people work on the same boards and docs, each in their own Puffling. Wor
 Server storage **(call)**: one SQLite file. Plain files, as the app uses, can be left half written across several files after a crash, and Linux allows two pages that differ only in capitals, which Windows can't hold. Postgres needs a second program to run, which a team doesn't need.
 
 ## 3. What people see
-The look of every new screen is settled with mockups in the browser pane before it's built.
+The look of every new screen is settled with mockups in the browser pane before it's built. What was picked is in `2026-12-13-collaboration-mockups/` (`team.html`, and `profiles.html`, where A was picked).
 
 - **Profile switcher** **(owner, from a mockup)**: the boards list is headed by the profile instead of "Boards": a round laptop and "This computer", or a round blue cloud and "Cloud". A click opens the two to pick from, each with who sees it ("Only you", or the team's names). Folded into a strip, the round picture stays. You see one profile's boards at a time. The last one used opens at the start.
 - **What marks the cloud**: a blue cloud before the board's name, the people who are here at the top right, and people's pictures on cards. The local profile has none of these and looks as it does today.
 - **First time in Cloud:** "Paste your invite", then your name. One line says who can read the boards.
 - **Copy to cloud** in a board's menu makes a new cloud board with its cards, archive, pages and files; its history isn't copied and the original stays. **Copy to this computer** does the reverse. A board is never in both.
-- **Who's here:** round pictures (first letter on a color) of people who have the board open; one on a card or page someone has open. In a page, also who's typing and where their cursor is, with their name and color **(owner, 2026-12-13, while part 3 was built; the look comes from a mockup)**. Not stored anywhere.
+- **Who's here:** round pictures (first letter on a color) of people who have the board open; one on a card or page someone has open. In a page, also who's typing and where their cursor is, with their name and color **(owner, 2026-12-13)**. From a mockup **(owner)**: a cursor in their color with a flag that has their name; while they type, the flag has three hopping dots, and once they stop it fades and only the cursor stays. Their words arrive a few at a time, when they pause, and shine in their color for a moment. Not stored anywhere.
 - **Who did it:** "Sam" or "Sam's AI" on comments, the card's last move and in Activity.
 - **State of sending**, a row at the bottom of the boards list, above Team: nothing when all is sent, "3 waiting", or "Offline". A click shows details.
-- **Team** (a window, opened by a button above Preferences, only in the cloud): people, invites, your computers, deleted boards, leave, server address.
+- **Team** (opened by a button above Preferences, only in the cloud) slides in from the right **(owner, from a mockup)**: a list of people with their face, name, and whether they own the team or when they were last here. A click on someone opens what can be done: their computers, a new link, make owner, remove; for yourself your name and color, your computers, leave. "Invite" is at the top; open links, your computers, deleted boards and the server are quiet buttons at the bottom.
+- **Messages** (§6) are a button in the three-dot menu at the top right **(owner)**. While some are left, their number is on the three dots, and on that button once the menu is open. Each message has its own buttons and goes away once it's dealt with.
 - **Yours alone**, not shared: the order of boards, the board's layout (card size, lanes, rows), filters, theme, sounds, notifications.
 - **Assigning** **(owner)**: a cloud card can be given to one or more people. "Who" is a detail in the card window like tags, with round pictures to pick from; the pictures show on the card; Filter has "Mine" and each person. You're told when someone else, or their AI, gives you a card. Someone who leaves is taken off their cards. Local cards don't show it.
 - **Reminders** come from both profiles, whichever one is showing; each profile can be switched off. From Cloud, due dates remind you of cards given to you; "all cards" can be chosen instead **(call)**.
@@ -105,7 +106,7 @@ It runs while Puffling is open or in the tray, whichever profile is showing.
 | Case | What happens |
 |---|---|
 | Different fields of one card | Both count |
-| The same field | The one that reaches the server last counts. If it was made without having seen the other, that person is told: "Sam also changed the title of “Fix login”", with **Put mine back** |
+| The same field | The one that reaches the server last counts. If it was made without having seen the other, that person is told: "Sam also changed the title of “Fix login”. Yours came later", with **Use Sam's** and **Keep mine** |
 | The same description | Merged by paragraph, like pages (below); the card window shows the choice as it does today |
 | Tags, people, checklist | Merged item by item against the replaced value: what either person added, removed or ticked counts. Checklist items get an id for this |
 | Two moves of one card | The last one counts |
@@ -121,13 +122,13 @@ It runs while Puffling is open or in the tray, whichever profile is showing.
 **Pages** are sent whole, with the text they were based on. The server compares the three versions (based on, mine, now) block by block, with the blocks the editor uses:
 - Blocks only one side changed take that side's text. Added, removed and moved blocks work the same way.
 - If both changed the same block differently, the server merges the rest, keeps the block as it now is, and answers with the writer's version of that block.
-- The writer then sees both versions in that place on the page, with **Keep mine**, **Keep theirs** and **Keep both** **(owner: you choose)**. The page has a mark in the list until that's done. The unsent version is kept on disk until then.
+- The writer gets a message with **See both**: a window with the two versions, where a click keeps one, or **Keep both** **(owner: you choose; the window from a mockup)**. The page has a mark in the list until that's done. The unsent version is kept on disk until then.
 - The same comparison runs on the open page, so someone else's change to another block appears without moving your caret. Only a change to the block you're typing in waits, and becomes the choice above.
 - Unsent saves of the same page are joined into one.
 
 **Undo:** Ctrl+Z takes back your own changes only. Your own AI's changes can be undone from the notice and from Activity, as today. For other people's changes Activity offers **Put back**, which makes the earlier value your own new change. Each is sent as a new change and goes through the same rules, so undoing a page save takes back only your blocks. "It was changed again since" still refuses.
 
-**Refused changes** are never dropped silently: one notice, and a list behind the sending state with the reason, the content, and Try again or Discard.
+**Refused changes** are never dropped silently: each is a message (§3) with the reason, until it's tried again or closed.
 
 ## 7. Files
 - Adding a file to a cloud board becomes an op (`AddFile`: name, size, SHA-256). The content is sent in pieces and goes on after a break. The page shows "Uploading…" to you, and "Not here yet" to others until it has arrived.
@@ -184,5 +185,5 @@ Each step ends with something that works and is tested.
 2. The server: joining, ordering, storing, backups.
 3. Sending and receiving in the app, without new looks, against a server on this computer.
 4. Mockups, then the screens of §3.
-5. Files, then AI access, then who's here.
+5. Files, then AI access. Who's here was moved to step 4, as it's one of its screens.
 6. A trial with the team on a real host.
