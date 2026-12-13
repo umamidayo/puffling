@@ -220,6 +220,11 @@ pub fn fence_open(text: &str) -> bool {
     open_fence(text).is_some()
 }
 
+/// The line that closes the fence still open at the end of `text`.
+pub(crate) fn closing(text: &str) -> Option<String> {
+    open_fence(text).map(|(_, (c, n))| c.to_string().repeat(n))
+}
+
 /// Where the fence still open at the end of `text` starts, with its character and length.
 fn open_fence(text: &str) -> Option<(usize, (char, usize))> {
     let mut open = None;
