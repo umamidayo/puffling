@@ -1,4 +1,5 @@
 //! The application: state, messages, update and view.
+pub mod alerts;
 pub mod anim;
 pub mod board_view;
 pub mod activity_panel;
@@ -160,6 +161,7 @@ pub struct App {
     /// Collapsed swimlanes as (board id, lane key); forgotten on restart.
     pub collapsed: std::collections::HashSet<(String, Option<String>)>,
     pub docs: docs::State,
+    pub alerts: alerts::State,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -222,6 +224,7 @@ pub enum Message {
     Archive(archive_view::Msg),
     Docs(docs::Msg),
     Activity(activity_panel::Msg),
+    Alerts(alerts::Msg),
     SetLanes(Option<LaneBy>),
     /// A Layout menu choice (undoable, saved with the board).
     SetLayout(kanban_core::model::Layout),
@@ -229,6 +232,11 @@ pub enum Message {
     ToggleLane(Option<String>),
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
+}
+
+/// Runs slow work off the UI thread. `None` if it crashed.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
 }
 
 impl App {
@@ -313,6 +321,7 @@ impl App {
             layout_open: false,
             tab: BoardTab::Board,
             docs: Default::default(),
+            alerts: Default::default(),
             purge_ask: None,
             activity_open: false,
             log: Vec::new(),
@@ -526,10 +535,12 @@ impl App {
     }
 
     pub fn run_op_on(&mut self, board_id: &str, op: Op) -> Option<ActivityEntry> {
+        let cue = self.ctx.as_ref().filter(|c| c.board.id == board_id).and_then(|c| alerts::cue(&op, &c.board));
         let result = self.store.execute(board_id, op);
         self.reload();
         match result {
             Ok(entry) => {
+                self.alerts.cues.extend(cue);
                 // No Undo button for a change that can't be undone (Delete forever).
                 let undo = entry.inverse.is_some().then(|| UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() });
                 self.toasts.push(entry.text.clone(), undo, false, Instant::now());
@@ -1282,7 +1293,7 @@ impl App {
             self.disk_reload();
         }
         self.stop_stale_audio();
-        Task::batch([task, self.load_media()])
+        Task::batch([task, self.load_media(), self.flush_alerts()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -1305,6 +1316,7 @@ impl App {
             Message::Archive(m) => self.archive_msg(m),
             Message::Docs(m) => return self.docs_msg(m),
             Message::Activity(m) => self.activity_msg(m),
+            Message::Alerts(m) => return self.alerts_msg(m),
             Message::SetLanes(by) => {
                 if let Some(ctx) = &self.ctx {
                     let mut layout = ctx.board.layout;

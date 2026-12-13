@@ -7,7 +7,7 @@ pub mod pages;
 pub mod spans;
 pub mod toolbar;
 
-use super::{App, BoardTab, Message, Modal};
+use super::{App, BoardTab, Message, Modal, blocking};
 use crate::code::{self, Lang};
 use crate::media::{self, Loaded, Paste};
 use iced::Task;
@@ -51,11 +51,6 @@ impl State {
 
 fn thumb_path(docs_dir: &Path, id: &str) -> PathBuf {
     files_dir(docs_dir).join(".thumbs").join(format!("{id}.jpg"))
-}
-
-/// Runs slow file work off the UI thread. `None` if it crashed.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(work).await.ok()
 }
 
 #[derive(Debug, Clone)]
