@@ -255,10 +255,14 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         Tab::Notifications => notifications(app, s),
         Tab::Sounds => sounds(app),
     };
-    let broken = app.alerts.sound_error.as_ref().filter(|_| s.tab == Tab::Sounds);
     let red = |e| text(e).size(ts(12.0)).color(theme::resolve("red"));
-    let body = column![head, tabs, body].push(s.error.as_deref().or(broken.map(String::as_str)).map(red)).spacing(14);
+    let body = column![head, tabs, body].push(problem(app, s).map(red)).spacing(14);
     container(body).padding(20).width(560).style(theme::panel).into()
+}
+
+/// What to show in red at the bottom of the open tab.
+fn problem<'a>(app: &'a App, s: &'a State) -> Option<&'a str> {
+    s.error.as_deref().or(app.alerts.sound_error.as_deref())
 }
 
 fn chip<'a>(name: &'a str, on: bool, m: Msg) -> Element<'a, Message> {
@@ -409,7 +413,7 @@ fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Msg, Tab};
+    use super::{Msg, Tab, problem};
     use crate::app::tests::test_app;
     use crate::app::{App, ColorTarget, Message, Modal};
     use crate::prefs::{NotifyPrefs, Prefs, SoundEvent, ThemeName};
@@ -653,8 +657,12 @@ mod tests {
     fn broken_sound_note_shows_until_closed() {
         let (_g, _d, mut app) = opened();
         app.alerts.sound_error = Some("broken".into());
-        send(&mut app, Msg::Tab(Tab::Sounds));
-        assert!(app.alerts.sound_error.is_some());
+        // On every tab: closing clears it, so it must have been seen.
+        for t in [Tab::General, Tab::Notifications, Tab::Sounds] {
+            send(&mut app, Msg::Tab(t));
+            let Modal::Preferences(s) = &app.modal else { panic!() };
+            assert_eq!(problem(&app, s), Some("broken"));
+        }
         send(&mut app, Msg::Close);
         assert_eq!(app.alerts.sound_error, None);
         app.alerts.sound_error = Some("broken".into());

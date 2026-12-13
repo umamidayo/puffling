@@ -52,7 +52,7 @@ fn xml(n: &Note, silent: bool) -> String {
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>{}</toast>"#,
         escape(&n.title),
         escape(&n.body),
-        if silent { r#"<audio silent="true"/>"# } else { "" }
+        if silent || n.quietly { r#"<audio silent="true"/>"# } else { "" }
     )
 }
 
@@ -134,6 +134,8 @@ mod tests {
         let audio = r#"<audio silent="true"/>"#;
         assert!(xml(&note("a"), true).contains(audio));
         assert!(!xml(&note("a"), false).contains("<audio"));
+        // An update without a pop-up never chimes.
+        assert!(xml(&Note { quietly: true, ..note("a") }, false).contains(audio));
     }
 
     #[test]

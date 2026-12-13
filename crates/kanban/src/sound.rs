@@ -63,6 +63,14 @@ fn gain(at: Duration) -> f32 {
     (MAX_PLAY.saturating_sub(at).as_secs_f32() / FADE.as_secs_f32()).min(1.0)
 }
 
+/// `play` on a thread of its own: closing the app doesn't wait for it, and the sound device's
+/// COM setup stays off the threads that show notifications.
+pub async fn start(e: SoundEvent, custom: Option<PathBuf>, volume: u8) -> Result<Option<String>, String> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || tx.send(play(e, custom, volume)));
+    rx.await.unwrap_or_else(|_| Err("the sound player crashed".into()))
+}
+
 /// Plays the uploaded sound, or the built-in one, and waits for it to end. A newer sound cuts it off.
 /// `Ok(Some(why))`: the uploaded one failed, so the built-in one played. `Err`: no sound device.
 pub fn play(e: SoundEvent, custom: Option<PathBuf>, volume: u8) -> Result<Option<String>, String> {
@@ -160,6 +168,20 @@ mod tests {
             assert!(s[0].abs() < 0.01 && s[s.len() - 1].abs() < 0.01, "clicks");
             assert!(!all[..i].contains(s));
         }
+    }
+
+    #[test]
+    #[ignore = "needs a sound device; run by hand"]
+    fn closing_the_app_doesnt_wait_for_a_sound() {
+        let d = tempfile::tempdir().unwrap();
+        let long = d.path().join("long.wav");
+        std::fs::write(&long, wav(5)).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.spawn(start(SoundEvent::Moved, Some(long), 0));
+        std::thread::sleep(Duration::from_millis(300));
+        let closing = Instant::now();
+        drop(rt);
+        assert!(closing.elapsed() < Duration::from_secs(1), "{:?}", closing.elapsed());
     }
 
     #[test]

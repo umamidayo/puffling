@@ -110,22 +110,31 @@ fn newly_due(announced: &mut Announced, found: Vec<DueCard>) -> Vec<DueCard> {
         .collect()
 }
 
+/// `title` cut short, so what follows it still fits.
+fn short(title: &str, max: usize) -> String {
+    let mut out: String = title.chars().take(max).collect();
+    if out.len() < title.len() {
+        out.push('…');
+    }
+    out
+}
+
 /// One notification for all of `cards` (at least one).
-fn due_note(cards: &[DueCard]) -> Note {
+fn due_note(cards: &[DueCard], now: DateTime) -> Note {
     const LINES: usize = 3;
     let first = &cards[0];
     let (title, body, card) = if cards.len() == 1 {
-        (format!("“{}” is {}", first.title, first.stage.text()), first.board_name.clone(), Some(first.card.clone()))
+        (format!("“{}” is {}", short(&first.title, 60), first.stage.text()), first.board_name.clone(), Some(first.card.clone()))
     } else {
-        // Long titles would push the other lines out.
-        let line = |c: &DueCard| format!("{} — {}", c.title.chars().take(40).collect::<String>(), c.stage.text());
+        let line = |c: &DueCard| format!("{} — {}", short(&c.title, 40), c.stage.text());
         let mut lines: Vec<String> = cards.iter().take(LINES).map(line).collect();
         if cards.len() > LINES {
             lines.push(format!("and {} more", cards.len() - LINES));
         }
         (format!("{} cards need attention", cards.len()), lines.join("\n"), None)
     };
-    Note { tag: "due".into(), title, body, target: Some(Target { board: first.board.clone(), card }), quietly: false }
+    // Its own tag: a later note mustn't replace one that wasn't seen yet.
+    Note { tag: format!("due-{}-{}", now.date(), now.hour()), title, body, target: Some(Target { board: first.board.clone(), card }), quietly: false }
 }
 
 #[derive(Debug, Clone)]
@@ -210,7 +219,7 @@ impl App {
         let kept = before.iter().filter(|(k, _)| unread.iter().any(|b| k.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with('/'))));
         self.alerts.announced.extend(kept.map(|(k, v)| (k.clone(), *v)));
         if !new.is_empty() {
-            self.alerts.notes.push(due_note(&new));
+            self.alerts.notes.push(due_note(&new, now));
         }
         if self.alerts.announced != before {
             // If this fails, the copy in memory still prevents repeats until the app closes.
@@ -289,7 +298,7 @@ impl App {
 
     pub(super) fn play_sound(&self, e: SoundEvent, done: impl FnOnce(Result<Option<String>, String>) -> Message + Send + 'static) -> Task<Message> {
         let (custom, volume) = (self.custom_sound(e), self.prefs.sounds.volume);
-        Task::perform(blocking(move || sound::play(e, custom, volume)), move |r| done(r.unwrap_or_else(|| Err("the sound player crashed".into()))))
+        Task::perform(sound::start(e, custom, volume), done)
     }
 
     pub(super) fn broken_sound(&self, e: SoundEvent, why: &str) -> String {
@@ -324,7 +333,7 @@ impl App {
 
     /// Goes to what a notification was about, unless something is being edited.
     fn open_target(&mut self, t: Target) {
-        if !matches!(self.modal, Modal::None) || self.editing != Editing::None || !self.drag.is_idle() || !self.leave_doc() {
+        if !matches!(self.modal, Modal::None) || self.editing != Editing::None || self.docs.rename.is_some() || !self.drag.is_idle() || !self.leave_doc() {
             return;
         }
         if self.current.as_ref() != Some(&t.board) {
@@ -474,6 +483,28 @@ mod tests {
         let n = notes(&mut app).remove(0);
         assert_eq!((n.title.as_str(), n.body.as_str()), ("“Fix login” is due tomorrow", "My board"));
         assert_eq!(n.target, Some(Target { board: app.current.clone().unwrap(), card: Some(card) }));
+    }
+
+    #[test]
+    fn long_title_still_says_its_overdue() {
+        let (_d, mut app) = test_app();
+        let card = add_card(&mut app, 0, &"é".repeat(300));
+        set_due(&mut app, &card, Some(date(2026, 12, 1)));
+        app.check_due(date(2026, 12, 12).at(12, 0, 0, 0));
+        let title = notes(&mut app).remove(0).title;
+        assert!(title.ends_with("…” is overdue") && title.chars().count() < 80, "{title}");
+    }
+
+    #[test]
+    fn later_due_note_leaves_the_earlier_one() {
+        let (_d, mut app) = test_app();
+        let (a, b) = (add_card(&mut app, 0, "a"), add_card(&mut app, 0, "b"));
+        set_due(&mut app, &a, Some(date(2026, 12, 11)));
+        app.check_due(date(2026, 12, 12).at(9, 0, 0, 0));
+        set_due(&mut app, &b, Some(date(2026, 12, 11)));
+        app.check_due(date(2026, 12, 12).at(10, 0, 0, 0));
+        let n = notes(&mut app);
+        assert!(n.len() == 2 && n[0].tag != n[1].tag, "{n:?}");
     }
 
     #[test]
@@ -659,6 +690,10 @@ mod tests {
         click(&mut app, &card);
         assert!(app.editing != Editing::None && app.current.as_ref() == Some(&other));
         app.editing = Editing::None;
+        app.docs.rename = Some(("Page".into(), "half typ".into()));
+        click(&mut app, &card);
+        assert!(app.docs.rename.is_some() && app.current.as_ref() == Some(&other));
+        app.docs.rename = None;
         click(&mut app, &card);
         assert!(matches!(&app.modal, Modal::CardEditor(s) if s.card_id == card));
         assert_eq!(app.current.as_ref(), Some(&first));
