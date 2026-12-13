@@ -220,6 +220,11 @@ The last two templates end in Done, unlike the mockup, because the last column c
 - The installer is the app's own program with a mark at its end (`make-installer.sh`). It installs for the current user without admin rights: `%LOCALAPPDATA%\Programs\Puffling`, a Start menu shortcut, an optional desktop icon, and an entry in Windows' list of apps. Running copies are renamed aside, so updating works while the app or Claude has it open. Removing it never touches the boards.
 - The folder can be changed in the installer, also when updating: the app then moves. It always gets a folder of its own called Puffling. An update and the remover find it through Windows' list. The remover works from the temp folder, because Windows can't move a running program to another drive.
 
+### 3.26 Sounds **(owner's picks, from a page with five for each moment)**
+- You move a card: "crisp snap", three takes. The AI changes something: "card pushed across", three takes. A notification: a desk bell. A card reaches the last column: the card lands, then four plucked notes climb.
+- Takes take turns and differ a little in speed **(call)**. Every sound begins at once, so a card is heard as it is dropped, and a new sound fades out the one before it.
+- The cards are recordings by Kenney (CC0); the bell and the notes are made for the app. Your own file can still replace any of them.
+
 ### 3.25 In the tray **(owner asked for it, with a menu in the app's own style)**
 - Preferences → General: "Stay in the tray" and "Start with Windows", both off at first **(call)**. With the first on, an icon stays beside the clock and closing the window hides it (after saving, and audio stops); reminders and the AI's changes keep coming. Starting with Windows then opens no window.
 - A click on the icon opens the window; so does starting the app again, or clicking a notification. A right click opens the menu: the Puffling leaning out, "Open Puffling" and "Quit", as strips like in other menus. Arrows, Enter and Esc work; a click elsewhere closes it.

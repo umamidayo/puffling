@@ -362,6 +362,11 @@ zune-jpeg 0.4.21 - MIT OR Apache-2.0 OR Zlib - https://github.com/etemesi254/zun
 zune-jpeg 0.5.15 - MIT OR Apache-2.0 OR Zlib - https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 
 ====================================================================================================
+SOUNDS
+====================================================================================================
+The card sounds are made from Casino Audio by Kenney (www.kenney.nl), given away under CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+
+====================================================================================================
 adler2 2.0.1
 ====================================================================================================
 Copyright (C) Jonas Schievink <jonasschievink@gmail.com>

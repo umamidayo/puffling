@@ -48,6 +48,8 @@ for name in without:
     elif kind != "CC0-1.0":  # CC0 asks for nothing
         raise SystemExit(f"{name} has no license text: {kind}")
 
+out += ["", line, "SOUNDS", line, "The card sounds are made from Casino Audio by Kenney (www.kenney.nl), given away under CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/"]
+
 for text, names in texts.items():
     out += ["", line, ", ".join(names), line, text]
 pathlib.Path("THIRD-PARTY-NOTICES.txt").write_text("\n".join(out) + "\n", "utf-8", newline="\n")

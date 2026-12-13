@@ -1,8 +1,8 @@
-//! Short sounds for events: built-in ones made in code, or files the user uploaded.
+//! Short sounds for events: built-in ones, or files the user uploaded.
 use crate::media::decoder;
 use crate::prefs::SoundEvent;
-use rodio::buffer::SamplesBuffer;
-use rodio::{DeviceSinkBuilder, Player, nz};
+use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -12,7 +12,6 @@ pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_PLAY: Duration = Duration::from_secs(10);
 const FADE: Duration = Duration::from_millis(500);
 pub const EXTENSIONS: [&str; 4] = ["wav", "mp3", "ogg", "flac"];
-const RATE: u32 = 44_100;
 
 /// Checks `src` and copies it into the data folder's `sounds/`; returns the copy's name.
 pub fn import(src: &Path, data_dir: &Path) -> Result<String, String> {
@@ -38,24 +37,24 @@ pub fn file(data_dir: &Path, name: &str) -> Option<PathBuf> {
     (!name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])).then(|| data_dir.join("sounds").join(name))
 }
 
-/// Sine notes one after another, each rising quickly and fading to nothing.
-fn builtin(e: SoundEvent) -> SamplesBuffer {
-    let (notes, ms): (&[f32], u32) = match e {
-        SoundEvent::Moved => (&[520.0], 90),
-        SoundEvent::Done => (&[523.0, 659.0, 784.0], 110),
-        SoundEvent::Claude => (&[880.0, 1175.0], 120),
-        SoundEvent::Notification => (&[740.0, 587.0], 160),
-    };
-    let n = RATE * ms / 1000;
-    let rise = (RATE / 200) as f32;
-    let note = |hz: f32| {
-        (0..n).map(move |i| {
-            let i = i as f32;
-            let loud = (i / rise).min(1.0) * (1.0 - i / n as f32);
-            0.5 * loud * (std::f32::consts::TAU * hz * i / RATE as f32).sin()
-        })
-    };
-    SamplesBuffer::new(nz!(1), nz!(44_100), notes.iter().copied().flat_map(note).collect::<Vec<f32>>())
+/// The built-in sounds. Those heard often have a few takes, which take turns.
+fn takes(e: SoundEvent) -> &'static [&'static [u8]] {
+    macro_rules! ogg {
+        ($($name:literal),*) => { &[$(include_bytes!(concat!("../assets/sounds/", $name, ".ogg"))),*] };
+    }
+    match e {
+        SoundEvent::Moved => ogg!("moved-1", "moved-2", "moved-3"),
+        SoundEvent::Done => ogg!("done"),
+        SoundEvent::Claude => ogg!("ai-1", "ai-2", "ai-3"),
+        SoundEvent::Notification => ogg!("notification"),
+    }
+}
+
+/// The `nth` sound played. Takes also differ a little in speed, as real cards do.
+fn builtin(e: SoundEvent, nth: u64) -> impl Source + Send + 'static {
+    let takes = takes(e);
+    let speed = if takes.len() > 1 { [1.0, 0.97, 1.03, 0.985][nth as usize % 4] } else { 1.0 };
+    Decoder::try_from(Cursor::new(takes[nth as usize % takes.len()])).expect("checked by a test").speed(speed)
 }
 
 /// How loud a sound still is after playing for `at`.
@@ -71,7 +70,7 @@ pub async fn start(e: SoundEvent, custom: Option<PathBuf>, volume: u8) -> Result
     rx.await.unwrap_or_else(|_| Err("the sound player crashed".into()))
 }
 
-/// Plays the uploaded sound, or the built-in one, and waits for it to end. A newer sound cuts it off.
+/// Plays the uploaded sound, or the built-in one, and waits for it to end. A newer sound fades it out.
 /// `Ok(Some(why))`: the uploaded one failed, so the built-in one played. `Err`: no sound device.
 pub fn play(e: SoundEvent, custom: Option<PathBuf>, volume: u8) -> Result<Option<String>, String> {
     static NEWEST: AtomicU64 = AtomicU64::new(0);
@@ -87,17 +86,22 @@ pub fn play(e: SoundEvent, custom: Option<PathBuf>, volume: u8) -> Result<Option
             None
         }
         Some(Err(why)) => {
-            player.append(builtin(e));
+            player.append(builtin(e, me));
             Some(why)
         }
         None => {
-            player.append(builtin(e));
+            player.append(builtin(e, me));
             None
         }
     };
     let start = Instant::now();
     while !player.empty() && start.elapsed() < MAX_PLAY {
         if NEWEST.load(Ordering::Relaxed) != me {
+            let loud = player.volume();
+            for left in (0..8).rev() {
+                player.set_volume(loud * left as f32 / 8.0);
+                std::thread::sleep(Duration::from_millis(10));
+            }
             return Ok(broken);
         }
         player.set_volume(volume * gain(start.elapsed()));
@@ -159,14 +163,18 @@ mod tests {
     }
 
     #[test]
-    fn builtin_sounds_are_short_and_different() {
-        let all: Vec<Vec<f32>> = SoundEvent::ALL.map(|e| builtin(e).collect()).to_vec();
-        for (i, s) in all.iter().enumerate() {
-            let ms = s.len() * 1000 / RATE as usize;
-            assert!((80..=600).contains(&ms), "{ms} ms");
-            assert!(s.iter().all(|x| x.abs() <= 1.0) && s.iter().any(|x| x.abs() > 0.2));
-            assert!(s[0].abs() < 0.01 && s[s.len() - 1].abs() < 0.01, "clicks");
-            assert!(!all[..i].contains(s));
+    fn builtin_sounds_start_at_once_and_fade_out() {
+        for e in SoundEvent::ALL {
+            for nth in 0..takes(e).len() as u64 {
+                let clip = builtin(e, nth);
+                let (rate, n) = (clip.sample_rate().get() as usize, clip.channels().get() as usize);
+                let s: Vec<f32> = clip.step_by(n).collect();
+                let loudest = s.iter().fold(0.0, |a: f32, x| a.max(x.abs()));
+                assert!((0.05..=1.0).contains(&loudest), "{e:?} {nth}: {loudest}");
+                let begins = s.iter().position(|x| x.abs() > loudest * 0.1).unwrap() * 1000 / rate;
+                assert!(begins < 40 && s.len() < 3 * rate, "{e:?} {nth}: begins after {begins} ms, {} samples", s.len());
+                assert!(s[0].abs() < 0.02 && s[s.len() - 1].abs() < 0.02, "{e:?} {nth} clicks");
+            }
         }
     }
 
@@ -188,6 +196,9 @@ mod tests {
     #[ignore = "needs a sound device; run by hand"]
     fn plays_builtin_and_falls_back() {
         for e in SoundEvent::ALL {
+            let t = Instant::now();
+            drop(DeviceSinkBuilder::open_default_sink().unwrap());
+            println!("{e:?}: the device opens in {:?}", t.elapsed());
             assert_eq!(play(e, None, 10), Ok(None));
         }
         assert!(matches!(play(SoundEvent::Moved, Some("C:/gone.wav".into()), 10), Ok(Some(_))));
