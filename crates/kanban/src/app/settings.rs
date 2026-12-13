@@ -3,9 +3,8 @@ use super::drag::{Event as DragEvent, Item, Target};
 use super::{App, Message, PickTarget};
 use crate::icons;
 use crate::widgets::controls::{Place, action, round_in, switcher, well};
-use crate::widgets::scroll::scroll;
 use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, row, text, text_input};
 use iced::{Alignment, Element, Fill, mouse};
 use kanban_core::model::{Board, Entry, EntryKind};
 use kanban_core::presets::Preset;
@@ -109,7 +108,7 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
     r = r.push(text(if n == 0 { "unused".into() } else { format!("used by {}", cards(n)) }).size(ts(12.0)).color(tok().muted));
     r = r.push(round_in("trash-2", tok().muted, 26.0, Some(msg(Msg::Delete(e.id.clone())))));
     let now = std::time::Instant::now();
-    let held = crate::widgets::carry::carry(container(r).height(ROW_H).align_y(Alignment::Center), |g| Message::Grab(g, false)).fall(app.anims.fall(&e.id, now)).nudge(iced::Vector::new(0.0, app.anims.nudged(&e.id, now)));
+    let held = crate::widgets::carry::carry(container(r).height(ROW_H).align_y(Alignment::Center), |g| Message::Grab(g, false)).key(&e.id).fall(app.anims.fall(&e.id, now)).nudge(iced::Vector::new(0.0, app.anims.nudged(&e.id, now)));
     let mut area = mouse_area(held).on_release(Message::Drag(DragEvent::Release));
     if app.drag.is_dragging() {
         area = area.on_move(move |p| Message::Drag(DragEvent::HoverEntry { idx: i, y: p.y, height: ROW_H }));
@@ -194,7 +193,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         );
     }
 
-    column![head, tabs, scroll(scrollable(container(rows).padding(iced::Padding::ZERO.right(14))).auto_scroll(true).height(iced::Length::Shrink)), add, bottom].spacing(14).padding(22).width(520).into()
+    column![head, tabs, rows, add, bottom].spacing(14).padding(22).width(520).into()
 }
 
 #[cfg(test)]

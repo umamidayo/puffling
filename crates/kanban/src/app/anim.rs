@@ -242,10 +242,10 @@ impl Anims {
 
     /// A card came to another column. When it was dropped there, that shows once it has fallen.
     pub fn land(&mut self, card: String, column: String, color: Color, last: bool, now: Instant) {
-        self.landings.retain(|(_, l)| now.saturating_duration_since(l.at) < GLOW);
+        self.landings.retain(|(c, l)| *c != card && now.saturating_duration_since(l.at) < GLOW);
         self.glows.retain(|(c, at)| *c != column && now.saturating_duration_since(*at) < GLOW);
         if self.enabled {
-            let lit = if self.fall(&card, now).is_some_and(|f| f.at == now) { now + Duration::from_millis(FALL) } else { now };
+            let lit = self.fall(&card, now).map_or(now, |f| now.max(f.at + Duration::from_millis(FALL)));
             self.landings.push((card, Landing { at: now, color, last }));
             self.glows.push((column, lit));
         }

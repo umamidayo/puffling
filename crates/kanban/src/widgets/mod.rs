@@ -16,3 +16,11 @@ pub mod roll;
 pub mod scroll;
 pub mod split;
 pub mod window;
+
+/// Tells one value from another inside a widget's state.
+fn hash(v: impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}

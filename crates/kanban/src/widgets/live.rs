@@ -123,6 +123,7 @@ pub struct Live<'a, M> {
     zoom: Option<Box<dyn Fn(Look) -> f32 + 'a>>,
     veil: Color,
     push: f32,
+    key: u64,
     pulse: Option<u64>,
 }
 
@@ -145,6 +146,7 @@ pub fn live<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, paint: impl F
         zoom: None,
         veil: Color::TRANSPARENT,
         push: 0.0,
+        key: 0,
         pulse: None,
     }
 }
@@ -223,12 +225,14 @@ impl<'a, M: Clone + 'a> Live<'a, M> {
         self.veil = color;
         self
     }
+    /// What it stands for. When something else takes its place, it starts afresh.
+    pub fn key(mut self, id: impl std::hash::Hash) -> Self {
+        self.key = super::hash(id);
+        self
+    }
     /// A new `value` counts as a click: `Look::click` for `secs`, and the sparks.
     pub fn pulse(mut self, value: impl std::hash::Hash, secs: f32) -> Self {
-        use std::hash::{DefaultHasher, Hasher};
-        let mut h = DefaultHasher::new();
-        value.hash(&mut h);
-        self.pulse = Some(h.finish());
+        self.pulse = Some(super::hash(value));
         self.keep = secs;
         self
     }
@@ -261,6 +265,7 @@ struct State {
     clicked: Option<Instant>,
     pulse: Option<u64>,
     pulsed: bool,
+    key: u64,
 }
 
 impl State {
@@ -294,12 +299,17 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
             clicked: None,
             pulse: self.pulse,
             pulsed: false,
+            key: self.key,
         })
     }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
+        if tree.state.downcast_ref::<State>().key != self.key {
+            (tree.state, tree.children) = (self.state(), self.children());
+            return;
+        }
         let s = tree.state.downcast_mut::<State>();
         if !self.on_focus && s.on.value() != self.on {
             s.on = anim::motion(!self.on, self.ms.1).go(self.on, Instant::now());

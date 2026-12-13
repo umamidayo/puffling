@@ -133,6 +133,11 @@ fn msg(m: Msg) -> Message {
     Message::Docs(m)
 }
 
+/// A page's menus know their block by its place, which an outside change moves.
+fn close_page_menu(menu: &mut Option<super::menus::Open>) {
+    menu.take_if(|o| matches!(o.id, MenuId::Doc(_) | MenuId::Lang(_)));
+}
+
 /// `base`, or `base (2)`, `base (3)`… whichever no page uses yet (Windows names ignore case).
 fn free_name(pages: &[String], base: &str) -> String {
     let taken = |n: &str| pages.iter().any(|p| p.eq_ignore_ascii_case(n));
@@ -164,6 +169,7 @@ impl App {
         if !self.docs.pages.contains(&open.title) {
             if !dirty {
                 self.docs.open = None;
+                close_page_menu(&mut self.menu);
             }
             return;
         }
@@ -174,6 +180,7 @@ impl App {
                 open.conflict = Some(disk);
             } else {
                 *open = editor::Editor::load(&open.title, &disk);
+                close_page_menu(&mut self.menu);
             }
         }
     }
@@ -439,7 +446,13 @@ impl App {
                 let Some(open) = &mut self.docs.open else { return Task::none() };
                 let Some(theirs) = open.conflict.take() else { return Task::none() };
                 let (title, mine) = (open.title.clone(), markdown::serialize(&open.page));
-                self.save_doc(&title, mine);
+                // Undo brings mine back, so it has to be saved first.
+                if !self.save_doc(&title, mine) {
+                    if let Some(open) = &mut self.docs.open {
+                        open.conflict = Some(theirs);
+                    }
+                    return Task::none();
+                }
                 self.save_doc(&title, theirs.clone());
                 self.docs.open = Some(editor::Editor::load(&title, &theirs));
             }

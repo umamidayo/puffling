@@ -360,6 +360,10 @@ mod tests {
             shot(&mut app, &format!("detail-{d:?}"));
             app.menu = None;
         }
+        for _ in 0..3 {
+            let _ = app.update(Message::Card(crate::app::card_editor::Msg::Step(false)));
+        }
+        shot(&mut app, "card-tab");
         let _ = app.update(Message::Card(crate::app::card_editor::Msg::Start(crate::app::card_editor::Piece::Comment)));
         shot(&mut app, "card-typing");
         app.modal = Modal::None;

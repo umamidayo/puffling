@@ -310,7 +310,7 @@ impl App {
     /// `anchor`, with menu `id` next to it while that is open.
     pub fn with_menu<'a>(&'a self, id: MenuId, at: At, anchor: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
         let open = self.menu.as_ref().filter(|o| o.id == id);
-        popup(anchor, open.map(|o| Menu { content: self.menu_view(o), at, close: Message::Menu(Msg::Close), key: Box::new(|k| Message::Menu(Msg::Key(k))) }))
+        popup(anchor, open.map(|o| Menu { content: self.menu_view(o), at, close: Message::Menu(Msg::Close), key: Box::new(|k| Message::Menu(Msg::Key(k))), across: (o.id.circles().is_some() || matches!(o.id, MenuId::Doc(_))) && o.query.is_empty() }))
     }
 
     /// The open right-click menu.

@@ -127,6 +127,10 @@ pub struct App {
     pub drafts: HashMap<String, String>,
     /// How often typing in a card's window has begun.
     pub typings: u64,
+    /// The same for inline edits.
+    pub edits: u64,
+    /// Closing was held up by something unsaved.
+    pub close_asked: bool,
     pub toasts: Toasts,
     pub drag: Drag,
     pub anims: Anims,
@@ -192,7 +196,8 @@ pub enum Message {
     EditChanged(String),
     CommitEdit,
     /// A click outside the open inline field.
-    LeaveEdit,
+    /// A click outside the box of edit number n.
+    LeaveEdit(u64),
     DeleteCard(String),
     UndoToast(u64),
     DismissToast(u64),
@@ -329,6 +334,8 @@ impl App {
             blank: Card::new("", jiff::Timestamp::now()),
             drafts: HashMap::new(),
             typings: 0,
+            edits: 0,
+            close_asked: false,
             toasts: Toasts::default(),
             drag: Drag::default(),
             anims: Anims::with_enabled(prefs.animations),
@@ -379,6 +386,7 @@ impl App {
             Ok((b, bad)) => {
                 self.glances = b.iter().map(|b| (b.id.clone(), sidebar::Glance::of(b))).collect();
                 self.boards = b.into_iter().map(|b| (b.id, b.name)).collect();
+                self.drop_stale_menu();
                 Some(bad)
             }
             Err(e) => {
@@ -586,10 +594,13 @@ impl App {
         }
     }
 
-    fn save_prefs(&mut self) {
-        if let Err(e) = self.prefs.save(&self.prefs_dir) {
+    fn save_prefs(&mut self) -> bool {
+        let saved = self.prefs.save(&self.prefs_dir);
+        let ok = saved.is_ok();
+        if let Err(e) = saved {
             self.error(e);
         }
+        ok
     }
 
     fn error(&mut self, e: impl std::fmt::Display) {
@@ -676,7 +687,10 @@ impl App {
 
     /// Opens an inline field, finishing the one that was open.
     fn start_edit(&mut self, e: Editing) -> Task<Message> {
-        self.leave_edit();
+        if !self.leave_edit() {
+            return Task::none();
+        }
+        self.edits += 1;
         if let Editing::NewCard { lane, .. } = &e {
             self.new_blank(lane.clone());
         }
@@ -702,18 +716,24 @@ impl App {
         }
     }
 
-    /// Clicked away: keeps what was typed.
-    fn leave_edit(&mut self) {
+    /// Clicked away: keeps what was typed. `false`: a new card couldn't be saved and stays open.
+    fn leave_edit(&mut self) -> bool {
         if !matches!(self.editing, Editing::NewBoard { .. }) {
             self.commit_edit();
         }
+        if matches!(&self.editing, Editing::NewCard { value, .. } if !value.trim().is_empty()) {
+            return false;
+        }
         // Enter would have made the next blank card ready.
         self.editing = Editing::None;
+        true
     }
 
     /// Adds the blank card; the next one is ready when that worked.
     fn add_blank(&mut self, column_id: String, value: String, lane: Option<Option<String>>) {
-        let Some(index) = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == column_id)).map(|c| c.cards.len()) else { return };
+        let Some(index) = self.ctx.as_ref().and_then(|c| c.board.columns.iter().find(|c| c.id == column_id)).map(|c| c.cards.len()) else {
+            return self.error(format!("“{}” wasn't added: its column is gone", value.trim()));
+        };
         let card = Card { title: value.trim().into(), ..self.blank.clone() };
         let id = card.id.clone();
         if self.run_op(Op::AddCard { column_id: column_id.clone(), index, card }).is_some() {
@@ -1071,33 +1091,42 @@ impl App {
             // Back to what is saved: undo what was only shown.
             return self.show_color(&target, value.as_deref());
         }
-        picker.saved = value.clone();
-        if value.is_none() {
-            *picker = color_picker::State::new(None);
-        }
         if let Some(hex) = value.as_deref().filter(|v| v.starts_with('#')) {
             self.prefs.push_recent(hex);
             if let Err(e) = self.prefs.save(&self.prefs_dir) {
                 self.error(e);
             }
         }
+        let picked = value.clone();
         let op = match (target, value) {
             // None means the theme's own accent.
             (PickTarget::Accent, accent) => {
                 self.prefs.accent = accent;
-                self.save_prefs();
-                return self.apply_look();
+                let ok = self.save_prefs();
+                self.apply_look();
+                return self.color_saved(ok, picked);
             }
             (PickTarget::Board(id), color) => {
-                self.run_op_on(&id, Op::SetBoardColor { color });
-                return;
+                let ok = self.run_op_on(&id, Op::SetBoardColor { color }).is_some();
+                return self.color_saved(ok, picked);
             }
             (PickTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
             (PickTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
             (PickTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
             (_, _) => return,
         };
-        self.run_op(op);
+        let ok = self.run_op(op).is_some();
+        self.color_saved(ok, picked);
+    }
+
+    /// After a save that failed, picking the same color tries again.
+    fn color_saved(&mut self, ok: bool, value: Option<String>) {
+        if let (true, Modal::Picker { color: Some(picker), .. }) = (ok, &mut self.modal) {
+            match value {
+                Some(v) => picker.saved = Some(v),
+                None => *picker = color_picker::State::new(None),
+            }
+        }
     }
 
     /// Shows a color where it will go, without saving it (dragging in the color square).
@@ -1236,7 +1265,7 @@ impl App {
                 let halves = row![].push(color.as_ref().map(|c| color_picker::view(c, &self.prefs.recent_colors, clear))).push(icon.as_ref().map(|i| icon_picker::view(i, self.store.data_dir())));
                 container(low(container(halves.spacing(26).wrap().vertical_spacing(18)).padding(22).into()))
             }
-            Modal::Settings(s) => container(settings::view(self, s, b?)).max_height(720.0),
+            Modal::Settings(s) => container(low(settings::view(self, s, b?))).max_height(720.0),
             Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
             Modal::Preferences(s) => container(low(preferences::view(self, s))),
         };
@@ -1513,7 +1542,12 @@ impl App {
                     return iced::widget::operation::focus(board_view::EDIT_ID);
                 }
             }
-            Message::LeaveEdit => self.leave_edit(),
+            Message::LeaveEdit(n) => {
+                // Not a click that began the next edit.
+                if n == self.edits {
+                    self.leave_edit();
+                }
+            }
             Message::DeleteCard(card_id) => {
                 if self.selected.as_ref() == Some(&card_id) {
                     self.selected = None;
@@ -1574,6 +1608,13 @@ impl App {
                         _ => Task::none(),
                     };
                 }
+                if let (Modal::CardEditor(s), None, keyboard::Key::Named(k)) = (&self.modal, &self.menu, &key) {
+                    match k {
+                        keyboard::key::Named::Tab => return self.card_msg(card_editor::Msg::Step(mods.shift())),
+                        keyboard::key::Named::Enter if s.typing.is_none() => return self.card_msg(card_editor::Msg::OpenLit),
+                        _ => {}
+                    }
+                }
                 if let Modal::CardEditor(s) = &self.modal
                     && self.menu.is_none()
                     && let Some(action) = keys::undo(&key, mods)
@@ -1615,9 +1656,12 @@ impl App {
                 return titlebar::task(m);
             }
             Message::Window(titlebar::Msg::Close) => {
-                if self.leave_doc() {
+                // Like leaving every box. What can't be saved holds the window open once.
+                let saved = self.finish_typing() & self.leave_edit() & self.leave_doc();
+                if saved || std::mem::replace(&mut self.close_asked, true) {
                     return titlebar::task(titlebar::Msg::Close);
                 }
+                self.error("Something isn't saved yet. Close again to close without it.");
             }
             Message::Window(m) => return titlebar::task(m),
             Message::OpenSettings => {
@@ -1668,6 +1712,7 @@ impl App {
                 Some(Message::RawKey(key, modifiers))
             }
             Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => Some(Message::Window(titlebar::Msg::Resized(size))),
+            Event::Window(window::Event::CloseRequested) => Some(Message::Window(titlebar::Msg::Close)),
             Event::Window(window::Event::Focused) => Some(Message::Alerts(alerts::Msg::Focus(true))),
             Event::Window(window::Event::Unfocused) => Some(Message::Alerts(alerts::Msg::Focus(false))),
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
@@ -1866,7 +1911,7 @@ pub(crate) mod tests {
         assert_eq!(landings(&app, &b), Some(false));
         assert!(app.anims.glow(&board(&app).columns[1].id, Instant::now() + Duration::from_millis(200)) > 0.0);
         let _ = app.update(Message::Key(Action::Undo));
-        assert!(app.anims.glow(&first_col(&app), Instant::now()) > 0.9, "undo takes it back, with sparks");
+        assert!(app.anims.glow(&first_col(&app), Instant::now() + Duration::from_millis(160)) > 0.7, "undo takes it back, with sparks");
         let last = board(&app).columns.last().unwrap().id.clone();
         let _ = app.update(Message::MoveCardTo(a.clone(), last));
         assert_eq!(landings(&app, &a), Some(true));
@@ -2250,7 +2295,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::Detail(details::Pick::Priority(Some(p.clone()))));
         let _ = app.update(Message::EditChanged("a".into()));
         let _ = app.view();
-        let _ = app.update(Message::LeaveEdit);
+        let _ = app.update(Message::LeaveEdit(app.edits));
         assert_eq!(app.editing, Editing::None);
         let a = board(&app).columns[0].cards[0].clone();
         assert_eq!((a.title.as_str(), a.priority), ("a", Some(p)));
@@ -2262,7 +2307,7 @@ pub(crate) mod tests {
         assert_eq!(card_ids(&app, 0).len(), 2, "opening a card keeps it too");
         app.modal = Modal::None;
         let _ = app.update(edit());
-        let _ = app.update(Message::LeaveEdit);
+        let _ = app.update(Message::LeaveEdit(app.edits));
         assert_eq!(card_ids(&app, 0).len(), 2);
     }
 
@@ -2579,5 +2624,161 @@ mod review_fixes {
         let (_d, mut app) = test_app();
         let task = app.update(Message::AddBoard);
         assert!(task.units() > 0);
+    }
+
+    /// What the whole window looks like and answers.
+    fn ui(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view())
+    }
+
+    fn claude(app: &App) -> Store {
+        Store::open(app.store.data_dir().to_path_buf(), Author::Claude).unwrap()
+    }
+
+    /// Nothing can be saved to the open board until the returned function ran.
+    fn break_saving(app: &App) -> impl FnOnce() + use<> {
+        let dir = app.store.board_dir(app.current.as_ref().unwrap());
+        let (file, kept) = (dir.join("board.json"), dir.join("kept"));
+        std::fs::rename(&file, &kept).unwrap();
+        for f in std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("board.json")) {
+            std::fs::remove_file(f.path()).unwrap();
+        }
+        std::fs::create_dir(&file).unwrap();
+        move || {
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&kept, &file).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_click_on_another_add_card_opens_that_one() {
+        let (_d, mut app) = test_app();
+        anim::set_on(false);
+        app.size = iced::Size::new(1280.0, 800.0);
+        let cols: Vec<_> = board(&app).columns.iter().map(|c| c.id.clone()).collect();
+        for (open, words) in [(1, "+ Add card"), (0, "New board")] {
+            let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: cols[open].clone(), value: String::new(), lane: None }));
+            let messages: Vec<_> = {
+                let mut ui = ui(&app);
+                ui.click(words).unwrap();
+                ui.into_messages().collect()
+            };
+            for m in messages {
+                let _ = app.update(m);
+            }
+            match (&app.editing, open) {
+                (Editing::NewCard { column_id, .. }, 1) => assert_eq!(*column_id, cols[0]),
+                (Editing::NewBoard { .. }, 0) => {}
+                e => panic!("{words}: {e:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_menu_closes_when_its_page_or_board_changes_under_it() {
+        let (_d, mut app) = test_app();
+        app.run_op(Op::WriteDoc { title: "P".into(), text: Some("a\n\n```rust\nb\n```\n".into()) }).unwrap();
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        let _ = app.update(Message::Docs(docs::Msg::Open("P".into())));
+        let id = app.current.clone().unwrap();
+        for text in ["b\n\n```python\nb\n```\n\nc\n", "only text\n"] {
+            let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Lang(1))));
+            assert!(app.menu.is_some());
+            claude(&app).execute(&id, Op::WriteDoc { title: "P".into(), text: Some(text.into()) }).unwrap();
+            let _ = app.update(Message::Disk(vec![watch::DiskEvent::Board(id.clone())]));
+            assert!(app.menu.is_none(), "{text}");
+        }
+        new_board(&mut app);
+        let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Context(menus::Target::Board(id.clone())))));
+        assert!(app.menu.is_some());
+        std::fs::remove_dir_all(app.store.board_dir(&id)).unwrap();
+        let _ = app.update(Message::Disk(vec![watch::DiskEvent::Boards]));
+        let _ = app.update(Message::Disk(vec![watch::DiskEvent::Board(id)]));
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_tried_again_and_kept() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let _ = app.update(Message::OpenPicker(PickTarget::Card(a.clone())));
+        let pick = |app: &mut App| drop(app.update(Message::Color(color_picker::Msg::Palette("cyan"))));
+        let mend = break_saving(&app);
+        pick(&mut app);
+        mend();
+        pick(&mut app);
+        let saved = app.store.load_board(app.current.as_ref().unwrap()).unwrap().board;
+        assert_eq!(saved.columns[0].cards[0].color.as_deref(), Some("cyan"));
+
+        // The card's window stays when it can't be archived.
+        app.modal = Modal::None;
+        app.open_card(a.clone());
+        let mend = break_saving(&app);
+        let _ = app.update(Message::Card(card_editor::Msg::Archive));
+        assert!(matches!(app.modal, Modal::CardEditor(_)));
+        mend();
+        let _ = app.update(Message::Card(card_editor::Msg::Archive));
+        assert!(matches!(app.modal, Modal::None));
+
+        // So does a new card.
+        let col = board(&app).columns[0].id.clone();
+        let _ = app.update(Message::StartEdit(Editing::NewCard { column_id: col, value: "typed".into(), lane: None }));
+        let mend = break_saving(&app);
+        let _ = app.update(Message::LeaveEdit(app.edits));
+        assert!(matches!(&app.editing, Editing::NewCard { value, .. } if value == "typed"), "{:?}", app.editing);
+        mend();
+        let _ = app.update(Message::LeaveEdit(app.edits));
+        assert_eq!(board(&app).columns[0].cards.last().unwrap().title, "typed");
+    }
+
+    #[test]
+    fn closing_saves_what_is_being_typed() {
+        let close = || Message::Window(titlebar::Msg::Close);
+        let (_d, mut app) = test_app();
+        let col = board(&app).columns[0].id.clone();
+        let edit = Message::StartEdit(Editing::NewCard { column_id: col, value: "typed".into(), lane: None });
+        let _ = app.update(edit.clone());
+        assert!(app.update(close()).units() > 0);
+        assert_eq!(board(&app).columns[0].cards[0].title, "typed");
+        let _ = app.update(edit);
+        let _mend = break_saving(&app);
+        assert_eq!(app.update(close()).units(), 0, "held up once");
+        assert!(app.update(close()).units() > 0, "but never locked in");
+    }
+
+    #[test]
+    fn the_second_of_two_quick_moves_lands_in_its_own_column() {
+        let (_d, mut app) = test_app();
+        app.anims.enabled = true;
+        let a = add_card(&mut app, 0, "a");
+        app.selected = Some(a.clone());
+        for last in [false, true] {
+            let _ = app.update(Message::Key(Action::Move(Dir::Right)));
+            assert_eq!(app.anims.landing(&a, Instant::now()).unwrap().last, last);
+        }
+    }
+
+    #[test]
+    fn a_dropped_cards_column_lights_up_when_it_has_landed() {
+        let mut a = anim::Anims::with_enabled(true);
+        let t = Instant::now();
+        a.start_fall("k".into(), iced::Vector::ZERO, t);
+        a.land("k".into(), "c".into(), Color::WHITE, false, t + Duration::from_millis(2));
+        assert_eq!(a.glow("c", t + Duration::from_millis(100)), 0.0);
+        assert!(a.glow("c", t + Duration::from_millis(160)) > 0.9);
+    }
+
+    #[test]
+    fn board_settings_can_all_be_reached_in_a_small_window() {
+        let (_d, mut app) = test_app();
+        anim::set_on(false);
+        app.size = iced::Size::new(480.0, 400.0);
+        let _ = app.update(Message::OpenSettings);
+        for n in 0..12 {
+            let _ = app.update(Message::Settings(settings::Msg::NewName(format!("p{n}"))));
+            let _ = app.update(Message::Settings(settings::Msg::Add));
+        }
+        let mut ui = ui(&app);
+        assert!(ui.find("Software").unwrap().bounds().height > 10.0);
     }
 }

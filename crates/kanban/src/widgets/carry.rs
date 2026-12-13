@@ -24,13 +24,19 @@ pub struct Carry<'a, M> {
     fall: Option<Fall>,
     landing: Option<Landing>,
     nudge: Vector,
+    key: u64,
 }
 
 pub fn carry<'a, M: 'a>(content: impl Into<Element<'a, M>>, on_grab: impl Fn(Grab) -> M + 'a) -> Carry<'a, M> {
-    Carry { content: content.into(), on_grab: Box::new(on_grab), fall: None, landing: None, nudge: Vector::ZERO }
+    Carry { content: content.into(), on_grab: Box::new(on_grab), fall: None, landing: None, nudge: Vector::ZERO, key: 0 }
 }
 
 impl<M> Carry<'_, M> {
+    /// What it is. When something else takes its place, nothing of how it looked carries over.
+    pub fn key(mut self, id: &str) -> Self {
+        self.key = super::hash(id);
+        self
+    }
     /// It was just let go.
     pub fn fall(mut self, f: Option<Fall>) -> Self {
         self.fall = f;
@@ -49,6 +55,7 @@ impl<M> Carry<'_, M> {
 
 #[derive(Default)]
 struct State {
+    key: u64,
     /// The fall and landing already begun.
     fell: Option<Instant>,
     landed: Option<Instant>,
@@ -63,12 +70,16 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Carry<'a, M> {
         tree::Tag::of::<State>()
     }
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(State { key: self.key, ..Default::default() })
     }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
+        if tree.state.downcast_ref::<State>().key != self.key {
+            (tree.state, tree.children) = (self.state(), self.children());
+            return;
+        }
         // Cards change places, and this one's state may have been another card's.
         if self.fall.is_none() {
             tree.state.downcast_mut::<State>().from = None;
@@ -102,7 +113,8 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Carry<'a, M> {
                     && s.fell != Some(f.at)
                 {
                     s.fell = Some(f.at);
-                    s.from = pointer.filter(|_| anim::on()).map(|p| (p - f.grab - bounds.position(), *now));
+                    // Timed from the drop, so a card whose place in the list changes meanwhile doesn't fall twice.
+                    s.from = pointer.filter(|_| anim::on()).map(|p| (p - f.grab - bounds.position(), f.at));
                 }
                 s.left = s.from.map_or(0.0, |(_, at)| 1.0 - anim::out(*now, at, Duration::from_millis(anim::FALL)));
                 if s.left > 0.0 {
@@ -113,7 +125,7 @@ impl<'a, M: 'a> Widget<M, Theme, Renderer> for Carry<'a, M> {
                         && s.landed != Some(l.at)
                     {
                         s.landed = Some(l.at);
-                        if bounds.intersects(viewport) {
+                        if bounds.intersects(viewport) && now.saturating_duration_since(l.at) < Duration::from_millis(2 * anim::FALL) {
                             let from = Rectangle::new(fx::in_window(bounds.position(), pointer), bounds.size());
                             let colors = vec![l.color, l.color, l.color, Color::WHITE];
                             fx::burst(&fx::Burst { from, colors, count: if l.last { 40 } else { 20 }, size: (1.5, 3.0), life: (0.3, 0.55), reach: 44.0 }, *now);
@@ -156,6 +168,19 @@ mod tests {
     use super::*;
     use iced::{Point, widget::{container, space}};
     use iced_test::simulator;
+
+    #[test]
+    fn a_neighbour_that_moves_up_does_not_roll() {
+        use crate::widgets::live::live;
+        let held = |id: &'static str, on| -> Element<'static, Grab> { carry(live(space().width(9).height(9), |_, _| {}).on(on), |g| g).key(id).into() };
+        let mut tree = Tree::new(held("a", false));
+        let fresh = |t: &Tree| t.state.downcast_ref::<State>().fell.is_none();
+        tree.state.downcast_mut::<State>().fell = Some(Instant::now());
+        tree.diff(held("a", true));
+        assert!(!fresh(&tree), "the same one keeps its state");
+        tree.diff(held("b", true));
+        assert!(fresh(&tree));
+    }
 
     #[test]
     fn it_says_where_it_was_taken_and_sparks_once_it_has_landed() {

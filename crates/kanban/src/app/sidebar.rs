@@ -110,7 +110,7 @@ fn name_box<'a>(value: &'a str) -> Element<'a, Message> {
 }
 
 /// The box a new board is named in, with what it can start as.
-fn new_box<'a>(value: &'a str, chosen: Template) -> Element<'a, Message> {
+fn new_box<'a>(edit: u64, value: &'a str, chosen: Template) -> Element<'a, Message> {
     let all = Template::ALL.map(|t| {
         let (icon, color) = start::look(t);
         let (g, color, d) = (glyph(icon), resolve(color), ts(28.0));
@@ -123,7 +123,7 @@ fn new_box<'a>(value: &'a str, chosen: Template) -> Element<'a, Message> {
         .on_press(Message::Start(start::Msg::Choose(t)));
         tooltip(b, tip(t.name()), tooltip::Position::Bottom).into()
     });
-    away(column![name_box(value), row(all).spacing(4).wrap()].spacing(8).padding([4, 2]), Message::LeaveEdit)
+    away(column![name_box(value), row(all).spacing(4).wrap()].spacing(8).padding([4, 2]), Message::LeaveEdit(edit))
 }
 
 pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
@@ -148,7 +148,7 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
             && board_id == id
             && !strip
         {
-            list = list.push(container(away(name_box(value), Message::LeaveEdit)).padding(Padding::from([6, 2]).bottom(6.0 + ROW_GAP)));
+            list = list.push(container(away(name_box(value), Message::LeaveEdit(app.edits))).padding(Padding::from([6, 2]).bottom(6.0 + ROW_GAP)));
             continue;
         }
         let h = if selected { OPEN_H } else { ROW_H };
@@ -158,7 +158,7 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
             list = list.push(container(body).padding(Padding::ZERO.bottom(ROW_GAP)));
             continue;
         }
-        let held = carry(body, |g| Message::Grab(g, false)).fall(app.anims.fall(id, now)).nudge(iced::Vector::new(0.0, app.anims.nudged(id, now)));
+        let held = carry(body, |g| Message::Grab(g, false)).key(id).fall(app.anims.fall(id, now)).nudge(iced::Vector::new(0.0, app.anims.nudged(id, now)));
         let mut area = mouse_area(held)
             .on_press(Message::Drag(DragEvent::Press(Item::Board { id: id.clone(), from_idx: i })))
             .on_release(Message::Drag(DragEvent::Release))
@@ -176,7 +176,7 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
     let words = |t: &'static str| (!strip).then(|| container(text(t).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true).into());
     let press = |m: Message| (!strip).then_some(m);
     list = list.push(match &app.editing {
-        Editing::NewBoard { value, template } if !strip => new_box(value, *template),
+        Editing::NewBoard { value, template } if !strip => new_box(app.edits, value, *template),
         _ => badge_row(glyph("plus"), tok().muted, false, words("New board"), 44.0).ink(|l| mix(SOFT, tok().text, l.hover)).on_press_maybe(press(Message::AddBoard)).into(),
     });
     let list: Element<'_, Message> = if strip { container(list).height(Fill).clip(true).into() } else { scroll(scrollable(list).auto_scroll(true).height(Fill)) };

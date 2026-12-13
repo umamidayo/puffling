@@ -285,7 +285,7 @@ impl App {
     }
 
     /// One detail of `card` as a piece to click: badge, small name and value; a faint outline when not set.
-    pub(super) fn detail<'a>(&'a self, b: &'a Board, card: &Card, d: Detail) -> Element<'a, Message> {
+    pub(super) fn detail<'a>(&'a self, b: &'a Board, card: &Card, d: Detail, keyed: bool) -> Element<'a, Message> {
         let badge = ts(30.0);
         let pad = ts(7.0);
         let id = MenuId::Detail(d);
@@ -320,6 +320,7 @@ impl App {
             if color.is_some() {
                 pencil(p, &pen, l.hover);
             }
+            super::card_editor::rim(p, ts(15.0), keyed);
         })
         .on(open)
         .pulse(value, 0.21)

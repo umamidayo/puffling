@@ -284,8 +284,8 @@ fn edit_box<'a>(value: &'a str, placeholder: &'a str) -> iced::widget::TextInput
     text_input(placeholder, value).id(EDIT_ID).on_input(Message::EditChanged).on_submit(Message::CommitEdit).size(ts(13.0)).style(theme::text_input_style)
 }
 
-fn inline_input<'a>(value: &'a str, placeholder: &'a str) -> Element<'a, Message> {
-    away(well(edit_box(value, placeholder).padding([6, 10]), false), Message::LeaveEdit)
+fn inline_input<'a>(app: &App, value: &'a str, placeholder: &'a str) -> Element<'a, Message> {
+    away(well(edit_box(value, placeholder).padding([6, 10]), false), Message::LeaveEdit(app.edits))
 }
 
 /// The new card being written, in the place it will have.
@@ -299,7 +299,7 @@ fn blank_card<'a>(app: &'a App, b: &'a Board, value: &'a str) -> Element<'a, Mes
     })
     .enter(0, 150)
     .zoom(|l| 0.86 + 0.14 * pop(l.enter));
-    away(card, Message::LeaveEdit)
+    away(card, Message::LeaveEdit(app.edits))
 }
 
 /// A ring that is `share` full, `d` across.
@@ -362,7 +362,7 @@ fn count_badge<'a>(n: usize, limit: Option<u32>, color: Color) -> Element<'a, Me
 pub fn column_header<'a>(app: &'a App, col: &'a Column, dir: &'a Path) -> Element<'a, Message> {
     let color = resolve(&col.color);
     let name: Element<'a, Message> = match &app.editing {
-        Editing::ColumnName { column_id, value } if *column_id == col.id => inline_input(value, "Column name"),
+        Editing::ColumnName { column_id, value } if *column_id == col.id => inline_input(app, value, "Column name"),
         _ => {
             let label = row![].push(icons::view(col.icon.as_deref(), dir, 15.0, color)).push(text(&col.name).size(ts(14.0)).font(SEMIBOLD)).spacing(7).align_y(Alignment::Center);
             let over = (wip_state(col.cards.len(), col.wip_limit) == WipState::Over)
@@ -482,7 +482,7 @@ fn card_item<'a>(
             .on_resize(move |s| Message::CardSize(id.clone(), s.height))
             .into()
     };
-    let held = carry(face, |g| Message::Grab(g, true)).fall(app.anims.fall(&card.id, now)).landing(app.anims.landing(&card.id, now)).nudge(Vector::new(0.0, app.anims.nudged(&card.id, now)));
+    let held = carry(face, |g| Message::Grab(g, true)).key(&card.id).fall(app.anims.fall(&card.id, now)).landing(app.anims.landing(&card.id, now)).nudge(Vector::new(0.0, app.anims.nudged(&card.id, now)));
     let mut area = mouse_area(held)
         .on_press(Message::Drag(DragEvent::Press(Item::Card { id: card.id.clone(), from_col: ci, from_idx: i })))
         // A fast click delivers press and release together, before the release listener subscribes.
@@ -643,7 +643,7 @@ fn add_column<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
         _ => None,
     };
     let open = name.is_some();
-    let inner = name.map(|v| inline_input(v, "Column name, then Enter"));
+    let inner = name.map(|v| inline_input(app, v, "Column name, then Enter"));
     let body = container(column![inner]).padding(COL_PAD).width(card_width(b.layout.card_width)).height(height);
     let plus = glyph("plus");
     let strip = live(body, move |p, l| {

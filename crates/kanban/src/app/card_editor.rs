@@ -32,6 +32,15 @@ pub struct State {
     /// Newest first: (text, when).
     pub history: Vec<(String, String)>,
     pub show_history: bool,
+    /// The piece the keyboard is on.
+    pub lit: Option<Stop>,
+}
+
+/// Where Tab stops in the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    Piece(Piece),
+    Detail(Detail),
 }
 
 /// The pieces that are typed in place.
@@ -67,6 +76,10 @@ pub struct Typing {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Start(Piece),
+    /// Tab, and Shift+Tab (`true`) for back.
+    Step(bool),
+    /// Enter on the piece the keyboard is on.
+    OpenLit,
     Type(Action),
     /// Enter: saves, posts, or adds a line inside an open code fence.
     Enter,
@@ -94,7 +107,7 @@ pub enum Msg {
 
 impl State {
     pub fn new(card: Card, history: Vec<(String, String)>) -> State {
-        State { card, gone: false, typing: None, open_code: HashSet::new(), history, show_history: false }
+        State { card, gone: false, typing: None, open_code: HashSet::new(), history, show_history: false, lit: None }
     }
 
     /// Something typed would be lost if the window closed now.
@@ -364,7 +377,30 @@ impl App {
         let Modal::CardEditor(s) = &mut self.modal else { return Task::none() };
         let id = s.card.id.clone();
         match msg {
-            Msg::Start(p) => return self.start_typing(p),
+            Msg::Start(p) => {
+                s.lit = s.lit.filter(|l| *l == Stop::Piece(p));
+                return self.start_typing(p);
+            }
+            Msg::Step(back) => {
+                let from = s.typing.as_ref().map(|t| Stop::Piece(t.piece)).or(s.lit);
+                if !self.finish_typing() {
+                    return Task::none();
+                }
+                let Modal::CardEditor(s) = &mut self.modal else { return Task::none() };
+                let all = stops(&s.card);
+                let n = all.len();
+                let at = match from.and_then(|f| all.iter().position(|a| *a == f)) {
+                    Some(i) => (i + if back { n - 1 } else { 1 }) % n,
+                    None => if back { n - 1 } else { 0 },
+                };
+                s.lit = Some(all[at]);
+                return reveal_lit();
+            }
+            Msg::OpenLit => match s.lit {
+                Some(Stop::Piece(p)) => return self.start_typing(p),
+                Some(Stop::Detail(d)) => return self.update(Message::Menu(super::menus::Msg::Toggle(super::menus::MenuId::Detail(d)))),
+                None => {}
+            },
             Msg::Type(a) => {
                 if let Some(t) = &mut s.typing {
                     t.act(a);
@@ -441,8 +477,8 @@ impl App {
             }
             Msg::History => s.show_history = !s.show_history,
             Msg::Archive | Msg::Delete => {
+                // The window closes when the card has left the board.
                 if self.finish_typing() {
-                    self.shut();
                     self.run_op(if matches!(msg, Msg::Archive) { Op::ArchiveCard { card_id: id } } else { Op::RemoveCard { card_id: id } });
                 }
             }
@@ -486,6 +522,63 @@ impl App {
         }
         typing
     }
+}
+
+/// The details as they lie in the window: what is set comes first.
+fn details_in_order(card: &Card) -> impl Iterator<Item = Detail> {
+    let (set, empty): (Vec<_>, Vec<_>) = Detail::ALL.into_iter().partition(|d| details::is_set(card, *d));
+    set.into_iter().chain(empty)
+}
+
+fn stops(card: &Card) -> Vec<Stop> {
+    let items = (0..card.checklist.len()).map(Piece::Item);
+    std::iter::once(Stop::Piece(Piece::Title))
+        .chain(details_in_order(card).map(Stop::Detail))
+        .chain([Piece::Description].into_iter().chain(items).chain([Piece::NewItem, Piece::Comment]).map(Stop::Piece))
+        .collect()
+}
+
+const SCROLL_ID: &str = "card-scroll";
+const LIT_ID: &str = "card-lit";
+
+/// Scrolls the window so that the piece the keyboard is on can be seen.
+fn reveal_lit() -> Task<Message> {
+    use iced::advanced::widget::{Id, Operation, operate, operation};
+    #[derive(Default)]
+    struct Find {
+        seen: Option<(iced::Rectangle, iced::Vector)>,
+        lit: Option<iced::Rectangle>,
+    }
+    impl Operation<f32> for Find {
+        fn traverse(&mut self, next: &mut dyn FnMut(&mut dyn Operation<f32>)) {
+            next(self);
+        }
+        fn scrollable(&mut self, id: Option<&Id>, bounds: iced::Rectangle, _: iced::Rectangle, by: iced::Vector, _: &mut dyn operation::Scrollable) {
+            if id == Some(&Id::new(SCROLL_ID)) {
+                self.seen = Some((bounds, by));
+            }
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: iced::Rectangle) {
+            if id == Some(&Id::new(LIT_ID)) {
+                self.lit = Some(bounds);
+            }
+        }
+        fn finish(&self) -> operation::Outcome<f32> {
+            let (Some((seen, by)), Some(lit)) = (self.seen, self.lit) else { return operation::Outcome::None };
+            let (top, bottom) = (lit.y - by.y - 12.0 - seen.y, lit.y + lit.height - by.y + 12.0 - seen.y - seen.height);
+            match if top < 0.0 { top } else { bottom.max(0.0) } {
+                0.0 => operation::Outcome::None,
+                y => operation::Outcome::Some(y),
+            }
+        }
+    }
+    operate(Find::default()).then(|y| iced::widget::operation::scroll_by(SCROLL_ID, iced::widget::operation::AbsoluteOffset { x: 0.0, y }))
+}
+
+/// Around every piece Tab stops at.
+fn stop<'a>(content: impl Into<Element<'a, Message>>, lit: bool) -> iced::widget::Container<'a, Message> {
+    let c = container(content);
+    if lit { c.id(LIT_ID) } else { c }
 }
 
 /// A comment, split into what's drawn as text and what's drawn as a snippet.
@@ -648,48 +741,61 @@ fn tip<'a>(word: &'a str) -> iced::widget::Container<'a, Message> {
     container(text(word).size(ts(12.0))).padding([4, 8]).style(theme::toast(false))
 }
 
+/// Shows where the keyboard is.
+pub(super) fn rim(p: &mut crate::widgets::live::Paint<'_>, radius: f32, lit: bool) {
+    if lit {
+        p.quad(p.bounds, iced::Border { color: tok().accent, width: 2.0, radius: radius.into() }, Default::default(), iced::Color::TRANSPARENT.into());
+    }
+}
+
 /// Something to read that turns into its text box when clicked.
-fn piece<'a>(content: impl Into<Element<'a, Message>>, p: Piece) -> Element<'a, Message> {
+fn piece<'a>(content: impl Into<Element<'a, Message>>, p: Piece, lit: bool) -> Element<'a, Message> {
     let pen = glyph("pencil");
-    live(container(content).padding([ts(8.0), ts(11.0)]).width(Fill), move |p, l| {
+    let l = live(container(content).padding([ts(8.0), ts(11.0)]).width(Fill), move |p, l| {
         p.fill(p.bounds, ts(15.0), alpha(tok().text, 0.075 * l.hover));
         pencil(p, &pen, l.hover);
+        rim(p, ts(15.0), lit);
     })
-    .on_press(card_msg(Msg::Start(p)))
-    .into()
+    .on_press(card_msg(Msg::Start(p)));
+    stop(l, lit).into()
 }
 
 /// A faint line that starts something new.
-fn quiet<'a>(words: &'a str, p: Piece) -> Element<'a, Message> {
+fn quiet<'a>(words: &'a str, p: Piece, lit: bool) -> Element<'a, Message> {
     let (across, plus) = (ts(20.0), glyph("plus"));
     let body = row![Space::new().width(across).height(ts(28.0)), text(words).size(ts(13.0))].spacing(ts(10.0)).align_y(Alignment::Center);
-    live(container(body).padding([0.0, ts(8.0)]), move |p, l| {
+    let l = live(container(body).padding([0.0, ts(8.0)]), move |p, l| {
         let t = tok();
         let at = Point::new(p.bounds.x + ts(8.0) + across / 2.0, p.bounds.center_y());
         let edge = iced::Rectangle::new(Point::new(at.x - across / 2.0, at.y - across / 2.0), iced::Size::new(across, across));
         let border = iced::Border { color: mix(t.muted, t.accent, l.hover), width: 1.5, radius: ts(7.0).into() };
         p.quad(edge, border, Default::default(), alpha(t.accent, l.hover).into());
         p.icon(&plus, at, across * 0.6, mix(SOFT, theme::on(t.accent), l.hover), 0.0);
+        rim(p, ts(10.0), lit);
     })
     .ink(|l| mix(SOFT, tok().text, l.hover))
-    .on_press(card_msg(Msg::Start(p)))
-    .into()
+    .on_press(card_msg(Msg::Start(p)));
+    stop(l, lit).into()
 }
 
 pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message> {
     let card = &s.card;
     let typing = |p: Piece| s.typing.as_ref().filter(move |t| t.piece == p);
     let inset = [0.0, ts(11.0)];
+    let lit = |p: Piece| s.lit == Some(Stop::Piece(p));
 
     let title: Element<'a, Message> = match typing(Piece::Title) {
         Some(t) => typing_box(t, "Card title", 20.0),
-        None => piece(text(&card.title).size(ts(21.0)).font(MEDIUM).line_height(1.3), Piece::Title),
+        None => piece(text(&card.title).size(ts(21.0)).font(MEDIUM).line_height(1.3), Piece::Title, lit(Piece::Title)),
     };
     let top = row![container(title).width(Fill), round_in("x", tok().text, 32.0, Some(if s.gone { card_msg(Msg::Discard) } else { Message::CloseModal }))].spacing(6);
 
     // What is set comes first.
-    let (set, empty): (Vec<_>, Vec<_>) = Detail::ALL.into_iter().partition(|d| details::is_set(card, *d));
-    let facts = row(set.into_iter().chain(empty).map(|d| app.detail(b, card, d))).spacing(3);
+    let facts = row(details_in_order(card).map(|d| {
+        let lit = s.lit == Some(Stop::Detail(d));
+        stop(app.detail(b, card, d, lit), lit).into()
+    }))
+    .spacing(3);
     let own_type = || card.card_type.as_ref().and_then(|t| b.settings.types.iter().find(|e| e.id == *t)).map(|e| e.color.as_str());
     let wash = card.color.as_deref().or_else(own_type).map_or(tok().accent, resolve);
     let facts = container(facts.wrap().vertical_spacing(3)).padding(ts(7.0)).width(Fill).style(theme::fill(mix(tok().bg, wash, 0.17), 18.0));
@@ -702,8 +808,8 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
 
     let description: Element<'a, Message> = match typing(Piece::Description) {
         Some(t) => typing_box(t, "Notes, links, steps…", 14.0),
-        None if card.description.trim().is_empty() => quiet("Add a description", Piece::Description),
-        None => piece(text(card.description.trim_end()).size(ts(14.0)).line_height(1.45), Piece::Description),
+        None if card.description.trim().is_empty() => quiet("Add a description", Piece::Description, lit(Piece::Description)),
+        None => piece(text(card.description.trim_end()).size(ts(14.0)).line_height(1.45), Piece::Description, lit(Piece::Description)),
     };
 
     let (done, all) = (card.checklist.iter().filter(|c| c.done).count(), card.checklist.len());
@@ -719,15 +825,20 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
             None => {
                 let words: text::Span<'a, ()> = span(item.text.as_str()).strikethrough(item.done);
                 let words = rich_text([words]).size(ts(13.0)).color(if item.done { SOFT } else { tok().text });
-                let words = live(container(words).padding([ts(5.0), ts(7.0)]), |p, l| p.fill(p.bounds, ts(8.0), alpha(tok().text, 0.07 * l.hover))).on_press(card_msg(Msg::Start(Piece::Item(i))));
-                row![container(words).width(Fill), round_in("x", tok().muted, 24.0, Some(card_msg(Msg::RemoveItem(i, item.text.clone()))))].align_y(Alignment::Center).into()
+                let lit = lit(Piece::Item(i));
+                let words = live(container(words).padding([ts(5.0), ts(7.0)]), move |p, l| {
+                    p.fill(p.bounds, ts(8.0), alpha(tok().text, 0.07 * l.hover));
+                    rim(p, ts(8.0), lit);
+                })
+                .on_press(card_msg(Msg::Start(Piece::Item(i))));
+                row![stop(words, lit).width(Fill), round_in("x", tok().muted, 24.0, Some(card_msg(Msg::RemoveItem(i, item.text.clone()))))].align_y(Alignment::Center).into()
             }
         };
-        checks = checks.push(tick_row(item.done, line, card_msg(Msg::Tick(i, item.text.clone()))));
+        checks = checks.push(tick_row(&item.text, item.done, line, card_msg(Msg::Tick(i, item.text.clone()))));
     }
     checks = checks.push(match typing(Piece::NewItem) {
         Some(t) => typing_box(t, "New item, then Enter", 13.0),
-        None => quiet(if all > 0 { "Add an item" } else { "Add a checklist" }, Piece::NewItem),
+        None => quiet(if all > 0 { "Add an item" } else { "Add a checklist" }, Piece::NewItem, lit(Piece::NewItem)),
     });
 
     let mut comments = column![(!card.comments.is_empty()).then(|| container(heading("Comments")).padding(inset))].spacing(8);
@@ -743,7 +854,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     }
     comments = comments.push(match typing(Piece::Comment) {
         Some(t) => typing_box(t, "Write a comment, then Enter", 13.0),
-        None => quiet(if app.drafts.contains_key(&card.id) { "Finish your comment" } else { "Write a comment" }, Piece::Comment),
+        None => quiet(if app.drafts.contains_key(&card.id) { "Finish your comment" } else { "Write a comment" }, Piece::Comment, lit(Piece::Comment)),
     });
 
     let last = s.history.first().map_or_else(|| format!("Created {}", ago(card.created)), |(t, when)| format!("{t}, {when}"));
@@ -763,7 +874,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     .align_y(Alignment::Center);
 
     let body = column![top, gone, facts, description, checks, comments, column![bottom, older].spacing(6)].spacing(ts(10.0)).padding(Padding::from([16.0, 14.0]).bottom(12.0));
-    scroll(scrollable(body).id("card-scroll").auto_scroll(true))
+    scroll(scrollable(body).id(SCROLL_ID).auto_scroll(true))
 }
 
 #[cfg(test)]
@@ -844,6 +955,30 @@ mod tests {
         assert_eq!(app.card(&id).unwrap().title, "a");
         ctrl_z(&mut app);
         assert!(app.card(&id).is_some(), "stops at this card's first change");
+    }
+
+    #[test]
+    fn tab_goes_from_piece_to_piece_and_enter_opens_one() {
+        use iced::keyboard::{Key, Modifiers, key::Named};
+        let (_d, mut app, id) = opened();
+        let press = |app: &mut App, k: Named, m: Modifiers| drop(app.update(Message::RawKey(Key::Named(k), m)));
+        let tab = |app: &mut App| press(app, Named::Tab, Modifiers::empty());
+        press(&mut app, Named::Enter, Modifiers::empty());
+        assert!(sheet(&app).typing.is_none(), "nothing is chosen yet");
+        tab(&mut app);
+        press(&mut app, Named::Enter, Modifiers::empty());
+        insert(&mut app, "b");
+        tab(&mut app);
+        assert_eq!(app.card(&id).unwrap().title, "b", "going on saves");
+        assert_eq!(sheet(&app).lit, Some(Stop::Detail(Detail::Type)));
+        let _ = app.view();
+        press(&mut app, Named::Enter, Modifiers::empty());
+        assert!(app.menu_open(&crate::app::menus::MenuId::Detail(Detail::Type)));
+        app.menu = None;
+        for _ in 0..2 {
+            press(&mut app, Named::Tab, Modifiers::SHIFT);
+        }
+        assert_eq!(sheet(&app).lit, Some(Stop::Piece(Piece::Comment)), "around the end");
     }
 
     #[test]

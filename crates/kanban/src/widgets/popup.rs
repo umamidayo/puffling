@@ -33,6 +33,8 @@ pub struct Menu<'a, M> {
     /// Sent by a press outside the menu.
     pub close: M,
     pub key: KeyFn<'a, M>,
+    /// Its choices lie next to each other, so Left and Right move too.
+    pub across: bool,
 }
 
 struct Popup<'a, M> {
@@ -116,6 +118,8 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Over<'_, '_, M> {
             && let Some(p) = match n {
                 Named::ArrowUp => Some(Press::Up),
                 Named::ArrowDown => Some(Press::Down),
+                Named::ArrowLeft if self.menu.across => Some(Press::Up),
+                Named::ArrowRight if self.menu.across => Some(Press::Down),
                 Named::Enter => Some(Press::Enter),
                 _ => None,
             }

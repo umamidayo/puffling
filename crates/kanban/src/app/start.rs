@@ -91,6 +91,7 @@ impl App {
             Msg::Make(t) => {
                 let Some(id) = self.make_board(first_name(t), t) else { return Task::none() };
                 // Its name is ready to be typed over.
+                self.edits += 1;
                 self.editing = Editing::BoardName { board_id: id, value: first_name(t).into() };
                 return Task::batch([iced::widget::operation::focus(board_view::EDIT_ID), iced::widget::operation::select_all(board_view::EDIT_ID)]);
             }
@@ -255,7 +256,7 @@ mod tests {
         assert_eq!(app.boards[2].1, "New board");
         let _ = app.update(Message::AddBoard);
         let _ = app.update(Message::EditChanged("x".into()));
-        let _ = app.update(Message::LeaveEdit);
+        let _ = app.update(Message::LeaveEdit(app.edits));
         assert_eq!(app.boards.len(), 3, "clicking away makes nothing");
     }
 }

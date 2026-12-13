@@ -299,7 +299,7 @@ pub fn grid<'a, M: 'a>(items: Vec<Element<'a, M>>, per_row: usize, gap: f32) -> 
 }
 
 /// A round check circle in front of `content`; the row fills with color when ticked.
-pub fn tick_row<'a, M: Clone + 'a>(done: bool, content: impl Into<Element<'a, M>>, press: M) -> Element<'a, M> {
+pub fn tick_row<'a, M: Clone + 'a>(item: &str, done: bool, content: impl Into<Element<'a, M>>, press: M) -> Element<'a, M> {
     let (across, pad) = (ts(22.0), ts(8.0));
     let body = row![Space::new().width(across + pad * 1.6).height(ts(36.0)), content.into()].align_y(Alignment::Center).padding(Padding::ZERO.right(pad));
     let tick = glyph("check");
@@ -313,6 +313,7 @@ pub fn tick_row<'a, M: Clone + 'a>(done: bool, content: impl Into<Element<'a, M>
         p.circle(at, across - 4.0, if l.on < 1.0 { mix(t.dialog, t.accent, l.on) } else { t.accent });
         p.icon(&tick, at, ts(14.0) * grown.max(0.0), on(t.accent), 0.0);
     })
+    .key(item)
     .ms(120, 260)
     .on(done)
     .sparks(move |b| {
