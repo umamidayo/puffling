@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Claude's changes</title>
+<style>
+:root{color-scheme:dark;--e:cubic-bezier(.2,.9,.3,1.06);--v:#a78bfa}
+*{box-sizing:border-box}
+body{margin:0;background:#090a0f;color:#e6e8ee;font:14px/1.4 "Segoe UI",sans-serif;height:100vh;display:flex;flex-direction:column;gap:12px;padding:12px;overflow:hidden;user-select:none}
+button{all:unset;box-sizing:border-box;cursor:pointer}button:focus-visible{outline:2px solid #fff}
+svg{flex:none;width:15px;height:15px;fill:none;stroke:#fff;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar button{padding:8px 14px;border-radius:12px;background:#1f2538;color:#c6cad8}.bar button:hover{background:#2c3450}
+#qs button[aria-pressed=true]{background:#7c6cf6;color:#fff}
+#do span{color:#a9afc3}#do button{background:#2a2650;color:#d5cfff}#do button:hover{background:#3b3570}
+#q{position:relative;flex:1;min-height:0;border-radius:18px;background:#0f1117;overflow:hidden}
+#sb{position:absolute;left:10px;top:10px;bottom:10px;width:52px;border-radius:20px;background:#171c2a;display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 0}
+#sb i{width:28px;height:28px;border-radius:50%;background:color-mix(in srgb,var(--o) 35%,#1c2234)}#sb i.on{background:var(--o)}
+#cl{position:relative;margin-top:auto;width:34px;height:34px;border-radius:50%;background:#7c6cf6;display:grid;place-items:center}
+#cl:hover{background:#9c90ff}
+#cl u{position:absolute;right:-6px;top:-6px;min-width:18px;height:18px;border-radius:9px;background:#f472b6;color:#1c0a14;font-size:11px;line-height:18px;text-align:center;text-decoration:none;transform:scale(0);transition:transform .15s var(--e)}
+#cl u.on{transform:none}
+#bk{position:absolute;left:74px;right:0;top:0;bottom:0;padding:14px 14px 14px 0;display:flex;gap:12px}
+.k{flex:1 1 0;min-width:0;border-radius:20px;background:#171c2a;display:flex;flex-direction:column;overflow:hidden}
+.h{flex:none;display:flex;align-items:center;gap:10px;height:56px;padding:0 12px;font-weight:500}
+.rg{position:relative;width:36px;height:36px;display:grid;place-items:center;font-size:13px}.rg svg{position:absolute;inset:0;width:36px;height:36px}
+.rg circle{stroke-width:3.4;stroke:var(--c)}
+.l{flex:1;min-height:0;overflow:hidden auto;scrollbar-width:none;padding:3px 9px}
+.cd{position:relative;border-radius:14px;padding:11px 12px;margin-bottom:8px;background:color-mix(in srgb,var(--d) 17%,#1c2234);transition:box-shadow .5s}
+.cd b{display:block;font-weight:400;overflow-wrap:anywhere}.cd small{display:block;color:#a9afc3;font-size:11.5px;margin-top:2px;min-height:15px}
+.cd.gl{box-shadow:0 0 0 2px var(--v),0 0 22px rgba(167,139,250,.45);transition:none}
+.cd.wash::after{content:"";position:absolute;inset:0;border-radius:14px;background:var(--v);opacity:0;pointer-events:none;animation:ws 2.6s ease-out}
+@keyframes ws{0%{opacity:.42}100%{opacity:0}}
+.bg{position:absolute;right:-1px;top:-1px;width:25px;height:25px;border-radius:50%;background:var(--v);display:grid;place-items:center;box-shadow:0 3px 9px rgba(0,0,0,.5);animation:pp .2s var(--e)}
+.bg svg{width:12px;height:12px;stroke:#16102e;stroke-width:2.6}
+@keyframes pp{from{transform:scale(0)}65%{transform:scale(1.2)}}
+.was{display:flex;align-items:center;gap:8px;height:42px;border-radius:14px;margin-bottom:8px;padding:0 7px 0 12px;box-shadow:inset 0 0 0 1.5px #4d4488;color:#b6abf5;font-size:12.5px;overflow:hidden;position:relative;transition:height .16s,margin .16s,opacity .12s}
+.was span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.was.bye{height:0;margin:0;opacity:0}
+.was::after{content:"";position:absolute;left:0;bottom:0;height:2.5px;width:100%;background:var(--v);transform-origin:left;animation:dr 6s linear forwards}
+@keyframes dr{to{transform:scaleX(0)}}
+.ub{height:27px;line-height:27px;padding:0 11px;border-radius:10px;background:#7c6cf6;color:#fff;font-size:12.5px;font-weight:500}.ub:hover{background:#9c90ff}
+.old{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:7px;border-top:1.5px solid rgba(167,139,250,.35);font-size:12.5px;color:#b6abf5}.old s{flex:1;min-width:0;opacity:.85}
+#hand{position:absolute;z-index:9;width:34px;height:34px;border-radius:50%;background:var(--v);display:grid;place-items:center;box-shadow:0 8px 20px rgba(0,0,0,.55),0 0 0 5px rgba(167,139,250,.22);opacity:0;pointer-events:none}
+#hand svg{stroke:#16102e;stroke-width:2.6}
+.gh{position:absolute!important;margin:0!important;z-index:8;pointer-events:none}
+#to{position:absolute;right:16px;bottom:16px;z-index:12;display:flex;align-items:center;gap:11px;height:50px;padding:0 10px;border-radius:17px;background:#343d5a;box-shadow:0 10px 28px rgba(0,0,0,.55);transform:translateX(560px);transition:transform .2s var(--e)}
+#to.on{transform:none}#to .ic{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--v)}#to .ic svg{stroke:#16102e}
+#hint{color:#a9afc3}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<div id="qs" class="bar" role="group" aria-label="How Claude's changes look"></div>
+<div id="do" class="bar"><span>Let Claude:</span><button data-o="move">Move a card</button><button data-o="edit">Change a card</button><button data-o="add">Add a card</button><button data-o="all">Do all three</button></div>
+<div id="hint"></div>
+<div id="q"><div id="sb"><i class="on" style="--o:#a78bfa"></i><i style="--o:#34d399"></i><i style="--o:#facc15"></i><button id="cl" aria-label="Claude connected"></button></div><div id="bk"></div><div id="hand"></div><div id="to" role="status"><div class="ic"></div><span></span><button class="ub">Undo</button></div></div>
+<script>
+const $=s=>document.querySelector(s),q=$('#q'),BK=$('#bk'),H=$('#hand'),TO=$('#to'),CL=$('#cl'),still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const N={HH1:['Claude carries it','A small Claude badge comes out of the Claude button, picks the card up, carries it over and goes home again.'],HH2:['Violet trail','The card slides over by itself, leaves a fading trail, and keeps a violet glow for a moment.'],HH3:['Badges until seen','Changed cards keep a small badge until you point at them. The Claude button counts what you haven’t seen; click it to mark everything as seen.'],HH4:['Shows what was there','The old place, or the old text, stays visible for 6 seconds with its own Undo, right on the board.'],HH5:['Quiet','The card simply fades over to its new place with a soft violet wash. The calmest one.']};
+const sv=d=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`,I={star:sv('M12 4v16M4 12h16M6.5 6.5l11 11M17.5 6.5l-11 11'),move:sv('M5 12h14M13 6l6 6-6 6'),edit:sv('M4 20l1-4L16 5l3 3L8 19z'),add:sv('M12 5v14M5 12h14')};
+CL.innerHTML=I.star+'<u></u>';H.innerHTML=I.star;TO.querySelector('.ic').innerHTML=I.star;
+let cur,run=0,chain=Promise.resolve(),tt,undo,nx=0,tm;
+const el=(t,c='',h='')=>{const e=document.createElement(t);if(c)e.className=c;e.innerHTML=h;return e},z=ms=>new Promise(r=>setTimeout(r,still?0:ms)),K=()=>[...BK.children],L=k=>k.querySelector('.l'),cards=()=>[...BK.querySelectorAll('.cd')],nm=k=>k.querySelector('.nm').textContent,ttl=c=>c.querySelector('b').textContent;
+const an=(e,k,ms,ez='cubic-bezier(.3,.7,.25,1)')=>still?Promise.resolve():e.animate(k,{duration:ms,easing:ez}).finished.catch(()=>0);
+const at=r=>{const Q=q.getBoundingClientRect();return{x:r.left-Q.left,y:r.top-Q.top}};
+const flip=(f,ms=170)=>{const els=[...BK.querySelectorAll('.cd,.was')],a=new Map(els.map(e=>[e,e.getBoundingClientRect()]));f();els.forEach(e=>{if(!e.isConnected||e.style.visibility==='hidden')return;const o=a.get(e),r=e.getBoundingClientRect();if(o.top!==r.top&&Math.abs(o.left-r.left)<2)an(e,[{transform:`translateY(${o.top-r.top}px)`},{transform:'none'}],ms)})};
+function cnt(pulse){K().forEach(k=>{const s=k.querySelector('.rg span'),n=k.querySelectorAll('.cd').length;if(s.textContent!==''+n){s.textContent=n;if(pulse)an(s.parentNode,[{transform:'scale(1)'},{transform:'scale(1.2)',offset:.4},{transform:'none'}],220)}})}
+function mkc(t,s,d){const c=el('div','cd','<b></b><small></small>');c.style.setProperty('--d',d);c.firstChild.textContent=t;c.children[1].textContent=s;c.onpointerenter=()=>seen(c);return c}
+function seen(c){const b=c.querySelector('.bg');if(!b||b.out)return;b.out=1;an(b,[{transform:'none'},{transform:'scale(0)'}],130).then(()=>{b.remove();tally()})}
+const tally=()=>{const n=BK.querySelectorAll('.bg').length,u=CL.querySelector('u');if(n)u.textContent=n;u.classList.toggle('on',n>0)};
+CL.onclick=()=>cards().forEach(seen);
+const mark=(c,ic)=>{c.querySelector('.bg')?.remove();c.append(el('div','bg',I[ic]));tally()};
+function toast(t,u){undo=u;if(cur==='HH4')return;TO.querySelector('span').textContent=t;TO.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>TO.classList.remove('on'),5000)}
+TO.querySelector('button').onclick=()=>{TO.classList.remove('on');if(undo){undo();undo=0}};
+/* show a copy above everything while the real card waits, invisible, in its new place */
+async function glide(c,from,ms,{lift,trail,hand}={}){const r=c.getBoundingClientRect(),p=at(r),dx=from.left-r.left,dy=from.top-r.top;if(still)return;const g=c.cloneNode(true);g.classList.add('gh');g.querySelector('.bg')?.remove();g.style.width=r.width+'px';g.style.left=p.x+'px';g.style.top=p.y+'px';c.style.visibility='hidden';const s=lift?' scale(.97)':'',kf=[{transform:`translate(${dx}px,${dy}px)${s}`},{transform:`translate(${dx*.45}px,${dy*.45-(lift?26:0)}px)${s}`,offset:.5},{transform:'none'+(lift?'':'')}];if(lift)g.style.boxShadow='0 20px 40px rgba(0,0,0,.6)';
+if(trail)for(let i=5;i>0;i--){const t=g.cloneNode(true);t.innerHTML='';t.style.height=r.height+'px';t.style.background='#a78bfa';t.style.opacity=0;t.style.zIndex=7;q.append(t);const a=t.animate([{transform:`translate(${dx}px,${dy}px)`,opacity:.3-.04*i},{transform:'none',opacity:.2-.03*i,offset:.75},{transform:'none',opacity:0}],{duration:ms*1.35,delay:i*34,easing:'cubic-bezier(.3,.7,.25,1)'});a.onfinish=a.oncancel=()=>t.remove()}
+q.append(g);const all=[an(g,kf,ms)];if(hand){const o={x:r.width-18,y:-12},b=kf.map(k=>({...k,transform:k.transform.replace(' scale(.97)','')}));H.style.left=p.x+o.x+'px';H.style.top=p.y+o.y+'px';all.push(an(H,b,ms))}await Promise.all(all);g.remove();c.style.visibility=''}
+async function hand(x,y,ms=230){const a=H.getBoundingClientRect(),p=at(a);H.style.left=x+'px';H.style.top=y+'px';H.style.opacity=1;await an(H,[{transform:`translate(${p.x-x}px,${p.y-y}px)`},{transform:'none'}],ms)}
+const home=()=>{const p=at(CL.getBoundingClientRect());return hand(p.x,p.y,240).then(()=>H.style.opacity=0)};
+async function reach(c){if(H.style.opacity!=='1'){const p=at(CL.getBoundingClientRect());H.style.left=p.x+'px';H.style.top=p.y+'px'}const r=c.getBoundingClientRect(),p=at(r);await hand(p.x+r.width-18,p.y-12)}
+const was=(t,u)=>{const w=el('div','was','<span></span><button class="ub">Undo</button>');w.firstChild.textContent=t;const bye=()=>{w.classList.add('bye');setTimeout(()=>w.remove(),180)};w.lastChild.onclick=()=>{bye();u()};w.tm=setTimeout(bye,6000);return w};
+const glow=c=>{c.classList.add('gl');setTimeout(()=>c.classList.remove('gl'),still?900:700)},wash=c=>{c.classList.remove('wash');c.offsetWidth;c.classList.add('wash')};
+const DO={
+async move(id){const ks=K(),all=cards().filter(c=>!c.querySelector('.bg')),pool=all.length?all:cards();if(!pool.length)return;const c=pool[nx++%pool.length],k0=c.closest('.k'),i=ks.indexOf(k0),k=ks[i===ks.length-1?i-1:i+1],next=c.nextElementSibling,from0=c.getBoundingClientRect();
+const back=()=>{const f=c.getBoundingClientRect();c.querySelector('.bg')?.remove();tally();flip(()=>L(k0).insertBefore(c,next&&next.parentNode===L(k0)?next:null));cnt(1);glide(c,f,200)};
+if(cur==='HH1'){await reach(c);if(id!==run)return;await an(c,[{transform:'none'},{transform:'scale(.97)'}],70)}
+if(cur==='HH5'){await an(c,[{opacity:1},{opacity:0}],140);if(id!==run)return}
+const from=c.getBoundingClientRect();flip(()=>{if(cur==='HH4')c.before(was('Moved to '+nm(k),back));L(k).prepend(c)});cnt(1);toast(`Claude moved “${ttl(c)}” to ${nm(k)}`,back);
+if(cur==='HH1')await glide(c,from,340,{lift:1,hand:1});if(cur==='HH2'){await glide(c,from,360,{trail:1});glow(c)}if(cur==='HH3'){await glide(c,from,240);mark(c,'move')}if(cur==='HH4'){await glide(c,from,260);glow(c)}if(cur==='HH5'){wash(c);await an(c,[{opacity:0},{opacity:1}],180)}},
+async edit(id){const pool=cards();if(!pool.length)return;const c=pool[nx++%pool.length],s=c.children[1],o=s.textContent,n=o.includes('Urgent')?o.replace('Urgent','High'):o.includes('High')?o.replace('High','Urgent'):o+', High',back=()=>{s.textContent=o;c.querySelector('.old')?.remove();c.querySelector('.bg')?.remove();tally();wash(c)};
+if(cur==='HH1'){await reach(c);if(id!==run)return}
+const sw=async()=>{await an(s,[{transform:'none',opacity:1},{transform:'translateY(-7px)',opacity:0}],90);s.textContent=n;await an(s,[{transform:'translateY(8px)',opacity:0},{transform:'none',opacity:1}],130)};
+toast(`Claude changed “${ttl(c)}”`,back);if(cur==='HH1')an(c,[{transform:'none'},{transform:'scale(1.04)'},{transform:'none'}],220);if(cur==='HH2'||cur==='HH4')glow(c);if(cur==='HH5')wash(c);
+if(cur==='HH4'){c.querySelector('.old')?.remove();const e=el('div','old','<s></s><button class="ub">Undo</button>');e.firstChild.textContent=o;e.lastChild.onclick=back;flip(()=>c.append(e));setTimeout(()=>e.isConnected&&flip(()=>e.remove()),6000)}
+await sw();if(cur==='HH3')mark(c,'edit')},
+async add(id){const T=['Check the logs','Write release notes','Ask for a screenshot','Clean old files'],k=K()[0],c=mkc(T[nx++%T.length],'Chore','#60a5fa'),back=async()=>{await an(c,[{transform:'none',opacity:1},{transform:'scale(.85)',opacity:0}],110);flip(()=>c.remove());cnt(1);tally()};
+const b=CL.getBoundingClientRect();if(cur==='HH1'){const p=at(b);H.style.left=p.x+'px';H.style.top=p.y+'px';H.style.opacity=1}
+flip(()=>{L(k).prepend(c);if(cur==='HH4')c.before(was('Added by Claude',()=>back()))});cnt(1);toast(`Claude added “${ttl(c)}”`,back);
+if(cur==='HH1')await glide(c,b,360,{lift:1,hand:1});else if(cur==='HH2'){await glide(c,b,380,{trail:1});glow(c)}else if(cur==='HH5'){wash(c);await an(c,[{opacity:0},{opacity:1}],200)}else{await an(c,[{transform:'scale(.85)',opacity:.2},{transform:'scale(1.04)',opacity:1,offset:.6},{transform:'none'}],190);cur==='HH3'?mark(c,'add'):glow(c)}}};
+function go(list){const id=run;chain=chain.then(async()=>{for(const [i,o] of list.entries()){if(id!==run)return;await DO[o](id);if(list.length>1&&i<list.length-1)await z(cur==='HH1'?90:260)}if(cur==='HH1'&&id===run)await home()}).catch(()=>0)}
+document.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>{clearTimeout(tm);go(b.dataset.o==='all'?['move','edit','add']:[b.dataset.o])});
+for(const n in N){const b=el('button');b.dataset.n=n;b.textContent=`${n}: ${N[n][0]}`;b.onclick=()=>choose(n);$('#qs').append(b)}
+function choose(n){run++;clearTimeout(tm);cur=n;nx=1;undo=0;TO.classList.remove('on');H.style.opacity=0;q.querySelectorAll('.gh').forEach(g=>g.remove());document.querySelectorAll('[data-n]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.n===n));$('#hint').textContent=N[n][1];
+BK.replaceChildren(...[['To do','#60a5fa',[['Export board','Feature','#a78bfa'],['Crash on save','Bug, High','#f87171'],['Update icons','Chore','#60a5fa']]],['Doing','#a78bfa',[['New menus','Feature','#a78bfa'],['Tidy backups','Chore','#60a5fa']]],['Done','#4ade80',[['Scrolling','Feature','#a78bfa']]]].map(([t,c,cs])=>{const k=el('div','k','<div class="h"><div class="rg"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/></svg><span></span></div><div class="nm"></div></div><div class="l"></div>');k.style.setProperty('--c',c);k.querySelector('.nm').textContent=t;L(k).append(...cs.map(x=>mkc(...x)));return k}));cnt();tally();tm=setTimeout(()=>go(['move','edit','add']),800)}
+choose('HH1');
+</script></html>
