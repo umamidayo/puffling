@@ -263,10 +263,16 @@ pub fn field<'a, M: Clone + 'a>(label: String, b: Badge, width: impl Into<Length
 
 /// An on/off setting. `note` explains it.
 pub fn tile<'a, M: Clone + 'a>(icon: &str, name: &'a str, note: &'a str, on_now: bool, color: Color, press: M) -> Element<'a, M> {
-    let (badge, pad) = (ts(34.0), ts(12.0));
     let state = if on_now { "On" } else { "Off" };
     let under = if note.is_empty() { state.to_string() } else { format!("{state} · {note}") };
-    let body = container(column![text(name).size(ts(13.0)).font(MEDIUM), text(under).size(ts(11.0)).color(if on_now { mix(tok().text, SOFT, 0.3) } else { SOFT })].spacing(2))
+    let under = text(under).size(ts(11.0)).color(if on_now { mix(tok().text, SOFT, 0.3) } else { SOFT });
+    tile_with(icon, name, under, on_now, color, Some(press))
+}
+
+/// The same tile with anything `under` its name.
+pub fn tile_with<'a, M: Clone + 'a>(icon: &str, name: &'a str, under: impl Into<Element<'a, M>>, on_now: bool, color: Color, press: Option<M>) -> Element<'a, M> {
+    let (badge, pad) = (ts(34.0), ts(12.0));
+    let body = container(column![text(name).size(ts(13.0)).font(MEDIUM), under.into()].spacing(2))
         .padding(Padding::from([8.0, pad]).left(badge + pad * 2.0))
         .width(Fill)
         .height(Length::Shrink)
@@ -285,7 +291,7 @@ pub fn tile<'a, M: Clone + 'a>(icon: &str, name: &'a str, note: &'a str, on_now:
     .ink(|_| tok().text)
     .ms(120, 320)
     .on(on_now)
-    .on_press(press)
+    .on_press_maybe(press)
     .into()
 }
 

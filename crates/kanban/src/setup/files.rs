@@ -3,7 +3,7 @@ use crate::winnotify::APP_ID;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RegDeleteTreeW, RegSetKeyValueW};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserProgramFiles, IShellLinkW, KF_FLAG_CREATE, SHGetKnownFolderPath, ShellLink};
 use windows::core::{GUID, HSTRING, Interface};
 
@@ -28,7 +28,36 @@ pub struct Places {
 
 impl Places {
     pub fn real() -> Result<Places, String> {
-        Ok(Places { program: known(&FOLDERID_UserProgramFiles)?.join(NAME), start_menu: known(&FOLDERID_Programs)?, desktop: known(&FOLDERID_Desktop)?, registry: "Software".into() })
+        let mut p = Places { program: known(&FOLDERID_UserProgramFiles)?.join(NAME), start_menu: known(&FOLDERID_Programs)?, desktop: known(&FOLDERID_Desktop)?, registry: "Software".into() };
+        p.find();
+        Ok(p)
+    }
+
+    /// Looks where it was installed before.
+    fn find(&mut self) {
+        if let Some(program) = self.entry("InstallLocation").map(PathBuf::from).filter(|f| f.is_absolute()) {
+            let there = Places { program, ..self.clone() };
+            if there.exe().exists() {
+                *self = there;
+            }
+        }
+    }
+
+    /// Puts the app in `folder`, in a folder of its own.
+    pub fn choose(&mut self, folder: PathBuf) -> Result<(), String> {
+        crate::paths::writable(&folder).map_err(|_| "Windows doesn't let Puffling into that folder. Please pick another one.")?;
+        let own = folder.file_name().is_some_and(|n| n.eq_ignore_ascii_case(NAME));
+        self.program = if own { folder } else { folder.join(NAME) };
+        Ok(())
+    }
+
+    /// What the entry in Windows' list says.
+    fn entry(&self, name: &str) -> Option<String> {
+        let mut buf = vec![0u16; 4096];
+        let mut len = buf.len() as u32 * 2;
+        // SAFETY: the buffer is as long as `len` says, in bytes.
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(self.app_key()), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) };
+        r.is_ok().then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
     }
 
     pub fn exe(&self) -> PathBuf {
@@ -85,12 +114,19 @@ pub fn make_installer(to: &Path) -> Result<(), String> {
     std::fs::write(to, [&program()?, MARK].concat()).map_err(|e| e.to_string())
 }
 
-/// Copies this program into place. The answer: is an older copy still running?
-pub fn install(p: &Places, desktop_icon: bool) -> Result<bool, String> {
-    install_bytes(p, &program()?, desktop_icon)
+/// Copies this program into place, and takes it away from the folder it was in `before`. The answer: is an older copy still running?
+pub fn install(p: &Places, before: &Path, desktop_icon: bool) -> Result<bool, String> {
+    install_bytes(p, before, &program()?, desktop_icon)
 }
 
-fn install_bytes(p: &Places, program: &[u8], desktop_icon: bool) -> Result<bool, String> {
+/// Windows can't move a running program to another drive, so the remover works from the temp folder.
+/// Whether a copy there took over.
+pub fn remove_from_outside(p: &Places) -> bool {
+    let away = std::env::temp_dir().join(format!("{NAME}-remove-{}.exe", kanban_core::ids::new_id()));
+    std::env::current_exe().is_ok_and(|me| me.starts_with(&p.program) && std::fs::copy(me, &away).is_ok()) && std::process::Command::new(away).arg("uninstall").current_dir(std::env::temp_dir()).spawn().is_ok()
+}
+
+fn install_bytes(p: &Places, before: &Path, program: &[u8], desktop_icon: bool) -> Result<bool, String> {
     let copy = |e: std::io::Error| format!("Couldn't copy the app: {e}");
     std::fs::create_dir_all(&p.program).map_err(copy)?;
     let (exe, new) = (p.exe(), p.program.join(format!("{NAME}.new")));
@@ -109,7 +145,7 @@ fn install_bytes(p: &Places, program: &[u8], desktop_icon: bool) -> Result<bool,
     }
     std::fs::write(p.program.join(LICENSES_FILE), LICENSES).map_err(copy)?;
     let mut running = false;
-    for f in copies(p).into_iter().filter(|f| *f != exe) {
+    for f in copies(&p.program).into_iter().filter(|f| *f != exe) {
         running |= std::fs::remove_file(f).is_err();
     }
 
@@ -135,21 +171,17 @@ fn install_bytes(p: &Places, program: &[u8], desktop_icon: bool) -> Result<bool,
     for (name, value) in [("NoModify", 1), ("NoRepair", 1), ("EstimatedSize", (program.len() / 1024) as u32)] {
         set(&key, name, REG_DWORD.0, &value.to_le_bytes())?;
     }
+    // The new one works by now: what can't be taken away is a copy that is still running.
+    if before != p.program {
+        running |= clear(before).is_err();
+    }
     Ok(running)
 }
 
 pub fn uninstall(p: &Places) -> Result<(), String> {
     // A folder someone works in can't be deleted, and that may be us.
     let _ = std::env::set_current_dir(std::env::temp_dir());
-    gone(&p.program.join(LICENSES_FILE))?;
-    for f in copies(p) {
-        // shortcut: a copy that is running (this one, at least) stays in the temp folder until Windows tidies it up, delete it at once if its 20-odd MB ever matter.
-        if std::fs::remove_file(&f).is_err() {
-            let away = std::env::temp_dir().join(format!("{NAME}-{}.old", kanban_core::ids::new_id()));
-            std::fs::rename(&f, away).map_err(|e| format!("Couldn't remove the app: {e}"))?;
-        }
-    }
-    let _ = std::fs::remove_dir(&p.program);
+    clear(&p.program)?;
     for l in p.links() {
         gone(&l)?;
     }
@@ -160,10 +192,24 @@ pub fn uninstall(p: &Places) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes the app's own files out of `folder`, and the folder too if nothing else is in it.
+fn clear(folder: &Path) -> Result<(), String> {
+    for f in copies(folder) {
+        // shortcut: a copy that is running (this one, at least) stays in the temp folder until Windows tidies it up, delete it at once if its 20-odd MB ever matter.
+        if std::fs::remove_file(&f).is_err() {
+            let away = std::env::temp_dir().join(format!("{NAME}-{}.old", kanban_core::ids::new_id()));
+            std::fs::rename(&f, away).map_err(|_| "Puffling is still open. Close it and your AI app, then try again.")?;
+        }
+    }
+    gone(&folder.join(LICENSES_FILE))?;
+    let _ = std::fs::remove_dir(folder);
+    Ok(())
+}
+
 /// The app's own files in its folder: the program, and older ones that were still running.
-fn copies(p: &Places) -> Vec<PathBuf> {
+fn copies(folder: &Path) -> Vec<PathBuf> {
     let ours = |f: &PathBuf| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == format!("{NAME}.exe") || n == format!("{NAME}.new") || n.starts_with(&format!("{NAME}.old-")));
-    std::fs::read_dir(&p.program).map(|d| d.flatten().map(|e| e.path()).filter(ours).collect()).unwrap_or_default()
+    std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.path()).filter(ours).collect()).unwrap_or_default()
 }
 
 fn gone(file: &Path) -> Result<(), String> {
@@ -200,7 +246,6 @@ fn set(key: &str, name: &str, kind: u32, value: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
 
     /// Temporary folders and a registry key of its own, deleted again with it.
     pub struct Try(#[expect(dead_code, reason = "deletes the folders")] tempfile::TempDir, pub Places);
@@ -222,37 +267,58 @@ pub mod tests {
         Try(d, p)
     }
 
-    fn entry(p: &Places, name: &str) -> Option<String> {
-        let (mut buf, mut len) = ([0u16; 512], 1024);
-        // SAFETY: the buffer is as long as `len` says, in bytes.
-        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(p.app_key()), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) };
-        r.is_ok().then(|| String::from_utf16_lossy(&buf[..len as usize / 2 - 1]))
-    }
-
     #[test]
     fn installs_updates_and_uninstalls() {
         let t = places();
         let p = &t.1;
-        assert_eq!(install_bytes(p, b"one", true), Ok(false));
+        assert_eq!(install_bytes(p, &p.program, b"one", true), Ok(false));
         assert_eq!(std::fs::read(p.exe()).unwrap(), b"one");
         assert!(p.links().iter().all(|l| l.exists()));
-        assert_eq!(entry(p, "DisplayName").as_deref(), Some("Puffling"));
-        assert_eq!(entry(p, "UninstallString").unwrap(), format!("\"{}\" uninstall", p.exe().display()));
+        assert_eq!(p.entry("DisplayName").as_deref(), Some("Puffling"));
+        assert_eq!(p.entry("UninstallString").unwrap(), format!("\"{}\" uninstall", p.exe().display()));
 
         // Someone's own file in that folder is theirs.
         std::fs::write(p.program.join("mine.txt"), "x").unwrap();
-        assert_eq!(install_bytes(p, b"two", false), Ok(false));
+        assert_eq!(install_bytes(p, &p.program, b"two", false), Ok(false));
         assert_eq!(std::fs::read(p.exe()).unwrap(), b"two");
         assert!(p.links()[0].exists() && !p.has_desktop_icon(), "switched off, the desktop icon goes");
-        assert_eq!(copies(p), [p.exe()], "nothing is left of the old one");
+        assert_eq!(copies(&p.program), [p.exe()], "nothing is left of the old one");
 
         assert_eq!(uninstall(p), Ok(()));
         assert!(p.program.join("mine.txt").exists() && !p.exe().exists());
         assert!(!p.links().iter().any(|l| l.exists()));
-        assert_eq!(entry(p, "DisplayName"), None);
+        assert_eq!(p.entry("DisplayName"), None);
         std::fs::remove_file(p.program.join("mine.txt")).unwrap();
         assert_eq!(uninstall(p), Ok(()), "twice is fine");
         assert!(!p.program.exists());
+    }
+
+    #[test]
+    fn another_folder_can_be_chosen_and_is_remembered() {
+        let t = places();
+        let (first, root) = (t.1.clone(), t.1.desktop.parent().unwrap().to_path_buf());
+        install_bytes(&first, &first.program, b"one", false).unwrap();
+
+        let mut p = first.clone();
+        std::fs::create_dir(root.join("Games")).unwrap();
+        p.choose(root.join("Games")).unwrap();
+        assert_eq!(p.program, root.join("Games").join(NAME), "in a folder of its own");
+        p.choose(p.program.clone()).unwrap();
+        assert_eq!(p.program, root.join("Games").join(NAME), "but not in two");
+        assert_eq!(install_bytes(&p, &first.program, b"two", false), Ok(false));
+        assert!(!first.program.exists(), "it moved");
+
+        let mut found = first.clone();
+        found.find();
+        assert_eq!(found.program, p.program, "an update and the remover find it");
+        assert_eq!(uninstall(&found), Ok(()));
+        assert!(!p.program.exists());
+        let mut gone = first.clone();
+        gone.find();
+        assert_eq!(gone.program, first.program);
+
+        std::fs::write(root.join("file"), "x").unwrap();
+        assert!(p.choose(root.join("file")).is_err());
     }
 
     #[test]
@@ -260,9 +326,9 @@ pub mod tests {
         let t = places();
         let p = &t.1;
         let ping = std::fs::read(r"C:\Windows\System32\PING.EXE").unwrap();
-        install_bytes(p, &ping, false).unwrap();
+        install_bytes(p, &p.program, &ping, false).unwrap();
         let mut running = std::process::Command::new(p.exe()).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-        assert_eq!(install_bytes(p, b"new", false), Ok(true), "the old one still runs");
+        assert_eq!(install_bytes(p, &p.program, b"new", false), Ok(true), "the old one still runs");
         assert_eq!(std::fs::read(p.exe()).unwrap(), b"new");
         assert_eq!(uninstall(p), Ok(()));
         assert!(!p.program.exists());

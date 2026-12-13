@@ -201,7 +201,7 @@ pub fn view<'a>(maximized: bool) -> Element<'a, Message> {
 
 /// The name, room to drag the window by, and `buttons`.
 pub fn bar<'a, M: Clone + 'a>(buttons: Vec<Element<'a, M>>) -> Element<'a, M> {
-    let title = row![puffling(HEIGHT - 2.0, false, false), text("Puffling").size(ts(12.0)).font(SEMIBOLD).color(SOFT)].spacing(5).align_y(Alignment::Center);
+    let title = row![puffling(HEIGHT - 2.0, false, false, false), text("Puffling").size(ts(12.0)).font(SEMIBOLD).color(SOFT)].spacing(5).align_y(Alignment::Center);
     // Presses here never reach iced: Windows treats this area as the caption.
     let grip = container(title).padding([0, 2]).width(Fill).height(HEIGHT).align_y(Alignment::Center);
     container(row![grip].extend(buttons)).width(Fill).height(HEIGHT).style(theme::main_area).into()

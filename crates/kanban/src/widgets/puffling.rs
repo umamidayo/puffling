@@ -22,11 +22,12 @@ fn wiggle(s: f32) -> f32 {
 fn draw(p: &mut Paint<'_>, out: f32, feather: f32) {
     let drawing = format!(
         include_str!("../../assets/puffling.svg"),
-        behind = -16.0 * (1.0 - out),
+        behind = -14.0 * (1.0 - out),
         lean = 9.0 * out,
         left = -feather,
         right = feather,
-        aside = -7.0 * out,
+        // At rest the card is in the middle.
+        aside = 2.0 - 9.0 * out,
         tilt = -3.0 * out,
         paw_x = 45.0 + 2.0 * out,
         paw = 5.3 * out,
@@ -34,8 +35,8 @@ fn draw(p: &mut Paint<'_>, out: f32, feather: f32) {
     p.svg(svg::Svg::new(Handle::from_memory(drawing.into_bytes())), p.bounds);
 }
 
-/// `size` px across. `tile`: on the icon's dark square. It stays out while `out`, and throws sparks when that changes.
-pub fn puffling<'a, M: Clone + 'a>(size: f32, tile: bool, out: bool) -> Element<'a, M> {
+/// `size` px across. `tile`: on the icon's dark square. It stays out while `out`, and throws sparks when `cheer` changes.
+pub fn puffling<'a, M: Clone + 'a>(size: f32, tile: bool, out: bool, cheer: bool) -> Element<'a, M> {
     live(Space::new().width(size).height(size), move |p, l| {
         if tile {
             p.fill(p.bounds, size / 4.0, Color::from_rgb8(0x1f, 0x25, 0x38));
@@ -50,7 +51,7 @@ pub fn puffling<'a, M: Clone + 'a>(size: f32, tile: bool, out: bool) -> Element<
     .ms(260, 260)
     .linger(BEFORE_WIGGLE + WIGGLE)
     .on(out)
-    .pulse(out, 0.0)
+    .pulse(cheer, 0.0)
     .sparks(move |b| vec![Burst { from: b, colors: ["violet", "green", "yellow", "pink"].map(resolve).to_vec(), count: 46, size: (5.0, 10.0), life: (0.6, 1.0), reach: 110.0 }])
     .into()
 }

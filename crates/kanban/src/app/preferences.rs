@@ -384,6 +384,7 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         row![label("Text size", ""), sizes].align_y(Alignment::Center),
         tile("sparkles", "Animations", "slides, sparks and fades", p.animations, theme::resolve("pink"), msg(Msg::Animations(!p.animations))),
         folder_section(app, s),
+        action("bird", "Show the welcome again").on_press(Message::Welcome(super::welcome::Msg::Open)),
     ]
     .spacing(14)
     .into()

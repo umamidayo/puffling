@@ -216,8 +216,13 @@ The last two templates end in Done, unlike the mockup, because the last column c
 
 ### 3.23 Name, icon and installer **(owner: Puffling, leaning out with a round paw)**
 - The app is called **Puffling**. The data folder (`Kanban`), the MCP server name and the crate names stay, so nothing is lost or disconnected.
-- The icon is a green card. Pointed at, a fluffy violet Puffling leans out from behind it and a round paw takes the edge, both at once (260 ms); then its two feathers wiggle (0.75 s). It never blinks. It lives in the title bar and the installer; Windows' own icons are still pictures of the card.
+- The icon is a green card. Pointed at, a fluffy violet Puffling leans out from behind it and a round paw takes the edge, both at once (260 ms); then its two feathers wiggle (0.75 s). It never blinks. At rest the card is in the middle. It lives in the title bar, the installer and the welcome; in the installer it leans out and hides again by itself. Windows' own icons are still pictures of the card.
 - The installer is the app's own program with a mark at its end (`make-installer.sh`). It installs for the current user without admin rights: `%LOCALAPPDATA%\Programs\Puffling`, a Start menu shortcut, an optional desktop icon, and an entry in Windows' list of apps. Running copies are renamed aside, so updating works while the app or Claude has it open. Removing it never touches the boards.
+- The folder can be changed in the installer, also when updating: the app then moves. It always gets a folder of its own called Puffling. An update and the remover find it through Windows' list. The remover works from the temp folder, because Windows can't move a running program to another drive.
+
+### 3.24 Welcome **(owner asked for an onboarding; the steps are a call)**
+- Shown once, on a first start without boards; Preferences → General opens it again. Four steps: hello, the look (themes as small boards, and accents, applied at once), an AI app (one click, only for apps found on the computer, nothing without a click), and the first board (the templates of §3.22).
+- The Puffling ducks and leans out again at each step. A step slides in (170 ms) from the side it lies on. Enter goes on, the arrows go back and forth, Esc or Skip ends it.
 
 ## 4. Approaches
 

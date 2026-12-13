@@ -3,14 +3,17 @@ mod files;
 
 use crate::app::titlebar;
 use crate::theme::{self, MEDIUM, SEMIBOLD, SOFT, resolve, ts};
-use crate::widgets::controls::{action, tile};
+use crate::widgets::controls::{action, tile, tile_with};
+use crate::widgets::cut::cut;
 use crate::widgets::{fx, puffling::puffling};
 pub use files::{is_installer, make_installer};
 use files::{NAME, Places};
 use iced::widget::{Space, column, container, row, text};
 use iced::{Alignment, Element, Fill, Font, Size, Subscription, Task, window};
+use std::path::PathBuf;
+use std::time::Duration;
 
-const SIZE: Size = Size::new(420.0, 476.0);
+const SIZE: Size = Size::new(420.0, 544.0);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Job {
@@ -33,12 +36,22 @@ struct Setup {
     stage: Stage,
     desktop: bool,
     places: Places,
+    /// The folder it was in when this window opened.
+    before: PathBuf,
+    /// Why the picked folder can't be used.
+    refused: Option<String>,
+    /// Until it is done, the Puffling leans out and hides again by itself.
+    peek: bool,
 }
 
 #[derive(Debug, Clone)]
 enum Msg {
     Opened(window::Id),
+    Peek,
     Desktop,
+    /// Asks for another folder.
+    Folder,
+    Picked(Option<PathBuf>),
     Go,
     Went(Result<bool, String>),
     /// Opens the installed app.
@@ -55,6 +68,9 @@ pub fn run(remove: bool) -> iced::Result {
             return Ok(());
         }
     };
+    if remove && files::remove_from_outside(&places) {
+        return Ok(());
+    }
     iced::application(move || Setup::new(remove, places.clone()), Setup::update, Setup::view)
         .title(NAME)
         .theme(|_: &Setup| theme::app_theme())
@@ -68,17 +84,28 @@ impl Setup {
     fn new(remove: bool, places: Places) -> Setup {
         let had = places.exe().exists();
         let job = if remove { Job::Remove } else if had { Job::Update } else { Job::Install };
-        Setup { job, stage: Stage::Ready, desktop: !had || places.has_desktop_icon(), places }
+        Setup { job, stage: Stage::Ready, desktop: !had || places.has_desktop_icon(), before: places.program.clone(), places, refused: None, peek: false }
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Opened(id) => return titlebar::hook(id),
+            Msg::Opened(id) => return Task::batch([titlebar::hook(id), after(500)]),
+            Msg::Peek => {
+                self.peek = !self.peek;
+                return after(if self.peek { 3600 } else { 1400 });
+            }
+            Msg::Folder => {
+                let dialog = rfd::AsyncFileDialog::new().set_title("Choose where Puffling goes");
+                return Task::perform(dialog.pick_folder(), |f| Msg::Picked(f.map(|f| f.path().to_path_buf())));
+            }
+            Msg::Picked(Some(f)) if self.stage != Stage::Busy => self.refused = self.places.choose(f).err(),
+            Msg::Picked(_) => {}
             Msg::Desktop => self.desktop = !self.desktop,
             Msg::Go if self.stage != Stage::Busy => {
                 self.stage = Stage::Busy;
-                let (job, places, desktop) = (self.job, self.places.clone(), self.desktop);
-                let work = move || if job == Job::Remove { files::uninstall(&places).map(|_| false) } else { files::install(&places, desktop) };
+                self.refused = None;
+                let (job, places, before, desktop) = (self.job, self.places.clone(), self.before.clone(), self.desktop);
+                let work = move || if job == Job::Remove { files::uninstall(&places).map(|_| false) } else { files::install(&places, &before, desktop) };
                 return Task::perform(async move { tokio::task::spawn_blocking(work).await }, |r| Msg::Went(r.unwrap_or_else(|e| Err(e.to_string()))));
             }
             Msg::Go => {}
@@ -98,14 +125,16 @@ impl Setup {
         let done = matches!(self.stage, Stage::Done(_));
         let (title, line) = match (&self.stage, self.job) {
             (Stage::Done(_), Job::Remove) => ("Puffling is gone", "Your boards are still on this computer."),
+            (Stage::Done(_), Job::Update) if self.before != self.places.program => ("Puffling has moved", "Was an AI app connected? Set it up once more, in Preferences under AI."),
             (Stage::Done(true), _) => ("Puffling is ready", "Puffling or your AI app still has the old version open. Close and reopen them to get the new one."),
             (Stage::Done(false), _) => ("Puffling is ready", "You can also find it in the Start menu."),
             (Stage::Failed(e), _) => ("That didn't work", e.as_str()),
+            _ if self.refused.is_some() => ("Puffling", self.refused.as_deref().unwrap_or_default()),
             (_, Job::Remove) => ("Remove Puffling?", "Your boards stay on this computer."),
             (_, Job::Update) => ("Puffling", "A new version is ready. Your boards stay as they are."),
             (_, Job::Install) => ("Puffling", "Your boards, cards and docs, all in one place."),
         };
-        let failed = matches!(self.stage, Stage::Failed(_));
+        let failed = matches!(self.stage, Stage::Failed(_)) || self.refused.is_some();
         let go = |icon, word| action(icon, word).on_press_maybe((self.stage != Stage::Busy).then_some(Msg::Go));
         let buttons: Element<'_, Msg> = match (&self.stage, self.job) {
             (Stage::Done(_), Job::Remove) => action("check", "Close").main().on_press(Msg::Close).into(),
@@ -118,20 +147,28 @@ impl Setup {
         };
         // Keeps its room when it's gone, so nothing jumps.
         let options: Element<'_, Msg> = if removing || done {
-            Space::new().height(ts(58.0)).into()
+            Space::new().height(ts(58.0) * 2.0 + 10.0).into()
         } else {
-            tile("monitor", "Desktop icon", "", self.desktop, resolve("violet"), Msg::Desktop)
+            let at = self.places.program.display().to_string();
+            let under = container(cut(text(at.clone()).size(ts(11.0)).color(SOFT).wrapping(text::Wrapping::None), at, ts(11.0), Font::with_name("Segoe UI"))).width(Fill).clip(true);
+            let free = (self.stage != Stage::Busy).then_some(Msg::Folder);
+            column![tile_with("folder", "Folder", under, false, resolve("yellow"), free), tile("monitor", "Desktop icon", "", self.desktop, resolve("violet"), Msg::Desktop)].spacing(10).into()
         };
+        let out = if done { !removing } else { self.peek || self.stage == Stage::Busy };
         let words = column![
             text(title).size(ts(24.0)).font(SEMIBOLD),
             text(line).size(ts(13.0)).font(MEDIUM).color(if failed { resolve("red") } else { SOFT }).center().width(Fill).height(ts(40.0)),
         ]
         .spacing(6)
         .align_x(Alignment::Center);
-        let body = column![puffling(132.0, true, done && !removing), words, options, buttons].spacing(20).align_x(Alignment::Center);
+        let body = column![puffling(132.0, true, out, done && !removing), words, options, buttons].spacing(20).align_x(Alignment::Center);
         let bar = titlebar::bar(vec![titlebar::control("minus", "Minimize", Msg::Minimize, false), titlebar::control("x", "Close", Msg::Close, true)]);
         fx::layer(container(column![bar, container(body).padding([26, 40]).width(Fill)]).width(Fill).height(Fill).style(theme::main_area))
     }
+}
+
+fn after(ms: u64) -> Task<Msg> {
+    Task::perform(async move { tokio::time::sleep(Duration::from_millis(ms)).await }, |_| Msg::Peek)
 }
 
 #[cfg(test)]
@@ -168,6 +205,34 @@ mod tests {
     }
 
     #[test]
+    fn the_folder_can_be_changed() {
+        let t = places();
+        let mut s = Setup::new(false, t.1.clone());
+        let mut u = ui(&s);
+        u.click("Folder").unwrap();
+        assert!(matches!(u.into_messages().collect::<Vec<_>>()[..], [Msg::Folder]));
+        let _ = s.update(Msg::Picked(None));
+        assert_eq!(s.places.program, s.before, "cancelled");
+        let _ = s.update(Msg::Picked(Some(t.1.desktop.join("nowhere\0"))));
+        assert_eq!(s.places.program, s.before);
+        ui(&s).find(s.refused.as_deref().unwrap()).unwrap();
+        let _ = s.update(Msg::Picked(Some(t.1.desktop.clone())));
+        assert!(s.refused.is_none() && s.places.program == t.1.desktop.join("Puffling"));
+        ui(&s).find(s.places.program.display().to_string()).unwrap();
+    }
+
+    #[test]
+    fn it_peeks_by_itself_until_it_is_done() {
+        let t = places();
+        let mut s = Setup::new(false, t.1.clone());
+        let first = s.peek;
+        assert_eq!(s.update(Msg::Peek).units(), 1, "and goes on");
+        assert!(!first && s.peek);
+        let _ = s.update(Msg::Peek);
+        assert!(!s.peek);
+    }
+
+    #[test]
     fn a_failure_says_why_and_can_be_tried_again() {
         let t = places();
         let mut s = Setup::new(false, t.1.clone());
@@ -196,7 +261,7 @@ mod tests {
             ("remove", Job::Remove, Stage::Ready),
             ("removed", Job::Remove, Stage::Done(false)),
         ] {
-            let s = Setup { job, stage, desktop: true, places: t.1.clone() };
+            let s = Setup { job, stage, peek: name == "install", ..Setup::new(false, t.1.clone()) };
             let pic = ui(&s).snapshot(&theme::app_theme()).unwrap();
             assert!(pic.matches_image(dir.join(format!("setup-{name}.png"))).unwrap());
         }

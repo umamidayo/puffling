@@ -37,8 +37,8 @@ Write each thing you want to do on a card. Move the card along as you go. That's
 ## Install
 
 1. **[Download Puffling-Setup.exe](../../releases/latest/download/Puffling-Setup.exe)** and open it.
-2. Click **Install**. It takes about a second.
-3. Click **Open Puffling**.
+2. Click **Install**. It takes about a second. Want it somewhere else? Click **Folder** first.
+3. Click **Open Puffling**. It shows you around, and you can skip that.
 
 <details>
 <summary><b>Windows says "Windows protected your PC"?</b></summary>

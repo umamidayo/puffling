@@ -27,6 +27,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::welcome;
     use crate::app::tests::{add_card, board, test_app};
     use crate::app::panels::{Msg, Which};
     use crate::app::{BoardTab, Editing, Message, Modal, activity_panel, docs, menus, preferences, titlebar};
@@ -386,6 +387,13 @@ mod tests {
                 assert!(pic.matches_image(dir.join(format!("{name}-{w}.png"))).unwrap());
             }
         };
+        for (name, step) in [("hello", welcome::Step::Hello), ("look", welcome::Step::Look), ("ai", welcome::Step::Ai), ("board", welcome::Step::Board)] {
+            let _ = app.update(Message::Welcome(welcome::Msg::Open));
+            let _ = app.update(Message::Welcome(welcome::Msg::Go(step)));
+            let _ = app.update(Message::Welcome(welcome::Msg::Peek));
+            shot(&mut app, &format!("welcome-{name}"));
+        }
+        let _ = app.update(Message::Welcome(welcome::Msg::Finish));
         shot(&mut app, "board");
         for id in [menus::MenuId::View, menus::MenuId::Filter, menus::MenuId::Settings, menus::MenuId::Column(board(&app).columns[0].id.clone())] {
             let name = format!("menu-{}", format!("{id:?}").split('(').next().unwrap());

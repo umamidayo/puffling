@@ -69,6 +69,21 @@ async fn test_connection(exe: PathBuf, dir: PathBuf) -> Result<usize, String> {
     Ok(n)
 }
 
+/// Adds Puffling to every install of `client`. What to say about it.
+pub(super) fn set_up(client: Client, dirs: &setup::Dirs) -> Result<String, String> {
+    let (name, configs) = (client.name(), client.configs(dirs));
+    let r = if configs.is_empty() {
+        Err(format!("{name} isn't installed for this user. Use the text below if it lives elsewhere."))
+    } else {
+        let failed: Vec<String> = configs.iter().filter_map(|c| setup::install(c, client, &exe()).err().map(|e| format!("{}: {e}", c.display()))).collect();
+        if failed.is_empty() { Ok(format!("{name} is set up. Restart {name} to connect.")) } else { Err(failed.join("\n")) }
+    };
+    if r.is_err() {
+        crate::widgets::fx::failed();
+    }
+    r
+}
+
 impl App {
     pub(super) fn connect_msg(&mut self, m: Msg) -> Task<Message> {
         let super::Modal::Preferences(super::preferences::State { ai: s, .. }) = &mut self.modal else { return Task::none() };
@@ -79,16 +94,7 @@ impl App {
             }
             Msg::SetUp => {
                 let Tab::App(client) = s.tab else { return Task::none() };
-                let (name, configs) = (client.name(), client.configs(&self.ai_dirs));
-                s.setup = Some(if configs.is_empty() {
-                    Err(format!("{name} isn't installed for this user. Use the text below if it lives elsewhere."))
-                } else {
-                    let failed: Vec<String> = configs.iter().filter_map(|c| setup::install(c, client, &exe()).err().map(|e| format!("{}: {e}", c.display()))).collect();
-                    if failed.is_empty() { Ok(format!("{name} is set up. Restart {name} to connect.")) } else { Err(failed.join("\n")) }
-                });
-                if matches!(s.setup, Some(Err(_))) {
-                    crate::widgets::fx::failed();
-                }
+                s.setup = Some(set_up(client, &self.ai_dirs));
             }
             Msg::Copy(t) => return iced::clipboard::write(t),
             Msg::Test => {

@@ -26,6 +26,7 @@ pub mod titlebar;
 pub mod reload;
 pub mod watch;
 pub mod toasts;
+pub mod welcome;
 
 use crate::theme;
 use crate::icons;
@@ -151,6 +152,8 @@ pub struct App {
     pub size: iced::Size,
     pub panels: panels::Panels,
     pub start: start::Start,
+    /// Open on a first start.
+    pub welcome: Option<welcome::State>,
     /// The window is maximized (title bar shows "restore", resize edges hide).
     pub maximized: bool,
     /// The open menu: a right-click menu, a dropdown, or one of the top bar's.
@@ -247,6 +250,7 @@ pub enum Message {
     ArchiveCard(String),
     CloseModal,
     Connect(connect::Msg),
+    Welcome(welcome::Msg),
     OpenPrefs,
     Prefs(preferences::Msg),
     SearchChanged(String),
@@ -274,9 +278,18 @@ impl App {
     pub fn boot() -> (App, Task<Message>) {
         let (mut app, task) = App::start(std::env::var_os("KANBAN_DATA_DIR"), crate::paths::prefs_dir());
         app.apply_look();
+        let hello = app.greet();
         app.check_due(jiff::ZonedDateTime::now().datetime());
         let alerts = app.flush_alerts();
-        (app, Task::batch([task, alerts]))
+        (app, Task::batch([task, hello, alerts]))
+    }
+
+    /// Welcomes someone new.
+    fn greet(&mut self) -> Task<Message> {
+        if self.prefs.welcomed || !self.boards.is_empty() {
+            return Task::none();
+        }
+        self.welcome_msg(welcome::Msg::Open)
     }
 
     /// Opens the data folder the prefs name (or `env`'s); a saved folder that's gone falls back to the default, with a notice.
@@ -356,6 +369,7 @@ impl App {
             size: fit::DEFAULT,
             panels: Default::default(),
             start: Default::default(),
+            welcome: None,
             maximized: false,
             menu: None,
             bar: Default::default(),
@@ -1600,6 +1614,12 @@ impl App {
                 if !self.drag.is_idle() || self.panels.busy() {
                     return Task::none();
                 }
+                if let Some(step) = self.welcome.as_ref().map(|w| w.step()) {
+                    return match key {
+                        keyboard::Key::Named(k) => self.welcome_key(step, k),
+                        _ => Task::none(),
+                    };
+                }
                 if self.ctx.is_none()
                     && matches!(self.modal, Modal::None)
                     && !self.text_focused()
@@ -1677,6 +1697,7 @@ impl App {
             }
             Message::Settings(m) => return self.settings_msg(m),
             Message::Connect(m) => return self.connect_msg(m),
+            Message::Welcome(m) => return self.welcome_msg(m),
             Message::OpenPrefs => self.modal = Modal::Preferences(preferences::State::default()),
             Message::Prefs(m) => return self.prefs_msg(m),
             Message::SetWip(column_id, limit) => {
@@ -1767,6 +1788,10 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        if let Some(w) = &self.welcome {
+            let all = stack![column![titlebar::view(self.maximized), welcome::view(self, w)], self.toast_layer()];
+            return crate::widgets::fx::layer(all);
+        }
         // Another board slides in from the direction it has in the list.
         let left = self.anims.hop(Instant::now()).1;
         let (aside, shade) = self.covered(Instant::now());

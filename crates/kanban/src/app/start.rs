@@ -111,6 +111,7 @@ impl App {
         match self.store.create_from(name, t) {
             Ok(id) => {
                 self.start = Start::default();
+                self.end_welcome();
                 self.refresh_boards();
                 self.select_board(id.clone());
                 Some(id)
@@ -158,7 +159,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     stack![container(middle).center(Fill), container(top_bar::tools(app)).align_right(Fill).padding([18, 18])].into()
 }
 
-fn template<'a>(t: Template, lit: bool, width: f32) -> Element<'a, Message> {
+pub fn template<'a>(t: Template, lit: bool, width: f32) -> Element<'a, Message> {
     let (icon, color) = look(t);
     let (g, color, d) = (glyph(icon), resolve(color), ts(42.0));
     let body = column![Space::new().height(d), text(t.name()).size(ts(12.0)).wrapping(text::Wrapping::None)].spacing(6).align_x(Alignment::Center);
