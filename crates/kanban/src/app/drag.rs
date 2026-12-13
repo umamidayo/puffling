@@ -45,6 +45,8 @@ pub enum Event {
     HoverCard { col: usize, idx: usize, y: f32, height: f32, lane: Option<usize> },
     /// The pointer is below the last card of column `col` (which has `len` cards).
     HoverColumnEnd { col: usize, len: usize, lane: Option<usize> },
+    /// The pointer is somewhere on or below column `col`, over a card of it or not.
+    HoverColumnArea { col: usize, len: usize, lane: Option<usize> },
     HoverColumn { idx: usize, x: f32, width: f32 },
     HoverBoard { idx: usize, y: f32, height: f32 },
     HoverEntry { idx: usize, y: f32, height: f32 },
@@ -118,7 +120,9 @@ impl Drag {
             (State::Idle, Event::Cancel) => (State::Idle, Outcome::None),
             (_, Event::Cancel) => (State::Idle, Outcome::Cancelled),
             (State::Dragging { item, target }, hover) => {
-                let target = slot_for(&item, &hover).or(target);
+                // A slot already picked in this column stays.
+                let picked = matches!((&hover, &target), (Event::HoverColumnArea { col, lane, .. }, Some(Target::CardSlot { col: c, lane: l, .. })) if c == col && (lane.is_none() || l == lane));
+                let target = slot_for(&item, &hover).filter(|_| !picked).or(target);
                 (State::Dragging { item, target }, Outcome::None)
             }
             (state, _) => (state, Outcome::None),
@@ -134,6 +138,8 @@ fn slot_for(item: &Item, ev: &Event) -> Option<Target> {
     match (item, ev) {
         (Item::Card { .. }, Event::HoverCard { col, idx, y, height, lane }) => Some(Target::CardSlot { col: *col, idx: half(*idx, *y, *height), lane: *lane }),
         (Item::Card { .. }, Event::HoverColumnEnd { col, len, lane }) => Some(Target::CardSlot { col: *col, idx: *len, lane: *lane }),
+        // On its own column a card stays where it was.
+        (Item::Card { from_col, from_idx, .. }, Event::HoverColumnArea { col, len, lane }) => Some(Target::CardSlot { col: *col, idx: if col == from_col { *from_idx } else { *len }, lane: *lane }),
         (Item::Column { .. }, Event::HoverColumn { idx, x, width }) => Some(Target::ColumnSlot(half(*idx, *x, *width))),
         (Item::Board { .. }, Event::HoverBoard { idx, y, height }) => Some(Target::BoardSlot(half(*idx, *y, *height))),
         (Item::Entry { .. }, Event::HoverEntry { idx, y, height }) => Some(Target::EntrySlot(half(*idx, *y, *height))),
@@ -243,6 +249,24 @@ mod tests {
         assert_eq!(d.target(), Some(&Target::CardSlot { col: 1, idx: 3, lane: None }));
         d.handle(Event::HoverColumnEnd { col: 2, len: 0, lane: None });
         assert_eq!(d.target(), Some(&Target::CardSlot { col: 2, idx: 0, lane: None }));
+    }
+
+    #[test]
+    fn a_column_area_only_picks_a_slot_when_none_is_picked_there() {
+        let mut d = dragging(card(0, 1));
+        let area = |col, len, lane| Event::HoverColumnArea { col, len, lane };
+        let mut after = |ev| {
+            d.handle(ev);
+            let Some(Target::CardSlot { col, idx, lane }) = d.target() else { panic!() };
+            (*col, *idx, *lane)
+        };
+        assert_eq!(after(area(0, 3, None)), (0, 1, None), "its own place");
+        assert_eq!(after(area(2, 0, None)), (2, 0, None));
+        assert_eq!(after(area(1, 4, None)), (1, 4, None));
+        after(Event::HoverCard { col: 1, idx: 2, y: 10.0, height: 60.0, lane: Some(0) });
+        assert_eq!(after(area(1, 4, Some(0))), (1, 2, Some(0)));
+        assert_eq!(after(area(1, 4, None)), (1, 2, Some(0)), "the heads above the lanes");
+        assert_eq!(after(area(1, 4, Some(1))), (1, 4, Some(1)), "another lane");
     }
 
     #[test]
