@@ -49,7 +49,7 @@ const SAM: usize = 1;
 fn room() -> Room {
     let mut start = Space::new(ctx(), Memory::default());
     for (title, text) in [("Guide", "one\n\ntwo\n\nthree\n"), ("Plan", "see [[Guide]]\n")] {
-        let names = [Named { kind: Shelved::Page, name: title.into(), id: format!("id-{title}") }];
+        let names = [Named { kind: Shelved::Page, name: title.into(), id: format!("id-{}", title.to_lowercase().replace(' ', "-")) }];
         start.play(&write(title, text), &Stamp { by: Author::User, who: None, now: now() }, &names).unwrap();
     }
     let people = WHO.iter().map(|w| Mirror::open(w, start.clone(), 0, Vec::new())).collect();
@@ -440,7 +440,7 @@ fn two_paragraphs_of_a_page_both_count() {
     smooth(r.clash(write("Guide", "ONE\n\ntwo\n\nthree\n"), write("Guide", "one\n\ntwo\n\nTHREE\n")));
     assert_eq!(r.page("Guide"), "ONE\n\ntwo\n\nTHREE\n");
     let (_, clashes, _) = done(r.clash(write("Guide", "ONE\n\nsam\n\nTHREE\n"), write("Guide", "ONE\n\nrobin\n\nTHREE\n\nmore\n")));
-    assert_eq!(clashes, [(Thing::Page("id-Guide".into()), Clash { block: 1, mine: "robin".into(), theirs: "sam".into() })]);
+    assert_eq!(clashes, [(Thing::Page("id-guide".into()), Clash { block: 1, mine: "robin".into(), theirs: "sam".into() })]);
     assert_eq!(r.page("Guide"), "ONE\n\nsam\n\nTHREE\n\nmore\n");
     r.alike();
 }
@@ -760,8 +760,27 @@ fn a_change_too_large_for_the_cloud_is_refused() {
     let parts = |n: usize| Op::Batch { ops: vec![Op::Batch { ops: vec![title("a", "x"); n] }] };
     assert!(matches!(r.people[ROBIN].make(parts(MAX_PARTS), Author::User, now()), Err(Refusal::Invalid(_))));
     assert!(r.people[ROBIN].make(parts(MAX_PARTS - 1), Author::User, now()).is_ok());
+    // Too deep to be read back from what's stored.
+    let deep = (0..61).fold(title("a", "x"), |op, _| Op::Batch { ops: vec![op] });
+    assert!(matches!(r.people[ROBIN].make(deep, Author::User, now()), Err(Refusal::Invalid(_))));
     let long = write("Guide", &"x".repeat(MAX_PAGE + 1));
     assert!(matches!(r.people[ROBIN].make(long, Author::User, now()), Err(Refusal::Invalid(_))));
+}
+
+/// Boards and pages become folders and files on everyone's computer.
+#[test]
+fn ids_that_could_harm_a_computer_are_refused() {
+    for id in ["../x", "..", "A", "a b", "", "con", "c:x", &"x".repeat(65)] {
+        let mut board = ctx();
+        board.board.id = id.into();
+        assert!(Space::received(board, vec![], vec![]).is_err(), "{id}");
+        let page = Named { kind: Shelved::Page, name: "Plan".into(), id: id.into() };
+        assert!(Space::received(ctx(), vec![(page.clone(), String::new())], vec![]).is_err(), "{id}");
+        let mut r = room();
+        let c = r.people[ROBIN].make(write("Plan", "x"), Author::User, now()).unwrap();
+        assert!(matches!(r.server.take(Change { id: id.into(), ..c.clone() }, "robin", now()), Answer::Refused(_)), "{id}");
+        assert!(matches!(r.server.take(Change { names: vec![page], ..c }, "robin", now()), Answer::Refused(_)), "{id}");
+    }
 }
 
 #[test]

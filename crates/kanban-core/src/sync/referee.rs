@@ -4,6 +4,7 @@ use super::fit::{Refusal, Replaced, Thing, Undone};
 use super::space::Space;
 use super::text::Clash;
 use crate::activity::ActivityEntry;
+use crate::ids::is_safe;
 use crate::ops::{Stamp, sign};
 use crate::shelf::Shelf;
 use jiff::Timestamp;
@@ -78,6 +79,9 @@ impl<S: Shelf> Referee<S> {
     }
 
     fn decide(&mut self, mut change: Change, who: &str, now: Timestamp, records: &dyn Records) -> Result<Answer, Refusal> {
+        if !is_safe(&change.id) || !change.names.iter().all(|n| is_safe(&n.id)) {
+            return Err(Refusal::Invalid("an id isn't proper".into()));
+        }
         let stamp = Stamp { by: change.by, who: Some(who), now: change.at.min(now) };
         sign(&mut change.op, &stamp);
         // What an undo does comes from the server's own log, so nobody can put words in someone's mouth with one.

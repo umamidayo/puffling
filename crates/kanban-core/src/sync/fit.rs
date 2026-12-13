@@ -3,7 +3,7 @@ use super::change::{Change, Named, Shelved, id_of};
 use super::list::{MAX_MERGED, give_ids, merge_checklist, merge_set, reworded};
 use super::space::Space;
 use super::text::{Clash, Merged, merge_text};
-use super::wire::{MAX_PAGE, MAX_PARTS};
+use super::wire::{MAX_DEPTH, MAX_PAGE, MAX_PARTS};
 use crate::model::Card;
 use crate::ops::docs::{free_title, relink_all, sanitize_title};
 use crate::ops::files::free_name;
@@ -63,6 +63,10 @@ fn count(op: &Op) -> usize {
     if let Op::Batch { ops } = op { 1 + ops.iter().map(count).sum::<usize>() } else { 1 }
 }
 
+fn depth(op: &Op) -> usize {
+    if let Op::Batch { ops } = op { 1 + ops.iter().map(depth).max().unwrap_or(0) } else { 0 }
+}
+
 /// What each part of a batch replaced. A batch is taken back from its last part to its first.
 fn parts(count: usize, was: Option<&Op>) -> Vec<Option<&Op>> {
     match was {
@@ -90,7 +94,7 @@ impl<S: Shelf> Space<S> {
             None => (&change.op, change.was.as_ref(), &change.names[..], change.seen),
         };
         // Each part is tried on a copy of the board.
-        if count(op) > MAX_PARTS + 1 {
+        if count(op) > MAX_PARTS + 1 || depth(op) > MAX_DEPTH {
             return Err(invalid("that's too many changes at once"));
         }
         // One name for each id, whatever was sent.

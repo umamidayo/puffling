@@ -3,6 +3,7 @@ use crate::boards::Boards;
 use crate::db::{self, Error, no};
 use crate::desk::{Desk, Letter};
 use jiff::{Timestamp, tz::TimeZone};
+use kanban_core::ids::new_id;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -52,33 +53,48 @@ pub async fn every_day(folder: PathBuf, desk: Desk) {
 
 /// Puts a backup in place of what's there, which is set aside. The server must not be running.
 pub fn restore(folder: &Path, file: &Path, now: Timestamp) -> Result<String, Error> {
-    let said = check(file)?;
+    let (said, _) = look_at(file)?;
     let part = folder.join("puffling.part");
     std::fs::copy(file, &part)?;
     std::fs::OpenOptions::new().write(true).open(&part)?.sync_all()?;
     let aside = format!("replaced-{}.db", now.as_second());
-    // The newest changes can still be in the files beside it, which would also damage the backup if they stayed.
-    for end in ["-wal", "-shm", ""] {
-        let from = folder.join(format!("puffling.db{end}"));
-        if from.exists() {
-            std::fs::rename(from, folder.join(format!("{aside}{end}")))?;
+    let there = folder.join("puffling.db");
+    if there.exists() {
+        // After a hard stop the newest changes are in a file beside it: opening and closing it brings them in.
+        drop(db::open(folder).inspect_err(|e| eprintln!("what's there now can't be opened: {e}")));
+        std::fs::copy(&there, folder.join(&aside))?;
+        for end in ["-wal", "-shm"] {
+            let beside = folder.join(format!("puffling.db{end}"));
+            if beside.exists() {
+                // It would damage the backup.
+                std::fs::rename(beside, folder.join(format!("{aside}{end}")))?;
+            }
         }
     }
-    std::fs::rename(part, folder.join("puffling.db"))?;
+    // In one step, so that there's always one or the other.
+    std::fs::rename(part, there)?;
     Ok(format!("{said}\nIt's in place. What was there before is kept as {aside}. Look through the list of people: \
         someone removed since this backup is back in."))
 }
 
-/// Opens a copy of it like the server would, and builds every board.
+/// An error if anything in it can't be opened.
 pub fn check(file: &Path) -> Result<String, Error> {
-    let folder = std::env::temp_dir().join(format!("puffling-check-{}", std::process::id()));
+    match look_at(file)? {
+        (said, 0) => Ok(said),
+        (said, _) => Err(Error::No(said)),
+    }
+}
+
+/// Opens a copy of it like the server would, and builds every board. Gives how many can't be.
+fn look_at(file: &Path) -> Result<(String, usize), Error> {
+    let folder = std::env::temp_dir().join(format!("puffling-check-{}", new_id()));
     std::fs::create_dir_all(&folder)?;
     let said = std::fs::copy(file, folder.join("puffling.db")).map_err(Error::from).and_then(|_| look(&folder));
     let _ = std::fs::remove_dir_all(&folder);
     said
 }
 
-fn look(folder: &Path) -> Result<String, Error> {
+fn look(folder: &Path) -> Result<(String, usize), Error> {
     let db = db::open(folder)?;
     let whole: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if whole != "ok" {
@@ -89,16 +105,22 @@ fn look(folder: &Path) -> Result<String, Error> {
         return no("there's no team in it");
     }
     let last: Option<i64> = db.query_row("SELECT max(at) FROM changes", [], |r| r.get(0))?;
-    let mut said = format!("This backup is whole. People: {people}. Last change: {}", last.map_or("none".into(), |t| db::time(t).to_string()));
-    let mut q = db.prepare("SELECT id, deleted_at IS NOT NULL FROM boards WHERE ready ORDER BY rowid")?;
+    let mut said = format!("People: {people}. Last change: {}", last.map_or("none".into(), |t| db::time(t).to_string()));
+    let mut damaged = 0;
+    let mut q = db.prepare("SELECT id, deleted_at IS NOT NULL FROM boards WHERE ready AND space <> '' ORDER BY rowid")?;
     for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
         let (id, deleted) = row?;
-        let space = Boards::default().whole(&db, &id)?.space;
+        let Ok(space) = Boards::default().whole(&db, &id).map(|w| w.space) else {
+            damaged += 1;
+            let _ = write!(said, "\n  {id}: can't be opened");
+            continue;
+        };
         let cards: usize = space.ctx.board.columns.iter().map(|c| c.cards.len()).sum();
         let deleted = if deleted { " (deleted)" } else { "" };
         let _ = write!(said, "\n  {}{deleted}: {cards} cards, {} pages", space.ctx.board.name, space.shelf.pages.len());
     }
-    Ok(said)
+    let first = if damaged == 0 { "This backup is whole.".into() } else { format!("Boards in this backup that are damaged: {damaged}.") };
+    Ok((format!("{first} {said}"), damaged))
 }
 
 #[cfg(test)]
@@ -124,6 +146,28 @@ mod tests {
         assert!(d.path().join("backups/before-format-2.db").exists());
     }
 
+    /// A hard stop leaves the newest changes in a file beside the database.
+    #[test]
+    fn what_was_there_before_is_kept_whole() {
+        let (d, team) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let now = Timestamp::now();
+        let mut other = db::open(team.path()).unwrap();
+        let code = people::owner_link(&mut other, now).unwrap();
+        people::join(&mut other, &code, "Robin", "PC", now).unwrap();
+        backup(team.path(), now).unwrap();
+        let live = tempfile::tempdir().unwrap();
+        let db = db::open(live.path()).unwrap();
+        db::set_meta(&db, "a", Some("newest")).unwrap();
+        for f in ["puffling.db", "puffling.db-wal"] {
+            std::fs::copy(live.path().join(f), d.path().join(f)).unwrap();
+        }
+        restore(d.path(), &team.path().join("backups").join(name(now)), now).unwrap();
+        assert!(people::owner(&db::open(d.path()).unwrap()).unwrap().is_some());
+        let aside: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|f| f.unwrap().path()).filter(|f| f.to_str().unwrap().contains("replaced-")).collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(db::meta(&rusqlite::Connection::open(&aside[0]).unwrap(), "a").unwrap().as_deref(), Some("newest"));
+    }
+
     #[test]
     fn a_whole_backup_passes_and_a_damaged_one_doesnt() {
         let d = tempfile::tempdir().unwrap();
@@ -147,7 +191,12 @@ mod tests {
         // Whole as a file, but a board in it can't be built.
         db.execute("UPDATE boards SET seq = 5", []).unwrap();
         db::copy(&db, &file).unwrap();
-        assert!(matches!(check(&file), Err(Error::Damaged(..))));
+        assert!(check(&file).is_err());
+        // The other boards are worth going back to.
+        let new = tempfile::tempdir().unwrap();
+        db::set_meta(&db::open(new.path()).unwrap(), "a", Some("there before")).unwrap();
+        let said = restore(new.path(), &file, now).unwrap();
+        assert!(said.contains("b: can't be opened"), "{said}");
         assert!(check(Path::new("nowhere.db")).is_err());
     }
 }

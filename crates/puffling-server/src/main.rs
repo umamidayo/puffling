@@ -126,12 +126,13 @@ fn run(folder: &Path, port: u16) -> Result<(), Error> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
         let desk = desk::start(folder)?;
+        let stop = stopped()?;
         println!("Running on port {}, with everything in {}", listener.local_addr()?.port(), folder.display());
         println!("It speaks plain http: put a web server with https in front before using it over the internet.");
         tokio::select! {
             end = net::serve(listener, desk.clone()) => end?,
             () = backup::every_day(folder.into(), desk.clone()) => {}
-            () = stopped() => {}
+            () = stop => {}
         }
         println!("Stopping");
         let (done, wait) = oneshot::channel();
@@ -140,28 +141,24 @@ fn run(folder: &Path, port: u16) -> Result<(), Error> {
     })
 }
 
-/// Someone wants the server to stop. Without a way to hear that, it just runs on: a hard stop loses nothing either.
-async fn stopped() {
+/// Ends when someone wants the server to stop. It listens for that from the call on.
+fn stopped() -> std::io::Result<impl Future<Output = ()>> {
     #[cfg(unix)]
-    let other = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut s) => drop(s.recv().await),
-            Err(_) => std::future::pending().await,
-        }
+    let (mut a, mut b) = {
+        use tokio::signal::unix::{SignalKind, signal};
+        (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?)
     };
     #[cfg(windows)]
-    let other = async {
-        match (tokio::signal::windows::ctrl_break(), tokio::signal::windows::ctrl_close()) {
-            (Ok(mut a), Ok(mut b)) => tokio::select! { _ = a.recv() => {}, _ = b.recv() => {} },
-            _ => std::future::pending().await,
-        }
+    let (mut a, mut b, mut c) = {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+        (ctrl_c()?, ctrl_break()?, ctrl_close()?)
     };
-    let ctrl_c = async {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-    };
-    tokio::select! { () = ctrl_c => {}, () = other => {} }
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! { _ = a.recv() => {}, _ = b.recv() => {} }
+        #[cfg(windows)]
+        tokio::select! { _ = a.recv() => {}, _ = b.recv() => {}, _ = c.recv() => {} }
+    })
 }
 
 #[cfg(test)]

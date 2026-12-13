@@ -77,18 +77,25 @@ docker compose run --rm puffling restore /data/backups/puffling-2026-12-13.db
 docker compose start puffling
 ```
 
-What was there before is set aside, not deleted. What people did since the backup comes back from their own computers when they connect. Then look through the list of people: someone you removed after the backup was made is back in.
+What was there before is set aside, not deleted. What people did since the backup comes back from their own computers when they connect. Then look through the list of people: someone you removed after the backup was made is back in. Whoever joined after it needs a new link.
 
 ## Move to another computer
 
 1. Stop the server: `docker compose down`
-2. Copy the whole folder (with Docker, `docs/hosting` with `data` in it) to the new computer. With Docker, run `sudo chown -R 1000 data` there.
+2. Copy the server's whole folder to the new computer. With Docker, get Puffling's source there first, and copy `data` and `.env` into its `docs/hosting`. Then run `sudo chown -R 1000 data` there.
 3. Start it there.
 
 If the web address stays the same, let it point to the new computer, and you're done. Nobody has to join again.
 
-If it's a new address, start the old server once more and tell it: `puffling-server moved-to https://new.example.com`. Leave it running until everyone has connected once. **Never let both run for the team without this:** people's changes would end up in two places.
+If it's a new address, tell the old server **before** you start it again:
+
+```
+docker compose run --rm puffling moved-to https://new.example.com
+docker compose up -d
+```
+
+(Without Docker: `puffling-server moved-to https://new.example.com`, then start it.) Leave it running until everyone has connected once. **Never let the old one run without this:** people's changes would end up in two places.
 
 ## Update
 
-Make sure there's a backup of today, get the new source, and run `docker compose up -d --build`. Everyone needs a version of Puffling that fits; the app says so if theirs doesn't.
+Make sure there's a backup of today. Get the new source into **the same folder** (if you unpack it somewhere else, take `data` and `.env` along, or you'd start with an empty server), and run `docker compose up -d --build`. Everyone needs a version of Puffling that fits; the app says so if theirs doesn't.

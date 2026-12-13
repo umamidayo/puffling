@@ -4,6 +4,7 @@ use super::fit::{Refusal, Thing};
 use super::list::give_ids;
 use super::referee::Numbered;
 use super::wire::MAX_PAGE;
+use crate::ids::is_safe;
 use crate::model::Layout;
 use crate::ops::docs::sanitize_title;
 use crate::ops::{BoardCtx, Op, OpError, Stamp, apply_on};
@@ -42,6 +43,9 @@ impl Space {
     /// made that up.
     pub fn received(mut ctx: BoardCtx, pages: Vec<(Named, String)>, files: Vec<Named>) -> Result<Space, Refusal> {
         let no = |why: String| Err(Refusal::Invalid(why));
+        if !is_safe(&ctx.board.id) {
+            return no("the board has no proper id".into());
+        }
         ctx.board.layout = Layout::default();
         let (mut ids, mut columns) = (BTreeSet::new(), BTreeSet::new());
         for card in ctx.board.columns.iter_mut().flat_map(|c| &mut c.cards).chain(ctx.archive.iter_mut().map(|a| &mut a.card)) {
@@ -60,8 +64,8 @@ impl Space {
             if sanitize_title(&named.name) != named.name || named.name.starts_with('.') && named.kind == Shelved::File {
                 return no(format!("“{}” can't be a name", named.name));
             }
-            if (named.kind == Shelved::Page) != text.is_some() || named.id.is_empty() {
-                return no(format!("“{}” has no id", named.name));
+            if (named.kind == Shelved::Page) != text.is_some() || !is_safe(&named.id) {
+                return no(format!("“{}” has no proper id", named.name));
             }
             if space.known(named.kind, &named.id).is_some() || !names.insert((named.kind, named.name.to_lowercase())) {
                 return no(format!("there are two called “{}”", named.name));

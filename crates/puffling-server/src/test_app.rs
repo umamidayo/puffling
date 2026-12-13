@@ -41,6 +41,10 @@ pub struct App {
     pub ended: Option<FromServer>,
     pub ready: bool,
     pub parted: usize,
+    /// How often one's own board wasn't the server's.
+    pub differed: usize,
+    /// Boards the server never heard of. They stay.
+    pub unknown: Vec<String>,
 }
 
 impl App {
@@ -117,13 +121,17 @@ impl App {
             }
             FromServer::Checksum { board, seq, sum } => {
                 let m = &self.boards[&board].mirror;
-                assert_eq!((m.seq, m.confirmed.checksum()), (seq, sum), "the boards differ");
+                if (m.seq, m.confirmed.checksum()) != (seq, sum) {
+                    self.differed += 1;
+                    return vec![ToServer::Fetch { board }];
+                }
             }
             FromServer::BoardGone { board, .. } => {
                 if let Some(c) = self.boards.get_mut(&board) {
                     c.gone = true;
                 }
             }
+            FromServer::UnknownBoard { board } => self.unknown.push(board),
             FromServer::Reply { number, said } => drop(self.replies.insert(number, said)),
             FromServer::Ready => {
                 self.ready = true;

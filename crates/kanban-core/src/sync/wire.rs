@@ -13,6 +13,8 @@ pub const MAX_CHANGE: usize = 20 << 20;
 pub const MAX_PAGE: usize = 5 << 20;
 /// Counting those in batches within a batch.
 pub const MAX_PARTS: usize = 1000;
+/// Batches within batches. What's stored couldn't be read back if it went much deeper.
+pub const MAX_DEPTH: usize = 8;
 
 /// How far a computer is with a board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,7 +121,10 @@ pub enum FromServer {
     News { board: String, numbered: Box<Numbered> },
     Answer { board: String, id: String, answer: Answer },
     Checksum { board: String, seq: u64, sum: String },
+    /// Someone deleted it.
     BoardGone { board: String, by: Option<String> },
+    /// The server never heard of it, as after going back to a backup from before it was made. One's own copy stays.
+    UnknownBoard { board: String },
     Reply { number: u64, said: Result<serde_json::Value, String> },
     /// All that was missed has been sent.
     Ready,

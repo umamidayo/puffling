@@ -128,6 +128,18 @@ fn a_failed_write_leaves_the_board_as_stored() {
 }
 
 #[test]
+fn a_change_isnt_decided_twice_when_the_first_answer_cant_be_read() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, mut m) = start(d.path());
+    let c = m.make(title("x"), Author::User, now()).unwrap();
+    s.take(&c);
+    let sum = s.boards.checksum(&s.db, "b").unwrap();
+    s.db.execute("UPDATE changes SET who = x'ff'", []).unwrap();
+    assert!(s.boards.take(&mut s.db, "b", c, "robin", now()).is_err());
+    assert_eq!(s.boards.checksum(&s.db, "b").unwrap(), sum);
+}
+
+#[test]
 fn a_computer_gets_what_it_missed() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, mut m) = start(d.path());
@@ -138,7 +150,7 @@ fn a_computer_gets_what_it_missed() {
     // Another change under the same number, or more than there are: an older copy of the server was put back.
     assert_eq!(since(&s.db, &have(2, Some("other"))).unwrap(), Missed::Whole { parted: true });
     assert_eq!(since(&s.db, &have(9, Some("other"))).unwrap(), Missed::Whole { parted: true });
-    assert_eq!(since(&s.db, &Have { board: "nope".into(), seq: 0, last: None }).unwrap(), Missed::Gone { by: None });
+    assert_eq!(since(&s.db, &Have { board: "nope".into(), seq: 0, last: None }).unwrap(), Missed::Unknown);
 }
 
 #[test]
@@ -178,7 +190,10 @@ fn a_deleted_board_comes_back_for_30_days() {
     assert!(s.take(&c).1);
     s.boards.delete(&s.db, "b", "sam", now()).unwrap();
     s.boards.trim(&mut s.db, now() + SignedDuration::from_hours(24 * 31)).unwrap();
-    assert!(s.boards.restore(&s.db, "b").is_err());
+    assert!(s.boards.restore(&s.db, "b").is_err() && deleted(&s.db).unwrap().is_empty());
+    // It's still known to be deleted, not just unknown.
+    assert_eq!(since(&s.db, &have(0, None)).unwrap(), Missed::Gone { by: Some("sam".into()) });
+    s.boards.trim(&mut s.db, now() + SignedDuration::from_hours(24 * 200)).unwrap();
     let left: u64 = s.db.query_row("SELECT count(*) FROM changes", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 0);
 }

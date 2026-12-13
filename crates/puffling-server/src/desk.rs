@@ -12,7 +12,7 @@ use kanban_core::sync::referee::Answer;
 use kanban_core::sync::wire::{Ask, FORMAT, FromServer, Have, MAX_CHANGE, MAX_PARTS, ToServer};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +32,8 @@ pub enum Letter {
     Closed { conn: Conn },
     /// Throws away what's too old.
     Trim,
+    /// Comes every few seconds.
+    Tick,
     Stop { done: oneshot::Sender<()> },
 }
 
@@ -50,15 +52,18 @@ pub struct Outbox {
 
 #[derive(Default)]
 pub struct Waiting {
-    bytes: AtomicUsize,
+    /// News, and whole boards.
+    news: AtomicUsize,
+    boards: AtomicUsize,
     pub cut: Notify,
 }
 
 impl Waiting {
+    fn of(&self, s: &Sent) -> &AtomicUsize {
+        if s.news { &self.news } else { &self.boards }
+    }
     pub fn done(&self, s: &Sent) {
-        if s.news {
-            self.bytes.fetch_sub(s.text.len(), Ordering::Relaxed);
-        }
+        self.of(s).fetch_sub(s.text.len(), Ordering::Relaxed);
     }
 }
 
@@ -75,11 +80,11 @@ impl Outbox {
     /// `false`: it's too far behind.
     fn post(&self, sent: Option<Sent>) -> bool {
         let Some(sent) = sent else { return false };
-        let len = if sent.news { sent.text.len() } else { 0 };
-        let before = self.waiting.bytes.fetch_add(len, Ordering::Relaxed);
+        let (news, len) = (sent.news, sent.text.len());
+        let before = self.waiting.of(&sent).fetch_add(len, Ordering::Relaxed);
         let _ = self.to.send(sent);
         // One message alone may be as large as it likes.
-        before == 0 || before + len <= MAX_WAITING
+        !news || before == 0 || before + len <= MAX_WAITING
     }
 }
 
@@ -96,6 +101,8 @@ fn pack(message: &FromServer, news: bool) -> Option<Sent> {
 struct Line {
     me: Me,
     to: Outbox,
+    /// Whole boards they asked for. Each is sent once the one before has gone out.
+    wants: BTreeSet<String>,
 }
 
 struct Room {
@@ -157,6 +164,11 @@ pub fn start(folder: &Path) -> Result<Desk, Error> {
 impl Room {
     fn read(&mut self, letter: Letter) -> Result<(), Error> {
         let now = Timestamp::now();
+        if matches!(letter, Letter::Said { .. } | Letter::Tick)
+            && let Some(address) = db::meta(&self.db, "moved_to")?
+        {
+            self.lines.drain().for_each(|(_, l)| l.to.send(&FromServer::Moved { address: address.clone() }));
+        }
         match letter {
             Letter::Open { first, to, done } => {
                 if let Some((me, key)) = self.greet(&first, &to, now)? {
@@ -174,7 +186,23 @@ impl Room {
                 }
             }
             Letter::Trim => self.boards.trim(&mut self.db, now)?,
-            Letter::Stop { .. } => {}
+            Letter::Tick | Letter::Stop { .. } => {}
+        }
+        self.send_wanted()
+    }
+
+    fn send_wanted(&mut self) -> Result<(), Error> {
+        let free = |l: &&mut Line| !l.wants.is_empty() && l.to.waiting.boards.load(Ordering::Relaxed) == 0;
+        let next: Vec<(Conn, String)> = self.lines.iter_mut().filter(|(_, l)| free(l)).filter_map(|(c, l)| Some((*c, l.wants.pop_first()?))).collect();
+        for (conn, board) in next {
+            if !boards::list(&self.db)?.contains(&board) {
+                continue;
+            }
+            // They ask when their board turned out to be another one, which can also be after a restore.
+            let whole = self.whole(&board, true)?;
+            if let Some(line) = self.lines.get(&conn) {
+                whole.iter().for_each(|m| line.to.send(m));
+            }
         }
         Ok(())
     }
@@ -219,9 +247,7 @@ impl Room {
         let have: HashMap<&str, &Have> = have.iter().map(|h| (h.board.as_str(), h)).collect();
         let live = boards::list(&self.db)?;
         for h in have.values().filter(|h| !live.contains(&h.board)) {
-            if let Missed::Gone { by } = boards::since(&self.db, h)? {
-                to.send(&FromServer::BoardGone { board: h.board.clone(), by });
-            }
+            to.send(&self.gone(h.board.clone())?);
         }
         for board in &live {
             // One broken board doesn't keep anyone from the others.
@@ -231,7 +257,7 @@ impl Room {
         }
         to.send(&FromServer::Ready);
         self.last += 1;
-        self.lines.insert(self.last, Line { me, to });
+        self.lines.insert(self.last, Line { me, to, wants: BTreeSet::new() });
         if joined {
             self.tell_team(now)?;
         }
@@ -257,6 +283,7 @@ impl Room {
                 }
             }
             Missed::Gone { by } => to.send(&FromServer::BoardGone { board: board.into(), by }),
+            Missed::Unknown => to.send(&FromServer::UnknownBoard { board: board.into() }),
         }
         Ok(())
     }
@@ -323,9 +350,8 @@ impl Room {
                 if !boards::list(&self.db)?.contains(&board) {
                     self.gone(board)?
                 } else {
-                    let whole = self.whole(&board, false)?;
-                    if let Some(line) = self.lines.get(&conn) {
-                        whole.iter().for_each(|m| line.to.send(m));
+                    if let Some(line) = self.lines.get_mut(&conn) {
+                        line.wants.insert(board);
                     }
                     return Ok(());
                 }
@@ -351,8 +377,10 @@ impl Room {
 
     fn gone(&self, board: String) -> Result<FromServer, Error> {
         let have = Have { board, seq: 0, last: None };
-        let by = if let Missed::Gone { by } = boards::since(&self.db, &have)? { by } else { None };
-        Ok(FromServer::BoardGone { board: have.board, by })
+        Ok(match boards::since(&self.db, &have)? {
+            Missed::Gone { by } => FromServer::BoardGone { board: have.board, by },
+            _ => FromServer::UnknownBoard { board: have.board },
+        })
     }
 
     /// `None`: the board isn't there.

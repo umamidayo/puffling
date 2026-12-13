@@ -8,6 +8,13 @@ pub fn new_id() -> String {
     nanoid::nanoid!(10, &ALPHABET)
 }
 
+/// Whether an id from someone else can be a folder or file name on any computer. No capitals: Windows doesn't tell
+/// them apart.
+pub fn is_safe(id: &str) -> bool {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+    !id.is_empty() && id.len() <= 64 && id.chars().all(plain) && crate::ops::docs::sanitize_title(id) == id
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -21,6 +21,7 @@ pub enum Missed {
     News(Vec<Numbered>),
     Whole { parted: bool },
     Gone { by: Option<String> },
+    Unknown,
 }
 
 pub struct Whole {
@@ -41,7 +42,7 @@ struct Book<'a> {
     board: &'a str,
 }
 
-/// When the database can't be read, storing the answer fails too, so nothing here has to say so.
+/// For undoing. Where the database can't be read, there's nothing to undo, or it's already undone.
 impl Records for Book<'_> {
     fn answer(&self, id: &str) -> Option<(String, Option<Answer>)> {
         let sql = "SELECT who, answer FROM changes WHERE board = ?1 AND id = ?2";
@@ -65,7 +66,7 @@ pub fn list(db: &Connection) -> Result<Vec<String>, Error> {
 }
 
 pub fn deleted(db: &Connection) -> Result<Vec<DeletedBoard>, Error> {
-    let mut q = db.prepare("SELECT id, deleted_name, deleted_at FROM boards WHERE ready AND deleted_at IS NOT NULL ORDER BY deleted_at DESC")?;
+    let mut q = db.prepare("SELECT id, deleted_name, deleted_at FROM boards WHERE deleted_at IS NOT NULL AND space <> '' ORDER BY deleted_at DESC")?;
     Ok(q.query_map([], |r| Ok(DeletedBoard { id: r.get(0)?, name: r.get(1)?, at: time(r.get(2)?) }))?.collect::<Result<_, _>>()?)
 }
 
@@ -88,9 +89,9 @@ fn after(db: &Connection, board: &str, seq: u64) -> Result<Option<Vec<Numbered>>
 
 /// What a computer needs to be where the board is now.
 pub fn since(db: &Connection, have: &Have) -> Result<Missed, Error> {
-    let sql = "SELECT seq, ready AND deleted_at IS NULL, deleted_by FROM boards WHERE id = ?1";
+    let sql = "SELECT seq, deleted_at IS NULL, deleted_by FROM boards WHERE id = ?1 AND ready";
     let row = db.query_row(sql, [&have.board], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?)));
-    let Some((seq, live, by)) = row.optional()? else { return Ok(Missed::Gone { by: None }) };
+    let Some((seq, live, by)) = row.optional()? else { return Ok(Missed::Unknown) };
     if !live {
         return Ok(Missed::Gone { by });
     }
@@ -140,15 +141,24 @@ impl Boards {
             return Ok(None);
         }
         let (id, undoes) = (change.id.clone(), change.undoes.clone());
-        let known: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM changes WHERE board = ?1 AND id = ?2)", [board, &id], |r| r.get(0))?;
-        let answer = self.load(db, board)?.take(change, who, now, &Book { db, board });
-        if known {
+        // Asked here as well, as an error must not look like a new change.
+        let sql = "SELECT who, answer FROM changes WHERE board = ?1 AND id = ?2";
+        let known = db.query_row(sql, [board, &id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).optional()?;
+        let mut answer = self.load(db, board)?.take(change, who, now, &Book { db, board });
+        if known.is_some() {
             return Ok(Some((answer, false)));
+        }
+        let mut text = serde_json::to_string(&answer)?;
+        if serde_json::from_str::<Answer>(&text).is_err() {
+            // Stored like this, the board could never be opened again.
+            self.loaded.remove(board);
+            answer = Answer::Refused(Refusal::Invalid("that change can't be stored".into()));
+            text = serde_json::to_string(&answer)?;
         }
         let seq = if let Answer::Done { numbered, .. } = &answer { Some(numbered.seq) } else { None };
         let mut store = || -> Result<(), Error> {
             let tx = db.transaction()?;
-            let row = params![board, id, who, seq, now.as_second(), undoes, serde_json::to_string(&answer)?];
+            let row = params![board, id, who, seq, now.as_second(), undoes, text];
             tx.execute("INSERT INTO changes VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", row)?;
             if let Some(seq) = seq {
                 tx.execute("UPDATE boards SET seq = ?2 WHERE id = ?1", params![board, seq])?;
@@ -188,9 +198,6 @@ impl Boards {
     /// Starts or goes on with a new board. Gives the ids of the pages it already has: an id stands for one text.
     pub fn start(&self, db: &Connection, ctx: BoardCtx, pages: Vec<Named>, files: Vec<Named>, who: &str, now: Timestamp) -> Result<Vec<String>, Error> {
         let id = ctx.board.id.clone();
-        if id.is_empty() || id.len() > 64 {
-            return no("the board has no proper id");
-        }
         let sql = "SELECT made_by = ?2 AND deleted_at IS NULL, ready FROM boards WHERE id = ?1";
         match db.query_row(sql, [&id, who], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?))).optional()? {
             Some((false, _)) => return no("there's already a board with that id"),
@@ -256,11 +263,12 @@ impl Boards {
     }
 
     pub fn restore(&self, db: &Connection, board: &str) -> Result<(), Error> {
-        let sql = "UPDATE boards SET deleted_at = NULL, deleted_by = NULL, deleted_name = NULL WHERE id = ?1 AND ready AND deleted_at IS NOT NULL";
+        let sql = "UPDATE boards SET deleted_at = NULL, deleted_by = NULL, deleted_name = NULL WHERE id = ?1 AND deleted_at IS NOT NULL AND space <> ''";
         if db.execute(sql, [board])? == 0 { no("that board can't be brought back") } else { Ok(()) }
     }
 
-    /// Throws away what's too old: answers, deleted boards, and boards that were never finished.
+    /// Throws away what's too old: answers, deleted boards, and boards that were never finished. Of a deleted one the
+    /// row stays, so that it's never taken for one the server doesn't know.
     pub fn trim(&mut self, db: &mut Connection, now: Timestamp) -> Result<(), Error> {
         self.trim_to(db, now, KEEP_ENTRIES as u64)
     }
@@ -268,13 +276,15 @@ impl Boards {
     fn trim_to(&mut self, db: &mut Connection, now: Timestamp, entries: u64) -> Result<(), Error> {
         let before = |days: i64| (now - SignedDuration::from_hours(24 * days)).as_second();
         let tx = db.transaction()?;
-        for table in ["changes WHERE board", "board_pages WHERE board", "boards WHERE id"] {
-            let sql = format!("DELETE FROM {table} IN (SELECT id FROM boards WHERE deleted_at < ?1 OR NOT ready AND made_at < ?2)");
+        for table in ["changes", "board_pages"] {
+            let sql = format!("DELETE FROM {table} WHERE board IN (SELECT id FROM boards WHERE deleted_at < ?1 OR NOT ready AND made_at < ?2)");
             tx.execute(&sql, [before(DELETED_DAYS), before(1)])?;
         }
+        tx.execute("UPDATE boards SET space = '' WHERE deleted_at < ?1", [before(DELETED_DAYS)])?;
+        tx.execute("DELETE FROM boards WHERE NOT ready AND made_at < ?1", [before(1)])?;
         tx.commit()?;
         let boards: HashMap<String, u64> = {
-            let mut q = db.prepare("SELECT id, seq FROM boards WHERE ready")?;
+            let mut q = db.prepare("SELECT id, seq FROM boards WHERE ready AND space <> ''")?;
             q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
         };
         self.loaded.retain(|id, _| boards.contains_key(id));

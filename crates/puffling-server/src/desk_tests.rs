@@ -282,6 +282,92 @@ fn a_restored_server_gets_todays_changes_back() {
     assert_eq!(robin.app.waiting() + sam.app.waiting(), 0);
 }
 
+/// The numbers and the last id can be the same again after a restore, with another change before it.
+#[test]
+fn a_difference_under_the_same_last_number_is_found() {
+    let (d, old) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (desk, mut robin, mut sam) = two(d.path());
+    let code = robin.invite();
+    let mut kim = join(&desk, &code, "Kim");
+    db::copy(&db::open(d.path()).unwrap(), &old.path().join("puffling.db")).unwrap();
+    let card = |t: &str| Op::AddCard { column_id: "done".into(), index: 0, card: kanban_core::model::Card::new(t, Timestamp::now()) };
+    say(&desk, Letter::Closed { conn: kim.conn });
+    kim.app.make("b", card("kim")).unwrap();
+    sam.make(card("sam"));
+    robin.make(card("robin"));
+    sam.read();
+    stop(&desk);
+    let desk = start(old.path()).unwrap();
+    let mut kim = again(&desk, kim);
+    let mut robin = again(&desk, robin);
+    let mut sam = again(&desk, sam);
+    for pal in [&mut kim, &mut robin, &mut sam] {
+        pal.read();
+        assert_eq!(pal.app.boards["b"].mirror.shown.ctx.board.columns[1].cards.len(), 3);
+    }
+}
+
+#[test]
+fn a_board_the_server_never_had_is_not_a_deleted_one() {
+    let (d, old) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (desk, mut robin, sam) = two(d.path());
+    db::copy(&db::open(d.path()).unwrap(), &old.path().join("puffling.db")).unwrap();
+    robin.share(board("c"));
+    stop(&desk);
+    let desk = start(old.path()).unwrap();
+    let mut robin = again(&desk, robin);
+    assert!(!robin.app.boards["c"].gone && robin.app.unknown == ["c"]);
+    let m = robin.app.make("c", Op::RenameBoard { name: "x".into() }).unwrap();
+    robin.say(m);
+    robin.read();
+    assert!(!robin.app.boards["c"].gone);
+    drop(sam);
+}
+
+#[test]
+fn once_moved_nothing_more_counts_here() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, mut robin, mut sam) = two(d.path());
+    let there = "https://new.example";
+    let db = db::open(d.path()).unwrap();
+    db::set_meta(&db, "moved_to", Some(there)).unwrap();
+    let m = sam.app.make("b", title("too late")).unwrap();
+    sam.say(m);
+    assert!(sam.over() && robin.over());
+    for pal in [&robin, &sam] {
+        assert_eq!(pal.app.ended, Some(FromServer::Moved { address: there.into() }));
+    }
+    assert_eq!(sam.app.waiting(), 1);
+    // Someone who only listens hears it too.
+    db::set_meta(&db, "moved_to", None).unwrap();
+    let mut sam = again(&desk, sam);
+    db::set_meta(&db, "moved_to", Some(there)).unwrap();
+    say(&desk, Letter::Tick);
+    assert!(sam.over());
+}
+
+#[test]
+fn asking_for_boards_without_reading_doesnt_fill_memory() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, mut robin, mut sam) = two(d.path());
+    robin.make(Op::WriteDoc { title: "Long".into(), text: Some("x".repeat(300_000)) });
+    sam.read();
+    for _ in 0..20 {
+        sam.say(ToServer::Fetch { board: "b".into() });
+    }
+    settle(&desk);
+    let mut queued = 0;
+    while let Ok(s) = sam.from.try_recv() {
+        queued += s.text.len();
+        sam.waiting.done(&s);
+    }
+    assert!(queued < 700_000, "{queued}");
+    // The last request still gets its board.
+    settle(&desk);
+    settle(&desk);
+    assert!(sam.from.try_recv().is_ok());
+}
+
 #[test]
 fn a_computer_that_stops_reading_is_cut_off() {
     let d = tempfile::tempdir().unwrap();
@@ -291,7 +377,7 @@ fn a_computer_that_stops_reading_is_cut_off() {
         robin.make(long(i));
     }
     assert!(sam.from.is_closed() && robin.app.waiting() == 0);
-    assert!(sam.waiting.bytes.load(Ordering::Relaxed) <= MAX_WAITING + 200_000);
+    assert!(sam.waiting.news.load(Ordering::Relaxed) <= MAX_WAITING + 200_000);
 }
 
 #[test]

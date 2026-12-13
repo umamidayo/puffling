@@ -25,6 +25,7 @@ const FIRST_WITHIN: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// Without a sign of life, or while one message can't be handed over.
 const PATIENCE: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(300) };
+const TICK: Duration = Duration::from_secs(5);
 const A_SECOND: u32 = 50;
 const JOINS_A_MINUTE: usize = 10;
 
@@ -39,6 +40,8 @@ struct Gate {
 struct Net {
     desk: Desk,
     gates: Arc<Mutex<HashMap<IpAddr, Gate>>>,
+    /// The same for all addresses together.
+    greeting: Arc<Semaphore>,
 }
 
 impl Net {
@@ -66,8 +69,20 @@ pub async fn serve(listener: TcpListener, desk: Desk) -> std::io::Result<()> {
         .route("/", get("Puffling server"))
         .route("/join/{code}", get(join_page))
         .route("/live", get(live))
-        .with_state(Net { desk, gates: Arc::default() });
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
+        .with_state(Net { desk: desk.clone(), gates: Arc::default(), greeting: Arc::new(Semaphore::new(16)) });
+    let tick = async {
+        let mut every = interval(TICK);
+        loop {
+            every.tick().await;
+            if !desk.send(Letter::Tick).await {
+                return Ok(());
+            }
+        }
+    };
+    tokio::select! {
+        end = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).into_future() => end,
+        end = tick => end,
+    }
 }
 
 async fn join_page() -> impl IntoResponse {
@@ -96,12 +111,9 @@ async fn live(State(net): State<Net>, ConnectInfo(peer): ConnectInfo<SocketAddr>
 async fn talk(net: Net, ip: IpAddr, socket: WebSocket) {
     let (sink, mut stream) = socket.split();
     let greeting = net.gate(ip, |g| g.greeting.clone());
-    let Ok(permit) = greeting.acquire_owned().await else { return };
-    let Ok(Some((first, size))) = timeout(FIRST_WITHIN, next(&mut stream)).await else { return };
-    drop(permit);
-    if size > MAX_FIRST {
-        return;
-    }
+    let (Ok(a), Ok(b)) = (greeting.acquire_owned().await, net.greeting.clone().acquire_owned().await) else { return };
+    let Ok(Some((first, _))) = timeout(FIRST_WITHIN, next(&mut stream, MAX_FIRST)).await else { return };
+    drop((a, b));
     let (to, from, waiting) = outbox();
     if matches!(first, ToServer::Join { .. }) && !net.may_join(ip) {
         to.send(&FromServer::CantJoin { why: "too many tries; wait a minute".into() });
@@ -120,7 +132,7 @@ async fn talk(net: Net, ip: IpAddr, socket: WebSocket) {
     };
     let read = async {
         let mut free = Instant::now();
-        while let Ok(Some((what, size))) = timeout(PATIENCE, next(&mut stream)).await {
+        while let Ok(Some((what, size))) = timeout(PATIENCE, next(&mut stream, MAX_MESSAGE)).await {
             // Too fast: the rest waits on their side.
             let cost = if matches!(what, ToServer::Fetch { .. }) { A_SECOND } else { 1 };
             let now = Instant::now();
@@ -139,9 +151,11 @@ async fn talk(net: Net, ip: IpAddr, socket: WebSocket) {
 }
 
 /// `None`: it's over, or they sent something that makes no sense.
-async fn next(stream: &mut SplitStream<WebSocket>) -> Option<(ToServer, usize)> {
+/// Too long is refused before it's parsed, which can take many times its size in memory.
+async fn next(stream: &mut SplitStream<WebSocket>, max: usize) -> Option<(ToServer, usize)> {
     loop {
         match stream.next().await?.ok()? {
+            Message::Text(t) if t.len() > max => return None,
             Message::Text(t) => return Some((serde_json::from_str(&t).ok()?, t.len())),
             Message::Ping(_) | Message::Pong(_) => {}
             Message::Binary(_) | Message::Close(_) => return None,

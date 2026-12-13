@@ -146,6 +146,7 @@ async fn three_people_through_a_bad_network() {
     let mut done = Vec::new();
     for t in tasks {
         let app = t.await.unwrap().app;
+        assert_eq!(app.differed, 0);
         // Everyone is told about each of their changes exactly once.
         let mut told: Vec<&String> = app.answered.iter().map(|(id, _)| id).collect();
         told.sort();
