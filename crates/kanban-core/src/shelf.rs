@@ -150,7 +150,9 @@ mod tests {
     use crate::ops::test_util::{ctx_with_docs, now};
     use crate::ops::{Op, Stamp, apply_on};
 
+    // A folder is only used by the app, and there capitals make no difference.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs a file system that ignores capitals")]
     fn both_shelves_behave_alike() {
         let (mut a, mut b) = (ctx_with_docs(), ctx_with_docs());
         b.board = a.board.clone();
