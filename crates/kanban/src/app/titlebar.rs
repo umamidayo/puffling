@@ -39,6 +39,13 @@ pub fn task(msg: Msg) -> Task<Message> {
     }
 }
 
+/// Restores the window and brings it to the front. Only works when Windows allows it, such as right
+/// after a click on the app's notification; otherwise Windows flashes the taskbar button.
+/// Not iced's `gain_focus`: it fakes a key press first, which uses up that permission.
+pub fn bring_to_front() -> Task<Message> {
+    window::latest().and_then(|id| window::minimize(id, false).chain(window::run(id, |w| native::to_front(w)).discard()))
+}
+
 /// What part of the window a point is, as Windows' `WM_NCHITTEST` asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
@@ -115,18 +122,31 @@ mod native {
         unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
     }
 
+    fn hwnd(w: &dyn iced::window::Window) -> Option<HWND> {
+        match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        }
+    }
+
     /// Runs on the window's own thread (iced's `window::run`), as subclassing requires.
     pub fn install(w: &dyn iced::window::Window) -> bool {
-        let Ok(handle) = w.window_handle() else { return false };
-        let RawWindowHandle::Win32(h) = handle.as_raw() else { return false };
         // SAFETY: the handle is our live window; the subclass proc lives for the program.
-        unsafe { SetWindowSubclass(h.hwnd.get(), Some(subclass), 1, 0) != 0 }
+        hwnd(w).is_some_and(|h| unsafe { SetWindowSubclass(h, Some(subclass), 1, 0) != 0 })
+    }
+
+    pub fn to_front(w: &dyn iced::window::Window) -> bool {
+        // SAFETY: the handle is our live window.
+        hwnd(w).is_some_and(|h| unsafe { SetForegroundWindow(h) != 0 })
     }
 }
 
 #[cfg(not(windows))]
 mod native {
     pub fn install(_: &dyn iced::window::Window) -> bool {
+        false
+    }
+    pub fn to_front(_: &dyn iced::window::Window) -> bool {
         false
     }
 }

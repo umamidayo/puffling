@@ -379,7 +379,7 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
 }
 
 fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
-    let path = text(app.store.data_dir().display().to_string()).size(ts(12.0)).font(theme::MONO).color(SOFT);
+    let path = text(app.store.data_dir().display().to_string()).size(ts(12.0)).font(theme::MONO).color(SOFT).wrapping(text::Wrapping::WordOrGlyph);
     let mut buttons = row![button(text("Change…").size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, false)).on_press(msg(Msg::ChangeFolder))].spacing(6);
     if app.prefs.data_folder.is_some() {
         buttons = buttons.push(button(text("Use default").size(ts(12.0))).padding([4, 12]).style(theme::chip(tok().accent, false)).on_press(msg(Msg::ResetFolder)));

@@ -1,10 +1,10 @@
 //! What deserves a sound or a Windows notification. Handling a message only queues them;
 //! `flush_alerts` then plays at most one sound and shows the notifications.
-use super::{App, BoardTab, Editing, Message, Modal, blocking};
+use super::{App, BoardTab, Editing, Message, Modal, blocking, titlebar};
 use crate::prefs::{Prefs, SoundEvent};
 use crate::sound;
 use crate::winnotify::{self, Note, Target};
-use iced::{Task, window};
+use iced::Task;
 use jiff::civil::{Date, DateTime};
 use kanban_core::model::{Author, Board};
 use kanban_core::ops::Op;
@@ -318,14 +318,7 @@ impl App {
             Msg::Focus(on) => self.alerts.focused = on,
             Msg::Clicked(target) => {
                 self.open_target(target);
-                // Windows may refuse to bring the app forward; then its taskbar button flashes.
-                return window::latest().and_then(|id| {
-                    Task::batch([
-                        window::minimize(id, false),
-                        window::gain_focus(id),
-                        window::request_user_attention(id, Some(window::UserAttention::Informational)),
-                    ])
-                });
+                return titlebar::bring_to_front();
             }
         }
         Task::none()
