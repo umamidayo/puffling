@@ -311,7 +311,7 @@ impl App {
         };
         let due = [(DueFilter::Overdue, "Overdue", "red"), (DueFilter::Next7Days, "Next 7 days", "yellow"), (DueFilter::NoDate, "No date", "slate")]
             .map(|(d, label, c)| Strip::new(label, Badge::new("calendar", resolve(c)), p(F::Due(d))).on(f.due == Some(d)));
-        let mut more = vec![item("Touched by Claude", "sparkles", Message::Filter(F::Claude)).on(f.touched_by_claude)];
+        let mut more = vec![item("Touched by AI", "sparkles", Message::Filter(F::Claude)).on(f.touched_by_claude)];
         let mut clear = item("Clear all", "x", Message::Filter(F::Clear));
         if filter_bar::active_count(f) == 0 {
             clear.press = None;

@@ -22,7 +22,6 @@ const OPEN_H: f32 = 56.0;
 pub const ROW_GAP: f32 = 3.0;
 const PAD: f32 = 5.0;
 const BADGE: f32 = 34.0;
-const CONNECTED: &str = "Claude connected";
 
 /// What a board's row shows besides its name.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,12 +44,6 @@ impl Glance {
         };
         Glance { icon: b.icon.clone(), color: b.color().into(), note, spread: b.columns.iter().map(|c| (c.color.clone(), c.cards.len())).collect() }
     }
-}
-
-/// The Claude row: connected when a Claude app used the server in the last 15 minutes.
-/// shortcut: re-evaluated on redraw, so it can stay "connected" a while past 15 min on an idle window.
-pub fn claude_pill_label(s: &crate::mcp::status::McpStatus, now: jiff::Timestamp) -> &'static str {
-    if crate::mcp::status::connected_recently(s, now).is_some() { CONNECTED } else { "Connect Claude" }
 }
 
 /// A round badge and, unless the panel is a strip, words beside it.
@@ -182,10 +175,7 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
     });
     let list: Element<'_, Message> = if strip { container(list).height(Fill).clip(true).into() } else { scroll(scrollable(list).auto_scroll(true).height(Fill)) };
 
-    let label = claude_pill_label(&app.mcp_status, jiff::Timestamp::now());
-    let on = label == CONNECTED;
-    let claude = badge_row(glyph("sparkles"), if on { tok().accent } else { tok().muted }, on, words(label), 42.0).on_press_maybe(press(Message::OpenConnect));
     let prefs = badge_row(glyph("sliders-horizontal"), tok().muted, false, words("Preferences"), 42.0).on_press_maybe(press(Message::OpenPrefs));
-    let body = column![list, claude, prefs].spacing(2).padding([0.0, PAD]);
+    let body = column![list, prefs].spacing(2).padding([0.0, PAD]);
     column![Space::new().height(6), head(app, Which::Boards, "layout-grid", "Boards", strip, None), Space::new().height(4), body].padding(Padding::ZERO.bottom(8)).into()
 }

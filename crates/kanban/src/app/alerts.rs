@@ -163,7 +163,7 @@ pub fn event_name(e: SoundEvent) -> &'static str {
     match e {
         SoundEvent::Moved => "Card moved",
         SoundEvent::Done => "Card reaches the last column",
-        SoundEvent::Claude => "Claude changed something",
+        SoundEvent::Claude => "AI changed something",
         SoundEvent::Notification => "Notification arrived",
     }
 }
@@ -266,7 +266,7 @@ impl App {
             }
             self.alerts.notes.push(Note {
                 tag: format!("claude-{board}"),
-                title: format!("Claude: {}", newest.text),
+                title: format!("AI: {}", newest.text),
                 body,
                 target: Some(Target { board: board.into(), card: None }),
                 quietly: running.is_some(),
@@ -615,7 +615,7 @@ mod tests {
         app.claude_changed(&id, now);
         let n = notes(&mut app);
         assert_eq!(n.len(), 1);
-        assert!(n[0].title.starts_with("Claude: ") && n[0].title.contains('c'), "{}", n[0].title);
+        assert!(n[0].title.starts_with("AI: ") && n[0].title.contains('c'), "{}", n[0].title);
         assert!(n[0].body.contains("My board") && n[0].body.contains("and 2 more"), "{}", n[0].body);
         assert!(!n[0].quietly);
         assert_eq!(std::mem::take(&mut app.alerts.cues), [SoundEvent::Claude]);

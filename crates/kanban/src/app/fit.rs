@@ -437,7 +437,7 @@ mod tests {
         let _ = app.update(Message::SearchChanged("zzz".into()));
         shot(&mut app, "no-matches");
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
-        for m in [Message::OpenSettings, Message::OpenConnect, Message::OpenPrefs] {
+        for m in [Message::OpenSettings, Message::OpenPrefs] {
             let name = format!("{m:?}");
             let _ = app.update(m);
             shot(&mut app, &name);
@@ -446,6 +446,8 @@ mod tests {
         let _ = app.update(Message::OpenPrefs);
         let _ = app.update(Message::Prefs(preferences::Msg::Tab(preferences::Tab::Sounds)));
         shot(&mut app, "sounds");
+        let _ = app.update(Message::Prefs(preferences::Msg::Tab(preferences::Tab::Ai)));
+        shot(&mut app, "connect");
         app.modal = Modal::None;
         let _ = app.update(Message::OpenPicker(crate::app::PickTarget::Column(board(&app).columns[0].id.clone())));
         shot(&mut app, "icon");

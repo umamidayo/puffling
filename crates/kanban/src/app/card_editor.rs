@@ -717,9 +717,9 @@ fn typing_box<'a>(t: &'a Typing, empty: &'a str, size: f32) -> Element<'a, Messa
         .max_height(ts(260.0))
         .style(typed_style);
     let conflict = t.theirs.as_ref().map(|theirs| {
-        let words = if theirs.is_some() { "Claude changed this meanwhile." } else { "Claude removed this meanwhile." };
+        let words = if theirs.is_some() { "The AI changed this meanwhile." } else { "The AI removed this meanwhile." };
         let words = text(words).size(ts(12.0)).color(resolve("yellow"));
-        row![words, small("Show Claude's version", Some(card_msg(Msg::ShowTheirs))), quiet_button("Keep mine", card_msg(Msg::KeepMine))].spacing(8).align_y(Alignment::Center).wrap()
+        row![words, small("Show the AI's version", Some(card_msg(Msg::ShowTheirs))), quiet_button("Keep mine", card_msg(Msg::KeepMine))].spacing(8).align_y(Alignment::Center).wrap()
     });
     let tools = (t.piece == Piece::Comment).then(|| {
         row![
@@ -839,7 +839,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
 
     let mut comments = column![(!card.comments.is_empty()).then(|| container(heading("Comments")).padding(inset))].spacing(8);
     for c in &card.comments {
-        let who = if c.author == Author::User { "You" } else { "Claude" };
+        let who = if c.author == Author::User { "You" } else { "AI" };
         let words = column![text(format!("{who}, {}", ago(c.at))).size(ts(11.0)).color(SOFT), comment_view(s, &c.id, &c.text)].spacing(2);
         let bubble = container(words).padding([ts(7.0), ts(12.0)]).style(|_| container::Style {
             background: Some(mix(tok().dialog, tok().strip, 0.6).into()),

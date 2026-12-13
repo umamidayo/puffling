@@ -281,7 +281,7 @@ fn ids(settings: &kanban_core::model::Settings, kind: EntryKind, keys: &[String]
 
 #[tool_router(router = tools_router, vis = "pub(super)")]
 impl Server {
-    #[tool(description = "List the boards Claude can see, as [{id, name}].")]
+    #[tool(description = "List the boards you can see, as [{id, name}].")]
     async fn list_boards(&self) -> ToolResult {
         let hidden = self.hidden()?;
         let boards = self.store.list_boards().map_err(|e| e.to_string())?;
@@ -486,7 +486,7 @@ impl Server {
         done(&self.exec(&id, Op::MoveCard { card_id, to_column, to_index })?, serde_json::json!({}))
     }
 
-    #[tool(description = "Comment on a card as Claude.")]
+    #[tool(description = "Comment on a card. It is shown as written by AI.")]
     async fn add_comment(&self, Parameters(a): Parameters<CommentArg>) -> ToolResult {
         let (id, ctx) = self.board(&a.board)?;
         let card_id = resolve::card(&ctx.board, &a.card)?;
@@ -877,7 +877,7 @@ mod t5_tests {
         let c = test_client(d.path()).await;
         call(&c, "create_card", json!({"board": "Work", "column": col, "title": "keep"})).await.unwrap();
         let e = call(&c, "delete_card", json!({"board": "Work", "card": "keep"})).await.unwrap_err();
-        assert!(e.contains("Connect Claude"), "{e}");
+        assert!(e.contains("Preferences"), "{e}");
         assert_eq!(board(d.path(), &id).columns[0].cards.len(), 1);
         full(d.path());
         call(&c, "delete_card", json!({"board": "Work", "card": "keep"})).await.unwrap();

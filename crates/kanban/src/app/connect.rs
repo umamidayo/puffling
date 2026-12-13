@@ -1,20 +1,25 @@
-//! The Connect Claude window: connection status, setup for each Claude app, and Claude's access.
+//! Preferences → AI: connection status, setup for each app, and what the AI may do.
 use super::{App, Message};
-use crate::mcp::{connect as setup, status};
+use crate::mcp::{connect::{self as setup, Client}, status};
 use crate::prefs::Level;
 use crate::theme::{self, tok, SEMIBOLD, SOFT, resolve, ts};
-use crate::widgets::controls::{Place, action, grid, round_in, switcher, tile};
-use crate::widgets::scroll::scroll;
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use crate::widgets::controls::{Place, action, grid, switcher, tile};
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Fill, Task};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
-    #[default]
-    Desktop,
-    Code,
+    /// Set up with one click.
+    App(Client),
+    ClaudeCode,
     Other,
+}
+
+impl Default for Tab {
+    fn default() -> Self {
+        Tab::App(Client::default())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -36,33 +41,26 @@ pub enum Msg {
     Tested(Result<usize, String>),
     Level(Level),
     ToggleBoard(String),
-    Close,
 }
 
 fn msg(m: Msg) -> Message {
     Message::Connect(m)
 }
 
-/// The running exe, as Claude must launch it.
+/// The running exe, as an AI app must launch it.
 pub fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kanban.exe"))
 }
 
 pub fn claude_code_command(exe: &Path) -> String {
-    format!("claude mcp add kanban --scope user -- \"{}\" mcp", exe.display())
+    format!("claude mcp add {} --scope user -- \"{}\" mcp", setup::NAME, exe.display())
 }
 
-/// `%APPDATA%` and `%LOCALAPPDATA%`, where Claude Desktop keeps its config.
-pub fn claude_dirs() -> (PathBuf, PathBuf) {
-    let var = |k| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
-    (var("APPDATA"), var("LOCALAPPDATA"))
-}
-
-/// Spawn `kanban mcp` and list its tools, as a Claude app would.
+/// Spawn `kanban mcp` and list its tools, as an AI app would.
 async fn test_connection(exe: PathBuf, dir: PathBuf) -> Result<usize, String> {
     use rmcp::ServiceExt;
     let mut cmd = tokio::process::Command::new(exe);
-    // The test isn't a Claude app: it mustn't make the pill say "Claude connected".
+    // The test isn't an AI app: it mustn't count as connected.
     cmd.arg("mcp").env("KANBAN_DATA_DIR", dir).env(crate::mcp::NO_HEARTBEAT, "1");
     let child = rmcp::transport::TokioChildProcess::new(cmd).map_err(|e| e.to_string())?;
     let client = ().serve(child).await.map_err(|e| e.to_string())?;
@@ -73,28 +71,20 @@ async fn test_connection(exe: PathBuf, dir: PathBuf) -> Result<usize, String> {
 
 impl App {
     pub(super) fn connect_msg(&mut self, m: Msg) -> Task<Message> {
-        let super::Modal::Connect(s) = &mut self.modal else { return Task::none() };
+        let super::Modal::Preferences(super::preferences::State { ai: s, .. }) = &mut self.modal else { return Task::none() };
         match m {
-            Msg::Tab(t) => s.tab = t,
+            Msg::Tab(t) => {
+                s.tab = t;
+                s.setup = None;
+            }
             Msg::SetUp => {
-                let (roam, _) = &self.claude_dirs;
-                let configs = setup::desktop_configs(&self.claude_dirs.0, &self.claude_dirs.1);
+                let Tab::App(client) = s.tab else { return Task::none() };
+                let (name, configs) = (client.name(), client.configs(&self.ai_dirs));
                 s.setup = Some(if configs.is_empty() {
-                    Err("Claude Desktop isn't installed for this user. Use the JSON below if it lives elsewhere.".into())
+                    Err(format!("{name} isn't installed for this user. Use the text below if it lives elsewhere."))
                 } else {
-                    let (mut done, mut failed) = (Vec::new(), Vec::new());
-                    for c in &configs {
-                        let which = if c.starts_with(roam) { "standard" } else { "Microsoft Store" };
-                        match setup::install(c, &exe()) {
-                            Ok(()) => done.push(which),
-                            Err(e) => failed.push(format!("{which}: {e}")),
-                        }
-                    }
-                    if failed.is_empty() {
-                        Ok(format!("Set up {} Claude Desktop. Restart Claude Desktop to connect.", done.join(" and ")))
-                    } else {
-                        Err(failed.join("\n"))
-                    }
+                    let failed: Vec<String> = configs.iter().filter_map(|c| setup::install(c, client, &exe()).err().map(|e| format!("{}: {e}", c.display()))).collect();
+                    if failed.is_empty() { Ok(format!("{name} is set up. Restart {name} to connect.")) } else { Err(failed.join("\n")) }
                 });
                 if matches!(s.setup, Some(Err(_))) {
                     crate::widgets::fx::failed();
@@ -125,13 +115,12 @@ impl App {
                 }
                 self.save_prefs();
             }
-            Msg::Close => self.close_modal(),
         }
         Task::none()
     }
 }
 
-fn copy_row<'a>(label: &'a str, value: String) -> Element<'a, Message> {
+fn copy_row<'a>(label: impl text::IntoFragment<'a>, value: String) -> Element<'a, Message> {
     column![
         text(label).size(ts(12.0)).color(SOFT),
         row![
@@ -155,36 +144,30 @@ fn outcome<'a>(r: &'a Option<Result<String, String>>) -> Element<'a, Message> {
 
 pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let exe = exe();
-    let head = row![
-        text("Connect Claude").size(ts(16.0)).font(SEMIBOLD).width(Fill),
-        round_in("x", ("Close", "Esc"), SOFT, 30.0, Some(msg(Msg::Close))),
-    ]
-    .align_y(Alignment::Center);
-
     let line = match status::connected_recently(&app.mcp_status, jiff::Timestamp::now()) {
         Some(c) => format!("Connected: {}, last request {}", c.name, super::card_editor::ago(c.last_seen)),
-        None => "Not connected yet".into(),
+        None => "Not connected yet. Any AI app that supports MCP works.".into(),
     };
     let test_btn = action("plug-zap", if s.testing { "Testing…" } else { "Test connection" })
         .on_press_maybe((!s.testing).then(|| msg(Msg::Test)));
     let status_row = column![row![text(line).size(ts(13.0)).width(Fill), test_btn].align_y(Alignment::Center), outcome(&s.test)].spacing(4);
 
     let place = |t: Tab, icon, name: &str| Place { icon, name: name.into(), on: s.tab == t, press: msg(Msg::Tab(t)) };
-    let tabs = switcher(vec![place(Tab::Desktop, "monitor", "Claude Desktop"), place(Tab::Code, "square-terminal", "Claude Code"), place(Tab::Other, "plug", "Other apps")]);
+    let tabs = switcher(vec![place(Tab::App(Client::Claude), "message-circle", "Claude"), place(Tab::ClaudeCode, "square-terminal", "Claude Code"), place(Tab::App(Client::Cursor), "mouse-pointer-2", "Cursor"), place(Tab::App(Client::VsCode), "code-xml", "VS Code"), place(Tab::Other, "plug", "Other apps")]);
     let body: Element<'_, Message> = match s.tab {
-        Tab::Desktop => column![
+        Tab::App(client) => column![
             row![
                 action("wand-sparkles", "Set it up for me").main().on_press(msg(Msg::SetUp)),
-                text("Adds Puffling to Claude Desktop's config. Your other servers are kept, and a .bak copy is saved first.").size(ts(12.0)).color(SOFT),
+                text(format!("Adds Puffling to {}. Your other servers are kept, and a .bak copy is saved first.", if client == Client::VsCode { "GitHub Copilot in VS Code (a recent version)" } else { client.name() })).size(ts(12.0)).color(SOFT),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
             outcome(&s.setup),
-            copy_row("Or add this to claude_desktop_config.json yourself", setup::snippet(&exe)),
+            copy_row(format!("Or add this to {} yourself", client.file()), client.snippet(&exe)),
         ]
         .spacing(10)
         .into(),
-        Tab::Code => column![
+        Tab::ClaudeCode => column![
             copy_row("Run this in a terminal", claude_code_command(&exe)),
             copy_row("Then check it's listed", "claude mcp list".into()),
         ]
@@ -193,7 +176,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         Tab::Other => column![
             copy_row("Command", exe.display().to_string()),
             copy_row("Argument", "mcp".into()),
-            copy_row("Or as JSON", setup::snippet(&exe)),
+            copy_row("Or as JSON", Client::Claude.snippet(&exe)),
         ]
         .spacing(10)
         .into(),
@@ -211,36 +194,33 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         .collect();
     let boards = grid(tiles, if app.size.width < 560.0 * ts(1.0) { 1 } else { 2 }, 10.0);
     let access = column![
-        text("Claude's access").size(ts(14.0)).font(SEMIBOLD),
+        text("What the AI may do").size(ts(14.0)).font(SEMIBOLD),
         levels,
-        text("Boards Claude can see").size(ts(12.0)).color(SOFT),
+        text("Boards it can see").size(ts(12.0)).color(SOFT),
         boards,
     ]
     .spacing(8);
 
-    let content = column![head, status_row, tabs, body, access].spacing(16).padding([18, 22]);
-    container(scroll(scrollable(content).auto_scroll(true))).width(680).into()
+    column![status_row, tabs, body, access].spacing(16).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::tests::test_app;
-    use crate::app::{App, Message};
-    use crate::mcp::status::{McpStatus, record, load};
+    use crate::app::{App, Message, preferences};
     use crate::prefs::{Level, Prefs};
-    use jiff::{SignedDuration, Timestamp};
 
     fn open(app: &mut App) {
-        let _ = app.update(Message::OpenConnect);
-        assert!(matches!(app.modal, crate::app::Modal::Connect(_)));
+        let _ = app.update(Message::OpenPrefs);
+        let _ = app.update(Message::Prefs(preferences::Msg::Tab(preferences::Tab::Ai)));
     }
     fn send(app: &mut App, m: Msg) {
         let _ = app.update(Message::Connect(m));
     }
     fn result(app: &App) -> Result<String, String> {
-        let crate::app::Modal::Connect(s) = &app.modal else { panic!("closed") };
-        s.setup.clone().expect("a result")
+        let crate::app::Modal::Preferences(s) = &app.modal else { panic!("closed") };
+        s.ai.setup.clone().expect("a result")
     }
 
     #[test]
@@ -270,42 +250,27 @@ mod tests {
         std::fs::create_dir(roam.path().join("Claude")).unwrap();
         let store = local.path().join("Packages/Claude_x1/LocalCache/Roaming/Claude");
         std::fs::create_dir_all(&store).unwrap();
-        app.claude_dirs = (roam.path().to_path_buf(), local.path().to_path_buf());
+        app.ai_dirs = crate::mcp::connect::Dirs { roaming: roam.path().into(), local: local.path().into(), home: roam.path().into() };
         open(&mut app);
         send(&mut app, Msg::SetUp);
         let text = result(&app).unwrap();
-        assert!(text.contains("standard") && text.contains("Microsoft Store") && text.contains("Restart"), "{text}");
+        assert!(text.contains("Restart Claude Desktop"), "{text}");
         for f in [roam.path().join("Claude/claude_desktop_config.json"), store.join("claude_desktop_config.json")] {
             let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap();
-            assert_eq!(v["mcpServers"]["kanban"]["args"], serde_json::json!(["mcp"]));
+            assert_eq!(v["mcpServers"]["puffling"]["args"], serde_json::json!(["mcp"]));
         }
     }
 
     #[test]
-    fn set_up_without_claude_says_so() {
+    fn set_up_without_the_app_says_so() {
         let (_d, mut app) = test_app();
         let (roam, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        app.claude_dirs = (roam.path().to_path_buf(), local.path().to_path_buf());
+        app.ai_dirs = crate::mcp::connect::Dirs { roaming: roam.path().into(), local: local.path().into(), home: roam.path().into() };
         open(&mut app);
         send(&mut app, Msg::SetUp);
-        assert!(result(&app).unwrap_err().contains("isn't installed"));
-    }
-
-    #[test]
-    fn pill_reflects_status() {
-        let d = tempfile::tempdir().unwrap();
-        let now = Timestamp::now();
-        assert_eq!(crate::app::sidebar::claude_pill_label(&McpStatus::default(), now), "Connect Claude");
-        record(d.path(), "claude-code", "2", now - SignedDuration::from_mins(1)).unwrap();
-        assert_eq!(crate::app::sidebar::claude_pill_label(&load(d.path()), now), "Claude connected");
-        assert_eq!(crate::app::sidebar::claude_pill_label(&load(d.path()), now + SignedDuration::from_mins(20)), "Connect Claude");
-    }
-
-    #[test]
-    fn close_and_escape() {
-        let (_d, mut app) = test_app();
-        open(&mut app);
-        send(&mut app, Msg::Close);
-        assert!(matches!(app.modal, crate::app::Modal::None));
+        assert!(result(&app).unwrap_err().contains("Claude Desktop isn't installed"));
+        send(&mut app, Msg::Tab(Tab::App(Client::Cursor)));
+        send(&mut app, Msg::SetUp);
+        assert!(result(&app).unwrap_err().contains("Cursor isn't installed"));
     }
 }

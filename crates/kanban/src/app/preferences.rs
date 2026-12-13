@@ -1,7 +1,7 @@
-//! The Preferences window: the look and the data folder, notifications, and sounds.
+//! The Preferences window: the look and the data folder, notifications, sounds, and connecting an AI.
 use super::alerts::{self, event_name};
 use super::menus::{self, MenuId};
-use super::{App, Message, Modal, PickTarget, blocking};
+use super::{App, Message, Modal, PickTarget, blocking, connect};
 use crate::prefs::{SoundEvent, ThemeName};
 use crate::theme::{self, PALETTE, SEMIBOLD, SOFT, THEMES, tok, ts};
 use crate::winnotify::{self, Note, Target};
@@ -20,6 +20,7 @@ pub enum Tab {
     General,
     Notifications,
     Sounds,
+    Ai,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -33,6 +34,7 @@ pub struct State {
     pub tested: bool,
     /// The volume slider moved since the last save.
     pub volume_unsaved: bool,
+    pub ai: connect::State,
 }
 
 #[derive(Debug, Clone)]
@@ -247,11 +249,12 @@ fn label<'a>(title: &'a str, note: &'a str) -> Element<'a, Message> {
 pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let head = row![text("Preferences").size(ts(17.0)).font(SEMIBOLD).width(Fill), round_in("x", ("Close", "Esc"), SOFT, 30.0, Some(msg(Msg::Close)))].align_y(Alignment::Center);
     let place = |t: Tab, icon, name: &str| Place { icon, name: name.into(), on: s.tab == t, press: msg(Msg::Tab(t)) };
-    let tabs = switcher(vec![place(Tab::General, "palette", "General"), place(Tab::Notifications, "bell", "Notifications"), place(Tab::Sounds, "volume-2", "Sounds")]);
+    let tabs = switcher(vec![place(Tab::General, "palette", "General"), place(Tab::Notifications, "bell", "Notifications"), place(Tab::Sounds, "volume-2", "Sounds"), place(Tab::Ai, "sparkles", "AI")]);
     let body = match s.tab {
         Tab::General => general(app, s),
         Tab::Notifications => notifications(app, s),
         Tab::Sounds => sounds(app),
+        Tab::Ai => connect::view(app, &s.ai),
     };
     let red = |e| text(e).size(ts(12.0)).color(theme::resolve("red"));
     let body = column![head, tabs, body].push(problem(app, s).map(red)).spacing(16);
@@ -300,7 +303,7 @@ fn notifications<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let n = &app.prefs.notify;
     let tiles = vec![
         tile("calendar", "Due cards", "the day before, the day and once overdue", n.due, theme::resolve("yellow"), msg(Msg::NotifyDue(!n.due))),
-        tile("sparkles", "Claude changed something", AWAY, n.claude, theme::resolve("violet"), msg(Msg::NotifyClaude(!n.claude))),
+        tile("sparkles", "AI changed something", AWAY, n.claude, theme::resolve("violet"), msg(Msg::NotifyClaude(!n.claude))),
         tile("gauge", "Column over its limit", AWAY, n.wip, theme::resolve("red"), msg(Msg::NotifyWip(!n.wip))),
         tile("moon", "Quiet hours", "silent, apart from your own moves", n.quiet, theme::resolve("blue"), msg(Msg::Quiet(!n.quiet))),
     ];
@@ -393,7 +396,7 @@ fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         buttons = buttons.push(action("rotate-ccw", "Use default").on_press(msg(Msg::ResetFolder)));
     }
     let mut col = column![
-        row![label("Data folder", "Boards aren't moved: Puffling shows the boards in the folder you pick. Restart Claude afterwards so it uses the new folder."), buttons]
+        row![label("Data folder", "Boards aren't moved: Puffling shows the boards in the folder you pick. Restart your AI app afterwards so it uses the new folder."), buttons]
             .spacing(12)
             .align_y(Alignment::Center),
         path,

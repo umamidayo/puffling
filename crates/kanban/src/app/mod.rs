@@ -105,7 +105,6 @@ pub enum Modal {
     CardEditor(card_editor::State),
     Picker { target: PickTarget, color: Option<color_picker::State>, icon: Option<icon_picker::State>, back: Option<Box<Modal>> },
     Settings(settings::State),
-    Connect(connect::State),
     Preferences(preferences::State),
 }
 
@@ -163,7 +162,7 @@ pub struct App {
     pub leaving: Option<Instant>,
     pub mcp_status: crate::mcp::status::McpStatus,
     /// `%APPDATA%` and `%LOCALAPPDATA%` (replaced in tests).
-    pub claude_dirs: (PathBuf, PathBuf),
+    pub ai_dirs: crate::mcp::connect::Dirs,
     /// Search text and filters for the open board; cleared when switching boards.
     pub filter: kanban_core::search::Filter,
     /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
@@ -245,7 +244,6 @@ pub enum Message {
     MoveCardTo(String, String),
     ArchiveCard(String),
     CloseModal,
-    OpenConnect,
     Connect(connect::Msg),
     OpenPrefs,
     Prefs(preferences::Msg),
@@ -363,7 +361,7 @@ impl App {
             reload_pending: false,
             leaving: None,
             mcp_status: crate::mcp::status::McpStatus::default(),
-            claude_dirs: connect::claude_dirs(),
+            ai_dirs: crate::mcp::connect::Dirs::real(),
             filter: Default::default(),
             search_focused: false,
             tab: BoardTab::Board,
@@ -420,7 +418,7 @@ impl App {
                 (self.ctx, self.current, self.selected, self.menu) = (None, None, None, None);
                 self.editing = Editing::None;
                 self.docs = self.docs.fresh();
-                if !matches!(self.modal, Modal::Preferences(_) | Modal::Connect(_)) {
+                if !matches!(self.modal, Modal::Preferences(_)) {
                     self.shut();
                 }
             }
@@ -562,7 +560,7 @@ impl App {
                 let skip = entries.len().saturating_sub(3);
                 for e in entries.into_iter().skip(skip) {
                     let undo = UndoTarget::Board { board_id: id.clone(), entry_id: e.id.clone() };
-                    self.toasts.push(format!("Claude: {}", e.text), Some(undo), false, now);
+                    self.toasts.push(format!("AI: {}", e.text), Some(undo), false, now);
                 }
             }
             reload::Source::Outside => {
@@ -1255,7 +1253,7 @@ impl App {
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
         let open = !matches!(self.modal, Modal::None);
         let modal = if open { &self.modal } else { &self.parting.as_ref()?.0 };
-        // Preferences and Connect open without a board too.
+        // Preferences opens without a board too.
         let b = self.ctx.as_ref().map(|c| &c.board);
         // Scrolls when the window is too low for all of it.
         let low = |e| crate::widgets::scroll::scroll(iced::widget::scrollable(e).id("dialog-scroll").auto_scroll(true));
@@ -1273,7 +1271,6 @@ impl App {
                 container(low(container(halves.spacing(26).wrap().vertical_spacing(18)).padding(22).into()))
             }
             Modal::Settings(s) => container(low(settings::view(self, s, b?))).max_height(720.0),
-            Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
             Modal::Preferences(s) => container(low(preferences::view(self, s))),
         };
         let key = {
@@ -1677,9 +1674,6 @@ impl App {
                 self.modal = Modal::Settings(settings::State::new(EntryKind::Priority));
             }
             Message::Settings(m) => return self.settings_msg(m),
-            Message::OpenConnect => {
-                self.modal = Modal::Connect(connect::State::default());
-            }
             Message::Connect(m) => return self.connect_msg(m),
             Message::OpenPrefs => self.modal = Modal::Preferences(preferences::State::default()),
             Message::Prefs(m) => return self.prefs_msg(m),
@@ -1826,7 +1820,7 @@ impl App {
 
     fn toast_layer(&self) -> Element<'_, Message> {
         let items = self.toasts.visible().iter().map(|t| {
-            let claude = t.text.starts_with("Claude: ");
+            let claude = t.text.starts_with("AI: ");
             let (icon, color) = match () {
                 _ if t.error => ("triangle-alert", theme::resolve("red")),
                 _ if claude => ("sparkles", theme::CLAUDE),
@@ -2497,7 +2491,7 @@ mod disk_reload {
         let seen = app.anims.seen(&a, Instant::now());
         assert!(seen.hidden > 0.0 && seen.wash > 0.0, "{seen:?}");
         let t = app.toasts.items.last().unwrap().clone();
-        assert!(t.text.starts_with("Claude: "), "{}", t.text);
+        assert!(t.text.starts_with("AI: "), "{}", t.text);
         let _ = app.update(Message::UndoToast(t.id));
         assert_eq!(card_ids(&app, 0), [a]);
     }

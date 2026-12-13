@@ -87,7 +87,7 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
     for e in rows(app) {
         let (name, color) = match e.by {
             Author::User => ("You", tok().text),
-            Author::Claude => ("Claude", tok().accent),
+            Author::Claude => ("AI", tok().accent),
         };
         let line = column![
             row![text(name).size(ts(11.0)).font(SEMIBOLD).color(color), text(super::card_editor::ago(e.at)).size(ts(11.0)).color(tok().muted)].spacing(8),

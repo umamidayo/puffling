@@ -98,7 +98,7 @@ impl Setup {
         let done = matches!(self.stage, Stage::Done(_));
         let (title, line) = match (&self.stage, self.job) {
             (Stage::Done(_), Job::Remove) => ("Puffling is gone", "Your boards are still on this computer."),
-            (Stage::Done(true), _) => ("Puffling is ready", "Puffling or Claude still has the old version open. Close and reopen them to get the new one."),
+            (Stage::Done(true), _) => ("Puffling is ready", "Puffling or your AI app still has the old version open. Close and reopen them to get the new one."),
             (Stage::Done(false), _) => ("Puffling is ready", "You can also find it in the Start menu."),
             (Stage::Failed(e), _) => ("That didn't work", e.as_str()),
             (_, Job::Remove) => ("Remove Puffling?", "Your boards stay on this computer."),

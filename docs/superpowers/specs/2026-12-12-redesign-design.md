@@ -126,7 +126,7 @@ A round 22 px circle pops and draws its tick; the row fills left to right with t
 - The scrolling itself doesn't change: speed, click to stop, or hold, drag and let go.
 
 ### 3.11 Opening **(owner: Z2 for cards, Z3 for panels)**
-- **Cards and other centered windows** (Preferences, Board settings, Connect Claude, the color and icon picker) pop: scale 0.88 → 1.02 → 1 with a fade, 170 ms. They close to 0.94 with a fade in 100 ms.
+- **Cards and other centered windows** (Preferences, Board settings, the color and icon picker) pop: scale 0.88 → 1.02 → 1 with a fade, 170 ms. They close to 0.94 with a fade in 100 ms.
 - **Side panels** slide in from their side in 190 ms and out in 130 ms. With room they sit beside the board, which gives way and doesn't dim. Only when a panel has to cover the board (§3.12) does the board shift 28 px and dim. **(call: when it dims)**
 - What's behind a window dims to 60% in 120 ms. Nothing waits for a closing window: another card can open straight away.
 
@@ -145,7 +145,7 @@ A round 22 px circle pops and draws its tick; the row fills left to right with t
 - One accent-soft highlight (radius 14) glides to the clicked board in 200 ms. The board slides in from the direction moved in 170 ms.
 - **Board colors:** picked automatically from the nine ready colors, changeable from the right-click menu. **(call)**
 - "New board" opens a name box in the list (Enter or Esc) with the five templates of §3.22 as small icons under it; Simple board is already chosen. **(call)**
-- The "Claude connected" row's badge is accent while connected. Preferences stays at the bottom, also as a badge in the folded strip.
+- Preferences stays at the bottom, also as a badge in the folded strip. Connecting an AI is a tab in Preferences, and it names Claude, Cursor, VS Code and other apps. **(owner)**
 
 ### 3.14 Column tops **(owner: AA2 count ring)**
 - A 36 px round badge with the card count, inside a ring in the column's color that fills towards the card limit: full when there's no limit, yellow exactly at the limit, red above it, with one 260 ms shake and "1 over the limit" under the name.

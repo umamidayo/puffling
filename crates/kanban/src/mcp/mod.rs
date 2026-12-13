@@ -43,15 +43,15 @@ impl Server {
         Ok(Server { store: Arc::new(store), dir, prefs_dir, started_with, router: Arc::new(Self::tools_router()), seen: Default::default() })
     }
 
-    /// Prefs are re-read on every request, so the Connect Claude window applies without a restart.
+    /// Prefs are re-read on every request, so Preferences applies without a restart.
     /// Unreadable prefs block Claude entirely rather than fall back to the default access.
     fn prefs(&self) -> Result<Prefs, String> {
         let prefs = Prefs::try_load(&self.prefs_dir).map_err(|e| {
-            format!("Puffling couldn't read its settings ({e}), so Claude's access is blocked. Open the Puffling app to fix it.")
+            format!("Puffling couldn't read its settings ({e}), so AI access is blocked. Open the Puffling app to fix it.")
         })?;
         // Otherwise Claude would keep editing boards in the folder the app no longer shows.
         if prefs.data_folder != self.started_with {
-            return Err("Puffling's data folder was changed. Restart Claude so it uses the new folder.".into());
+            return Err("Puffling's data folder was changed. Restart your AI app so it uses the new folder.".into());
         }
         Ok(prefs)
     }
@@ -93,7 +93,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("kanban", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new(connect::NAME, env!("CARGO_PKG_VERSION")))
     }
 
     async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
@@ -123,7 +123,7 @@ impl ServerHandler for Server {
         };
         if !access::allowed(level, &request.name) {
             let msg = format!(
-                "Puffling's access level for Claude doesn't allow {}. Change it in the app's Connect Claude window.",
+                "Puffling's access level for AI doesn't allow {}. Change it in the app's Preferences, under AI.",
                 request.name
             );
             return Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(msg)]).into());

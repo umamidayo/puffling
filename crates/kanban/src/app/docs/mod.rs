@@ -232,7 +232,7 @@ impl App {
     pub(super) fn leave_doc(&mut self) -> bool {
         let ok = self.flush_doc();
         if !ok && self.docs.open.as_ref().is_some_and(|e| e.conflict.is_some()) {
-            self.error("Claude changed this page: pick a version in the bar first");
+            self.error("The AI changed this page: pick a version in the bar first");
         }
         ok
     }

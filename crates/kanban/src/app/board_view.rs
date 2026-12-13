@@ -704,7 +704,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         chips = chips.push(named(tag.name.clone(), MEDIUM, resolve(&tag.color)));
     }
     if card.last_moved_by == Author::Claude {
-        chips = chips.push(named("Claude".into(), MEDIUM, tok().accent));
+        chips = chips.push(named("AI".into(), MEDIUM, tok().accent));
     }
 
     let mut right = row![].spacing(8).align_y(Alignment::Center);
