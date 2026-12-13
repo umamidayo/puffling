@@ -241,9 +241,11 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 
 impl App {
     pub fn boot() -> (App, Task<Message>) {
-        let (app, task) = App::start(std::env::var_os("KANBAN_DATA_DIR"), crate::paths::prefs_dir());
+        let (mut app, task) = App::start(std::env::var_os("KANBAN_DATA_DIR"), crate::paths::prefs_dir());
         app.apply_look();
-        (app, task)
+        app.check_due(jiff::ZonedDateTime::now().datetime());
+        let alerts = app.flush_alerts();
+        (app, Task::batch([task, alerts]))
     }
 
     /// Opens the data folder the prefs name (or `env`'s); a saved folder that's gone falls back to the default, with a notice.
@@ -279,6 +281,7 @@ impl App {
         let (mut app, _) = App::open(dir, self.prefs_dir.clone());
         app.modal = std::mem::take(&mut self.modal);
         *self = app;
+        self.check_due(jiff::ZonedDateTime::now().datetime());
         Ok(())
     }
 
@@ -334,6 +337,7 @@ impl App {
             let _ = app.store.trim_activity(id);
         }
         app.select_fallback();
+        app.start_alerts();
         (app, Task::none())
     }
 
@@ -412,8 +416,15 @@ impl App {
     fn on_disk(&mut self, events: Vec<watch::DiskEvent>) {
         use watch::DiskEvent;
         for e in events {
+            // Before any reload, which may wait for a drag or an edit to end.
+            if let DiskEvent::Board(id) = &e {
+                self.claude_changed(id, Instant::now());
+            }
             match e {
                 DiskEvent::All => {
+                    for (id, _) in self.boards.clone() {
+                        self.claude_changed(&id, Instant::now());
+                    }
                     let mut all = vec![DiskEvent::Boards, DiskEvent::Status, DiskEvent::Prefs];
                     all.extend(self.current.clone().map(DiskEvent::Board));
                     self.on_disk(all);
@@ -1128,11 +1139,13 @@ impl App {
     /// Every reload lands here: keeps the filter valid and toasts columns that just went over their
     /// WIP limit (not when a different board opens).
     fn set_ctx(&mut self, ctx: BoardCtx) {
-        if let Some(old) = self.ctx.as_ref().filter(|o| o.board.id == ctx.board.id) {
-            for name in board_view::newly_over(&old.board, &ctx.board) {
+        if let Some(over) = self.ctx.as_ref().filter(|o| o.board.id == ctx.board.id).map(|o| board_view::newly_over(&o.board, &ctx.board)) {
+            for name in over {
                 let col = ctx.board.columns.iter().find(|c| c.name == name);
                 let (n, l) = col.map(|c| (c.cards.len(), c.wip_limit.unwrap_or(0))).unwrap_or_default();
-                self.toasts.push(format!("“{name}” is over its WIP limit ({n} / {l})"), None, false, Instant::now());
+                let text = format!("“{name}” is over its WIP limit ({n} / {l})");
+                self.toasts.push(text.clone(), None, false, Instant::now());
+                self.wip_note(&ctx.board, text);
             }
         }
         self.log = self.activity(&ctx.board.id);
@@ -1517,6 +1530,8 @@ impl App {
                 Some(Message::RawKey(key, modifiers))
             }
             Event::Window(window::Event::Resized(_)) => Some(Message::Window(titlebar::Msg::Resized)),
+            Event::Window(window::Event::Focused) => Some(Message::Alerts(alerts::Msg::Focus(true))),
+            Event::Window(window::Event::Unfocused) => Some(Message::Alerts(alerts::Msg::Focus(false))),
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
             _ => None,
         })];
@@ -1543,6 +1558,8 @@ impl App {
                 _ => None,
             }));
         }
+        subs.push(iced::time::every(Duration::from_secs(60 * 60)).map(|_| Message::Alerts(alerts::Msg::Hourly)));
+        subs.push(crate::winnotify::clicks().map(|t| Message::Alerts(alerts::Msg::Clicked(t))));
         subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
         subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
         if self.anims.is_animating(Instant::now()) {
