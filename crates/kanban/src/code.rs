@@ -95,6 +95,15 @@ fn is_command(word: &str) -> bool {
     word.split_once('-').is_some_and(|(verb, noun)| VERBS.contains(&verb.to_ascii_lowercase().as_str()) && noun.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
+/// A line that runs a `Get-Item` style command: at its start or after `|`, `=`, `(`, `{` or `;`, in the
+/// usual capitals, so prose and names like `read-only` don't count.
+fn runs_command(line: &str) -> bool {
+    line.split(['|', '=', '(', '{', ';']).any(|part| {
+        let word = part.split_whitespace().next().unwrap_or_default().trim_end_matches([')', '}']);
+        is_command(word) && word.split_once('-').is_some_and(|(_, noun)| noun.starts_with(|c: char| c.is_ascii_uppercase()) && !noun.contains(':'))
+    })
+}
+
 /// The language a piece of text looks like, from its first 50 lines. `Plain` when nothing fits.
 pub fn detect(text: &str) -> Lang {
     let lines: Vec<&str> = text.lines().take(50).map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -126,8 +135,7 @@ pub fn detect(text: &str) -> Lang {
     }
     let lower = |l: &str| l.to_ascii_lowercase();
     if any(&|l| {
-        let word = |w: &str| is_command(w);
-        l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(word)
+        !starts(l, &["#", "//", "--", "*"]) && runs_command(l)
             || lower(l).contains("$env:")
             || starts(&lower(l), &["param(", "param ("])
             || l.starts_with('$') && l.contains(" = ")
@@ -144,13 +152,16 @@ pub fn detect(text: &str) -> Lang {
     }) {
         return Lang::Python;
     }
-    if any(&|l| starts(l, &["const ", "let "]) && l.contains(" = ") || l.starts_with("function ") && l.contains('(') || l.contains("=> ") || l.contains("require(")) {
+    if any(&|l| starts(l, &["const ", "let "]) && l.contains(" = ") || l.starts_with("function ") && l.contains('(') || l.contains("=> ") || l.contains("require(")
+        || starts(l, &["export default ", "export function ", "export async ", "export const ", "export class ", "export {"])) {
         return Lang::JavaScript;
     }
     let all = lower(&lines.join(" "));
+    // `update cards set …`, also over two lines.
+    let updates = |l: &str| all.find(l).is_some_and(|at| all[at..].split_whitespace().nth(2) == Some("set"));
     if any(&|l| {
         let l = lower(l);
-        starts(&l, &["insert into ", "create table ", "delete from "]) || l.starts_with("select ") && all.contains(" from ") || l.starts_with("update ") && all.contains(" set ")
+        starts(&l, &["insert into ", "create table ", "delete from "]) || l.starts_with("select ") && all.contains(" from ") || l.starts_with("update ") && updates(&l)
     }) {
         return Lang::Sql;
     }
@@ -481,6 +492,16 @@ pub fn format(t: &Tok, _: &Theme) -> highlighter::Format<Font> {
     highlighter::Format { color: Some(color(*t)), font: None }
 }
 
+/// Every line break as `\n`, also the stray `\r` some tools write: a real one in a page would change
+/// how the whole page is read.
+pub fn newlines(s: &str) -> String {
+    let mut s = s.to_string();
+    while s.contains("\r\n") {
+        s = s.replace("\r\n", "\n");
+    }
+    s.replace('\r', "\n")
+}
+
 /// shortcut: every autosave logs the page's whole text for undo, so bigger files need a smaller undo record first.
 const MAX_FILE: u64 = 200 * 1024;
 
@@ -503,7 +524,7 @@ pub fn read_file(path: &Path) -> Result<String, String> {
         b => std::str::from_utf8(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b)).ok().map(str::to_string),
     };
     let text = text.filter(|t| !t.contains('\0')).ok_or_else(|| format!("“{name}” isn't a text file"))?;
-    let text = text.replace("\r\n", "\n");
+    let text = newlines(&text);
     Ok(text.strip_suffix('\n').map(str::to_string).unwrap_or(text))
 }
 
@@ -681,5 +702,33 @@ mod tests {
         assert!(read_file(&file("d.png", b"\x89PNG\r\n\x1a\n\0\0")).unwrap_err().contains("isn't a text file"));
         assert!(read_file(&file("e.log", &vec![b'x'; 201 * 1024])).unwrap_err().contains("too big"));
         assert!(read_file(&d.path().join("missing.txt")).is_err());
+    }
+
+    /// Finding: everyday words and other languages were taken for PowerShell, Bash or SQL.
+    #[test]
+    fn detect_is_not_fooled_by_everyday_words() {
+        let cases = [
+            ("// write-only handle\nfn main() {}", Lang::Rust),
+            ("# read-only view\ndef f(x):\n    return x", Lang::Python),
+            ("read-only: true\nname: x", Lang::Yaml),
+            ("This is read-only for now.\nUse the Get-Item command.", Lang::Plain),
+            ("Set-Cookie: a=b\nHost: x y", Lang::Yaml),
+            ("export function foo() {\n}", Lang::JavaScript),
+            ("export default {\n  a: 1\n}", Lang::JavaScript),
+            ("export PATH=/x\nls", Lang::Bash),
+            ("Update the docs\nThen set the date", Lang::Plain),
+            ("update cards\nset x = 1", Lang::Sql),
+            ("ls | Where-Object Name", Lang::PowerShell),
+        ];
+        for (text, want) in cases { assert_eq!(detect(text), want, "{text}"); }
+    }
+
+    #[test]
+    fn stray_carriage_returns_become_line_breaks() {
+        assert_eq!(newlines("a\r\nb\r\r\nc\rd\ne"), "a\nb\nc\nd\ne");
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("w.txt");
+        std::fs::write(&p, "a\r\r\nb\rc\r\r\n").unwrap();
+        assert_eq!(read_file(&p).unwrap(), "a\nb\nc");
     }
 }

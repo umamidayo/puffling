@@ -105,7 +105,7 @@ impl State {
     }
 
     /// The comment being written, the caret in it, and the selected bytes.
-    fn comment(&self) -> (String, usize, Option<std::ops::Range<usize>>) {
+    pub fn comment(&self) -> (String, usize, Option<std::ops::Range<usize>>) {
         let text = self.new_comment.text().replace("\r\n", "\n");
         let cursor = self.new_comment.cursor();
         let (at, sel) = (offset_of(&text, cursor.position), byte_range(&text, cursor));
@@ -113,14 +113,22 @@ impl State {
     }
 
     /// Typing in the new comment; several pasted lines become a snippet.
-    pub fn comment_action(&mut self, a: Action) {
+    pub fn comment_action(&mut self, mut a: Action) {
         if let Action::Edit(Edit::Paste(s)) = &a {
-            let pasted = s.replace("\r\n", "\n");
-            let pasted = pasted.trim_end_matches('\n');
-            let (text, at, sel) = self.comment();
-            if pasted.contains('\n') && !markdown::fence_open(&text[..sel.map_or(at, |r| r.start)]) {
-                return self.put_code(pasted);
+            let pasted = code::newlines(s);
+            let lines = pasted.trim_end_matches('\n');
+            if lines.contains('\n') {
+                let (text, at, sel) = self.comment();
+                let sel = sel.unwrap_or(at..at);
+                if !markdown::fence_open(&text[..sel.start]) {
+                    return self.put_code(lines);
+                }
+                let (text, end) = markdown::paste_into_fence(&text, sel, lines);
+                self.new_comment = text_editor::Content::with_text(&text);
+                self.new_comment.move_to(Cursor { position: position_of(&text, end), selection: None });
+                return;
             }
+            a = Action::Edit(Edit::Paste(pasted.into()));
         }
         self.new_comment.perform(a);
     }
@@ -705,5 +713,52 @@ mod tests {
         assert_eq!(parts("run `ls` now"), vec![("run ".to_string(), false), ("ls".into(), true), (" now".into(), false)]);
         assert_eq!(parts("a ` b\n` c"), vec![("a ` b\n` c".to_string(), false)], "never across lines");
         assert_eq!(parts("``"), vec![("``".to_string(), false)]);
+    }
+
+    /// Finding: `</>` then paste is the obvious way to add code, also code that contains fences.
+    #[test]
+    fn pasting_fenced_code_into_an_open_fence_stays_one_snippet() {
+        let (_d, mut app) = test_app();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id.clone());
+        type_comment(&mut app, "see");
+        let _ = app.update(Message::Card(Msg::CommentFence));
+        paste_comment(&mut app, "# Readme\n```\nls\n```\nend");
+        type_comment(&mut app, "!");
+        let _ = app.update(Message::Card(Msg::PostComment));
+        let code = Part::Code { lang: String::new(), file: None, text: "# Readme\n```\nls\n```\nend!".into() };
+        assert_eq!(parts(&app.card(&id).unwrap().comments[0].text), vec![Part::Prose("see".into()), code]);
+    }
+
+    /// Finding: iced breaks lines at characters we don't, so the caret could land inside a letter.
+    #[test]
+    fn odd_line_breaks_in_a_comment_never_crash() {
+        for brk in ["\r", "\r\r\n", "\u{2029}", "\u{85}"] {
+            let (_d, mut app) = test_app();
+            let id = add_card(&mut app, 0, "a");
+            app.open_card(id);
+            paste_comment(&mut app, &format!("10%{brk}20%\nééé"));
+            for m in [iced::widget::text_editor::Motion::DocumentStart, iced::widget::text_editor::Motion::Down, iced::widget::text_editor::Motion::End] {
+                let _ = app.update(Message::Card(Msg::NewComment(Action::Move(m))));
+            }
+            let _ = app.update(Message::Card(Msg::CommentFence));
+            let _ = app.update(Message::Card(Msg::CommentEnter));
+            assert!(!editor(&app).new_comment.text().contains('\r'), "{brk:?}");
+        }
+    }
+
+    /// Finding: a stray click or a failed post must not throw away a written comment.
+    #[test]
+    fn unposted_comment_survives_a_stray_click_and_a_failed_post() {
+        let (_d, mut app) = test_app();
+        let id = add_card(&mut app, 0, "a");
+        app.open_card(id.clone());
+        type_comment(&mut app, "long text");
+        let _ = app.update(Message::CloseModal);
+        assert_eq!(editor(&app).new_comment.text().trim(), "long text");
+        let claude = kanban_core::store::Store::open(app.store.data_dir().to_path_buf(), kanban_core::model::Author::Claude).unwrap();
+        claude.execute(&app.current.clone().unwrap(), Op::ArchiveCard { card_id: id }).unwrap();
+        let _ = app.update(Message::Card(Msg::PostComment));
+        assert_eq!(editor(&app).new_comment.text().trim(), "long text");
     }
 }

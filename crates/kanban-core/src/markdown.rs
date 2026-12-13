@@ -95,14 +95,48 @@ fn closes(line: &str, (c, n): (char, usize)) -> bool {
 
 /// Whether `text` ends inside a fenced code block that isn't closed yet.
 pub fn fence_open(text: &str) -> bool {
+    open_fence(text).is_some()
+}
+
+/// Where the fence still open at the end of `text` starts, with its character and length.
+fn open_fence(text: &str) -> Option<(usize, (char, usize))> {
     let mut open = None;
+    let mut at = 0;
     for line in text.split('\n') {
         open = match open {
-            Some(f) => (!closes(line, f)).then_some(f),
-            None => fence_of(line),
+            Some((_, f)) if closes(line, f) => None,
+            None => fence_of(line).map(|f| (at, f)),
+            still => still,
         };
+        at += line.len() + 1;
     }
-    open.is_some()
+    open
+}
+
+/// The shortest backtick fence that `code` can't close: longer than any inside it.
+fn fence_for(code: &str) -> usize {
+    code.lines().filter_map(|l| fence_of(l.trim_start())).filter(|f| f.0 == '`').map(|f| f.1 + 1).max().unwrap_or(3)
+}
+
+/// Puts `code` in place of `range`, which starts inside an open fence, and makes that fence longer
+/// where `code` would close it. Returns the new text and the offset after `code`.
+pub fn paste_into_fence(text: &str, range: Range<usize>, code: &str) -> (String, usize) {
+    let (mut head, mut tail) = (text[..range.start].to_string(), text[range.end..].to_string());
+    if let Some((at, (c, n))) = open_fence(&head).filter(|(_, (c, n))| *c == '`' && fence_for(code) > *n) {
+        let more = "`".repeat(fence_for(code) - n);
+        head.insert_str(at, &more);
+        // The line the caret is on isn't a closing fence; look from the next one.
+        let mut pos = 0;
+        for line in text[range.end..].split('\n') {
+            if pos > 0 && closes(line, (c, n)) {
+                tail.insert_str(pos, &more);
+                break;
+            }
+            pos += line.len() + 1;
+        }
+    }
+    let end = head.len() + code.len();
+    (head + code + &tail, end)
 }
 
 pub fn parse(src: &str) -> Page {
@@ -431,8 +465,7 @@ pub fn render(kind: &Kind, text: &str, spans: &[Span]) -> String {
             let title = file.as_ref().map(|f| format!(" title=\"{f}\"")).unwrap_or_default();
             let body = if text.is_empty() { String::new() } else { format!("{text}\n") };
             // Longer than any fence inside, so the code can't close its own block.
-            let inside = text.lines().filter_map(|l| fence_of(l.trim_start())).filter(|f| f.0 == '`').map(|f| f.1).max();
-            let fence = "`".repeat(inside.map_or(3, |n| n + 1));
+            let fence = "`".repeat(fence_for(text));
             format!("{fence}{lang}{title}\n{body}{fence}")
         }
         Kind::Divider => "---".into(),

@@ -213,15 +213,15 @@ impl Editor {
     pub fn update(&mut self, m: Msg) -> Option<usize> {
         match m {
             Msg::Edit(i, mut action) => {
-                if let Action::Edit(Edit::Paste(s)) = &action
-                    && matches!(self.page.blocks.get(i)?.kind, Kind::Text | Kind::Heading | Kind::Subheading | Kind::Bullet)
-                {
-                    let text = s.replace("\r\n", "\n");
-                    let text = text.trim_end_matches('\n');
-                    if text.contains('\n') {
-                        return self.paste(i, text);
+                if let Action::Edit(Edit::Paste(s)) = &action {
+                    let mut text = code::newlines(s);
+                    if matches!(self.page.blocks.get(i)?.kind, Kind::Text | Kind::Heading | Kind::Subheading | Kind::Bullet) {
+                        text.truncate(text.trim_end_matches('\n').len());
+                        if text.contains('\n') {
+                            return self.paste(i, &text);
+                        }
                     }
-                    action = Action::Edit(Edit::Paste(text.to_string().into()));
+                    action = Action::Edit(Edit::Paste(text.into()));
                 }
                 let content = self.contents.get_mut(i)?;
                 self.focus = Some(i);
@@ -873,5 +873,17 @@ mod tests {
         let mut e = Editor::load("P", "```\nx\n```\n");
         e.update(Msg::Edit(0, paste("a\nb")));
         assert_eq!(e.page.blocks.len(), 1);
+    }
+
+    /// Finding: one stray carriage return turned every block read-only on reopening.
+    #[test]
+    fn pasted_carriage_returns_never_reach_the_page() {
+        for src in ["x\n", "```\nx\n```\n", "> [!note] T\n> x\n"] {
+            let mut e = Editor::load("P", src);
+            e.update(Msg::Edit(0, Action::Edit(Edit::Paste("a\r\r\nb\rc".to_string().into()))));
+            let md = markdown::serialize(&e.page);
+            assert!(!md.contains('\r') && md.contains("a\n"), "{md:?}");
+            assert!(markdown::parse(&md).blocks.iter().all(|b| b.kind != Kind::Markdown), "{md:?}");
+        }
     }
 }

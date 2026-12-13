@@ -766,11 +766,9 @@ impl App {
             Msg::NewCheck(v) => s.new_check = v,
             Msg::NewComment(a) => s.comment_action(a),
             Msg::CommentEnter => {
-                let c = &mut s.new_comment;
-                let text = c.text().replace("\r\n", "\n");
-                let caret = docs::spans::offset_of(&text, c.cursor().position);
+                let (text, caret, _) = s.comment();
                 if kanban_core::markdown::fence_open(&text[..caret]) {
-                    c.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Enter));
+                    s.new_comment.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Enter));
                 } else {
                     self.card_msg(Msg::PostComment);
                 }
@@ -783,15 +781,19 @@ impl App {
                 }
             }
             Msg::PostComment => {
-                let t = std::mem::take(&mut s.new_comment).text().replace("\r\n", "\n");
+                let t = s.comment().0;
                 if t.trim().is_empty() {
                     return;
                 }
                 let comment = kanban_core::model::Comment { id: new_id(), author: Author::User, text: t.trim().to_string(), at: jiff::Timestamp::now() };
-                self.run_op(Op::AddComment { card_id: id.clone(), comment });
+                // A failed post keeps the text.
+                if self.run_op(Op::AddComment { card_id: id.clone(), comment }).is_none() {
+                    return;
+                }
                 let history = self.card_history(&id);
                 if let Modal::CardEditor(s) = &mut self.modal {
                     s.history = history;
+                    s.new_comment = iced::widget::text_editor::Content::new();
                 }
             }
             Msg::StartNewEntry(kind) => s.inline_new = Some((kind, String::new())),
@@ -1478,7 +1480,7 @@ impl App {
             Message::Disk(events) => self.on_disk(events),
             Message::CloseModal => {
                 // A stray click outside the card editor must not throw away unsaved edits.
-                let dirty = matches!(&self.modal, Modal::CardEditor(s) if card_editor::save_ops(&s.original, &s.finished()).is_some());
+                let dirty = matches!(&self.modal, Modal::CardEditor(s) if card_editor::save_ops(&s.original, &s.finished()).is_some() || !s.new_comment.text().trim().is_empty());
                 if !dirty {
                     self.close_modal();
                 }

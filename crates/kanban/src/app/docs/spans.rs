@@ -197,7 +197,8 @@ pub fn offset_of(text: &str, p: Position) -> usize {
     let mut start = 0;
     for (n, line) in text.split('\n').enumerate() {
         if n == p.line {
-            return start + p.column.min(line.len());
+            // iced breaks lines at a few rare characters that `\n` doesn't cover; never land inside a letter.
+            return start + (0..=p.column.min(line.len())).rev().find(|c| line.is_char_boundary(*c)).unwrap_or(0);
         }
         start += line.len() + 1;
     }
