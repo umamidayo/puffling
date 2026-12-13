@@ -12,3 +12,4 @@ pub mod search;
 pub mod lanes;
 pub mod markdown;
 pub mod shelf;
+pub mod sync;
