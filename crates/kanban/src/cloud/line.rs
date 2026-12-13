@@ -149,8 +149,9 @@ async fn join_at(dir: &Path, aside: PathBuf, address: &str, first: ToServer, key
     }
 }
 
-/// Does what `asks` say, in order. It writes nothing, so it can run beside a line on the same folder.
-pub async fn share(dir: PathBuf, aside: PathBuf, asks: Vec<Ask>, keys: &impl Keys) -> Result<(), String> {
+/// Does what `asks` say, in order, and gives the last answer. It writes nothing, so it can run beside a line on the same folder.
+pub async fn ask_all(dir: PathBuf, aside: PathBuf, asks: Vec<Ask>, keys: &impl Keys) -> Result<Value, String> {
+    let mut last = Value::Null;
     let mut session = Session::open(dir, aside).map_err(|e| e.to_string())?.ok_or("This computer is in no team yet")?;
     let at = session.account().map_err(|e| e.to_string())?.address;
     let hello = session.hello(&keys.get().unwrap_or_default(), &at).map_err(|e| e.to_string())?;
@@ -165,13 +166,13 @@ pub async fn share(dir: PathBuf, aside: PathBuf, asks: Vec<Ask>, keys: &impl Key
                 && let Ok(FromServer::Reply { number: to, said }) = serde_json::from_str(&t)
                 && to == number
             {
-                said?;
+                last = said?;
                 break;
             }
         }
     }
     let _ = ws.close(None).await;
-    Ok(())
+    Ok(last)
 }
 
 /// Tells whenever a change waits or there's something to say, whichever program wrote it.

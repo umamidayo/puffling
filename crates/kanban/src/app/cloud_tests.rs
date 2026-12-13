@@ -63,9 +63,11 @@ fn desk() -> Desk {
     let mut all = vec![FromServer::Board { seq: d.server.seq, last: None, space: Box::new(d.server.space.clone()), pages: pages.len(), parted: false }];
     all.extend(pages.map(|(title, text)| FromServer::Page { board: "b".into(), id: d.id(title), text: text.into() }));
     all.push(FromServer::Ready);
-    d.session.hear(all).unwrap();
     d.app = App::open(folder, prefs).0;
-    assert!(d.app.shows_cloud());
+    assert!(d.app.shows_cloud() && d.app.current.is_none());
+    d.session.hear(all).unwrap();
+    // Joined with the window open: the first board that comes is shown.
+    let _ = d.app.update(Message::Disk(vec![DiskEvent::Boards]));
     assert_eq!(d.app.current.as_deref(), Some("b"));
     d
 }

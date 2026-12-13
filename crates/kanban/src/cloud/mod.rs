@@ -32,7 +32,7 @@ pub fn subscription(folder: PathBuf, aside: PathBuf) -> Subscription<Say> {
     })
 }
 
-/// `kanban cloud join <link> <name>` and `kanban cloud share <board>`.
+/// `kanban cloud join <link> <name>`, `kanban cloud share <board>` and `kanban cloud ask <json>`.
 /// shortcut: for trying it out; both go, and `cloud open` too, once the app has screens for this.
 pub fn command(args: &[String]) -> Result<String, String> {
     let prefs = crate::paths::prefs_dir();
@@ -49,10 +49,15 @@ pub fn command(args: &[String]) -> Result<String, String> {
             let store = Store::open(crate::paths::data_dir(), Author::User).map_err(|e| e.to_string())?;
             let boards = store.list_boards().map_err(|e| e.to_string())?;
             let (id, _) = boards.iter().find(|(id, name)| id == board || name == board).ok_or("There's no board with that name")?;
-            wait.block_on(line::share(folder, aside, share(&store, id)?, &keys))?;
+            wait.block_on(line::ask_all(folder, aside, share(&store, id)?, &keys))?;
             Ok("Your team has a copy of it now".into())
         }
-        _ => Err("usage: kanban cloud join <link> <name>, kanban cloud share <board>, kanban cloud open".into()),
+        // Such as inviting or removing someone.
+        [what, ask] if what == "ask" => {
+            let ask = serde_json::from_str(ask).map_err(|e| e.to_string())?;
+            wait.block_on(line::ask_all(folder, aside, vec![ask], &keys)).map(|said| said.to_string())
+        }
+        _ => Err("usage: kanban cloud join <link> <name>, kanban cloud share <board>, kanban cloud ask <json>, kanban cloud open".into()),
     }
 }
 

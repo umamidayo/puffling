@@ -830,10 +830,12 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
 }
 
 pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
-    let mut col = iced::widget::keyed_column([]).spacing(6).width(Fill);
+    let mut col = column![].spacing(6).width(Fill);
+    let mut keys = Vec::new();
     for (i, b) in e.page.blocks.iter().enumerate() {
         let block = super::toolbar::with_tools(app, e, i, block_view(app, e, i, b));
-        col = col.push(e.keys[i], mouse_area(block).on_right_press(Message::Context(Target::Block(i))));
+        keys.push(e.keys[i]);
+        col = col.push(mouse_area(block).on_right_press(Message::Context(Target::Block(i))));
         if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {
             let input = text_input("Paste a link and press Enter (empty removes it)", url)
                 .id(LINK_ID)
@@ -842,11 +844,13 @@ pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
                 .size(ts(13.0))
                 .padding([8, 12])
                 .style(crate::theme::text_input_style);
-            col = col.push(u64::MAX, container(crate::widgets::controls::well(input, false)).max_width(480));
+            keys.push(u64::MAX);
+            col = col.push(container(crate::widgets::controls::well(input, false)).max_width(480));
         }
     }
     // The empty rest of the page is for typing on.
-    col.push(u64::MAX - 1, mouse_area(Space::new().width(Fill).height(160)).on_press(emsg(Msg::End)).interaction(iced::mouse::Interaction::Text)).into()
+    keys.push(u64::MAX - 1);
+    crate::widgets::by_key::by_key(keys, col.push(mouse_area(Space::new().width(Fill).height(160)).on_press(emsg(Msg::End)).interaction(iced::mouse::Interaction::Text)))
 }
 
 #[cfg(test)]
@@ -1241,6 +1245,45 @@ mod tests {
     fn spot(e: &Editor) -> (String, Cursor) {
         let f = e.focus.unwrap();
         (e.page.blocks[f].text.clone(), e.contents[f].cursor())
+    }
+
+    #[test]
+    fn the_keyboard_stays_in_a_block_that_moves() {
+        use iced::advanced::widget::{Operation, Tree, operation::Focusable};
+        use iced::advanced::{Layout, layout::Limits};
+        struct Focus(Vec<(bool, String)>, Option<String>);
+        impl Operation for Focus {
+            fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+                f(self);
+            }
+            fn focusable(&mut self, id: Option<&iced::widget::Id>, _: iced::Rectangle, state: &mut dyn Focusable) {
+                let Some(i) = (0..9).find(|i| id == Some(&iced::widget::Id::from(block_id(*i)))) else { return };
+                if self.1.as_ref() == Some(&block_id(i)) {
+                    state.focus();
+                }
+                self.0.push((state.is_focused(), block_id(i)));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::app::App::open(dir.path().into(), dir.path().into()).0;
+        let start = "one\n\ntwo\n\nthree\n";
+        let mut e = Editor::load("P", start);
+        let mut tree = Tree::empty();
+        let mut focused = |e: &Editor, set: Option<usize>| {
+            let renderer = iced::futures::executor::block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(Font::DEFAULT, 14.into(), None)).unwrap();
+            let mut view = view(&app, e);
+            tree.diff(view.as_widget());
+            let node = view.as_widget_mut().layout(&mut tree, &renderer, &Limits::new(iced::Size::ZERO, iced::Size::new(800.0, 800.0)));
+            let mut op = Focus(vec![], set.map(block_id));
+            view.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, &mut op);
+            op.0.into_iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>()
+        };
+        assert_eq!(focused(&e, Some(1)), [block_id(1)]);
+        e.update(Msg::Edit(1, Action::Edit(Edit::Insert('!'))));
+        for (theirs, at) in [("one\n\nnew\n\n!two\n\nthree\n", 2), ("0\n\none\n\nnew\n\n!two\n\nthree\n", 3), ("0\n\n!two\n\nthree\n", 1), ("!two\n\n3\n\n4\n", 0)] {
+            e.take(theirs);
+            assert_eq!(focused(&e, None), [block_id(at)], "{theirs}");
+        }
     }
 
     #[test]

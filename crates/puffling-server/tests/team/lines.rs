@@ -142,7 +142,7 @@ async fn changes_travel_both_ways() {
     let local = Store::open(mine.path().into(), Author::User).unwrap();
     let b = local.create_board("Garden", Preset::Simple).unwrap();
     let (cloud, aside) = (sam.dir.path().join("cloud"), sam.dir.path().join("aside"));
-    line::share(cloud, aside, share(&local, &b).unwrap(), &sam.keys).await.unwrap();
+    line::ask_all(cloud, aside, share(&local, &b).unwrap(), &sam.keys).await.unwrap();
     sleep(Duration::from_millis(500)).await;
     assert_eq!(robin.store(Author::User).list_boards().unwrap().len(), 2);
 }

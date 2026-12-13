@@ -544,7 +544,11 @@ impl App {
                     self.on_disk(all);
                 }
                 DiskEvent::Boards => {
+                    let none = self.boards.is_empty();
                     self.refresh_boards();
+                    if none && self.current.is_none() && self.shows_cloud() {
+                        self.select_fallback();
+                    }
                     if self.current.as_ref().is_some_and(|c| !self.boards.iter().any(|(id, _)| id == c)) {
                         self.select_fallback();
                     }

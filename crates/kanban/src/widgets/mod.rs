@@ -2,6 +2,7 @@ pub mod above;
 pub mod aside;
 pub mod away;
 pub mod bars;
+pub mod by_key;
 pub mod carry;
 pub mod color_picker;
 pub mod controls;

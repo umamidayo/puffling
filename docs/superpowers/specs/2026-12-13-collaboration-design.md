@@ -16,7 +16,7 @@ Several people work on the same boards and docs, each in their own Puffling. Wor
 
 **Non-goals for the first version**
 - Accounts for strangers, payments, storage limits per customer **(owner: just our team first)**.
-- Letters and cursors appearing live, as in Google Docs **(owner: merge by paragraph)**.
+- Letters appearing one by one, as in Google Docs **(owner: merge by paragraph)**. Cursors do show, see "Who's here".
 - Boards limited to some members **(owner: the whole team sees every cloud board)**; view-only people **(owner: owner and members)**.
 - End-to-end encryption: whoever runs the server can read the cloud boards. The app says so where you join.
 - A phone or web version. Several cloud profiles at once (the design doesn't block it).
@@ -46,7 +46,7 @@ The look of every new screen is settled with mockups in the browser pane before 
 - **What marks the cloud**: a blue cloud before the board's name, the people who are here at the top right, and people's pictures on cards. The local profile has none of these and looks as it does today.
 - **First time in Cloud:** "Paste your invite", then your name. One line says who can read the boards.
 - **Copy to cloud** in a board's menu makes a new cloud board with its cards, archive, pages and files; its history isn't copied and the original stays. **Copy to this computer** does the reverse. A board is never in both.
-- **Who's here:** round pictures (first letter on a color) of people who have the board open; one on a card or page someone has open. Not stored anywhere.
+- **Who's here:** round pictures (first letter on a color) of people who have the board open; one on a card or page someone has open. In a page, also who's typing and where their cursor is, with their name and color **(owner, 2026-12-13, while part 3 was built; the look comes from a mockup)**. Not stored anywhere.
 - **Who did it:** "Sam" or "Sam's AI" on comments, the card's last move and in Activity.
 - **State of sending**, a row at the bottom of the boards list, above Team: nothing when all is sent, "3 waiting", or "Offline". A click shows details.
 - **Team** (a window, opened by a button above Preferences, only in the cloud): people, invites, your computers, deleted boards, leave, server address.
