@@ -9,6 +9,8 @@ pub mod docs;
 pub mod card_editor;
 pub mod connect;
 pub mod filter_bar;
+#[cfg(test)]
+mod film;
 pub mod fit;
 pub mod menus;
 pub mod panels;

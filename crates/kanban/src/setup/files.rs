@@ -11,6 +11,10 @@ pub const NAME: &str = "Puffling";
 /// The installer is the app with this at its end, so it stays an installer whatever its file is called.
 const MARK: &[u8] = b"\0puffling-installer";
 
+/// Our license, and those of the libraries inside.
+const LICENSES: &str = concat!(include_str!("../../../../LICENSE"), "\n\n", include_str!("../../../../THIRD-PARTY-NOTICES.txt"));
+const LICENSES_FILE: &str = "Licenses.txt";
+
 /// Where things go. Tests use their own.
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -103,6 +107,7 @@ fn install_bytes(p: &Places, program: &[u8], desktop_icon: bool) -> Result<bool,
         }
         return Err(copy(e));
     }
+    std::fs::write(p.program.join(LICENSES_FILE), LICENSES).map_err(copy)?;
     let mut running = false;
     for f in copies(p).into_iter().filter(|f| *f != exe) {
         running |= std::fs::remove_file(f).is_err();
@@ -136,6 +141,7 @@ fn install_bytes(p: &Places, program: &[u8], desktop_icon: bool) -> Result<bool,
 pub fn uninstall(p: &Places) -> Result<(), String> {
     // A folder someone works in can't be deleted, and that may be us.
     let _ = std::env::set_current_dir(std::env::temp_dir());
+    gone(&p.program.join(LICENSES_FILE))?;
     for f in copies(p) {
         // shortcut: a copy that is running (this one, at least) stays in the temp folder until Windows tidies it up, delete it at once if its 20-odd MB ever matter.
         if std::fs::remove_file(&f).is_err() {
