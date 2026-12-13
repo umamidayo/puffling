@@ -15,6 +15,7 @@ pub mod panels;
 pub mod top_bar;
 pub mod drag;
 pub mod keys;
+pub mod lift;
 pub mod preferences;
 pub mod settings;
 pub mod sidebar;
@@ -26,8 +27,8 @@ pub mod toasts;
 
 use crate::theme;
 use crate::icons;
-use iced::widget::{Space, center, column, container, float, mouse_area, opaque, pin, row, stack, text};
-use iced::{Alignment, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
+use iced::widget::{Space, column, container, float, pin, row, stack, text};
+use iced::{Alignment, Color, Element, Event, Fill, Point, Subscription, Task, Vector, keyboard, mouse, window};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
 use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
@@ -129,6 +130,9 @@ pub struct App {
     pub toasts: Toasts,
     pub drag: Drag,
     pub anims: Anims,
+    pub lift: lift::Lift,
+    /// The window that was just closed, while it shrinks away.
+    pub parting: Option<(Modal, Instant)>,
     /// Last cursor position in window coordinates (tracked only while a drag is active).
     pub cursor: Point,
     pub card_heights: HashMap<String, f32>,
@@ -196,6 +200,10 @@ pub enum Message {
     HoldToasts(bool),
     Tick(Instant),
     Drag(drag::Event),
+    /// Something that can be dragged (`true`: a card) was pressed, just before its `Drag(Press)`.
+    Grab(crate::widgets::carry::Grab, bool),
+    /// The picture of what was grabbed, with its number.
+    Pictured(u64, Option<iced::advanced::image::Allocation>),
     CursorMoved(Point),
     /// Only wakes `view` while something animates.
     Frame,
@@ -328,6 +336,8 @@ impl App {
             card_heights: HashMap::new(),
             hovered: None,
             modal: Modal::None,
+            lift: Default::default(),
+            parting: None,
             prefs,
             size: fit::DEFAULT,
             panels: Default::default(),
@@ -396,7 +406,7 @@ impl App {
                 self.editing = Editing::None;
                 self.docs = self.docs.fresh();
                 if !matches!(self.modal, Modal::Preferences(_) | Modal::Connect(_)) {
-                    self.modal = Modal::None;
+                    self.shut();
                 }
             }
         }
@@ -594,6 +604,7 @@ impl App {
     }
 
     pub fn run_op_on(&mut self, board_id: &str, op: Op) -> Option<ActivityEntry> {
+        let old = self.ctx.as_ref().map(|c| c.board.clone());
         let cue = self.ctx.as_ref().filter(|c| c.board.id == board_id).and_then(|c| alerts::cue(&op, &c.board));
         let result = self.store.execute(board_id, op);
         self.reload();
@@ -602,6 +613,7 @@ impl App {
         }
         match result {
             Ok(entry) => {
+                self.landed(old);
                 self.alerts.cues.extend(cue);
                 // No Undo button for a change that can't be undone (Delete forever).
                 let undo = entry.inverse.is_some().then(|| UndoTarget::Board { board_id: board_id.into(), entry_id: entry.id.clone() });
@@ -616,10 +628,12 @@ impl App {
     }
 
     pub fn undo_entry(&mut self, board_id: String, entry_id: String) {
+        let old = self.ctx.as_ref().map(|c| c.board.clone());
         let result = self.store.undo(&board_id, &entry_id);
         self.reload();
         match result {
             Ok(e) => {
+                self.landed(old);
                 let undo = UndoTarget::Board { board_id, entry_id: e.id.clone() };
                 self.toasts.push_for(e.card_id, e.text, Some(undo), Instant::now());
             }
@@ -779,6 +793,7 @@ impl App {
 
     fn drag_event(&mut self, ev: drag::Event) {
         let before = self.effective_target();
+        let held = self.drag.item().map(|i| i.id().to_string());
         let outcome = self.drag.handle(ev);
         let now = Instant::now();
         let after = self.effective_target();
@@ -787,7 +802,12 @@ impl App {
         }
         match outcome {
             Outcome::None | Outcome::Started => {}
-            Outcome::Cancelled => self.anims.clear(),
+            Outcome::Cancelled => {
+                self.anims.clear();
+                if let Some(id) = held {
+                    self.fall(id, now);
+                }
+            }
             Outcome::Click(Item::Card { id, .. }) => self.open_card(id),
             Outcome::Click(Item::Board { id, .. }) => {
                 if self.current.as_ref() != Some(&id) {
@@ -797,13 +817,17 @@ impl App {
             Outcome::Click(Item::Column { .. } | Item::Entry { .. }) => {}
             Outcome::Drop(Item::Entry { id, from_idx }, Target::EntrySlot(slot)) => {
                 self.anims.clear();
+                self.fall(id.clone(), now);
                 if let (Modal::Settings(s), Some(to_index)) = (&self.modal, drag::board_drop_index(from_idx, slot)) {
                     let kind = s.tab;
-                    self.run_op(Op::MoveEntry { kind, entry_id: id, to_index });
+                    if self.run_op(Op::MoveEntry { kind, entry_id: id.clone(), to_index }).is_some() {
+                        self.nudge(&id, now);
+                    }
                 }
             }
             Outcome::Drop(Item::Board { id, from_idx }, Target::BoardSlot(slot)) => {
                 self.anims.clear();
+                self.fall(id.clone(), now);
                 if let Some(to) = drag::board_drop_index(from_idx, slot) {
                     match self.store.move_board(&id, to) {
                         Ok(e) => {
@@ -812,18 +836,73 @@ impl App {
                         Err(e) => self.error(e),
                     }
                     self.refresh_boards();
+                    self.nudge(&id, now);
                 }
             }
             Outcome::Drop(item, target) => {
                 self.anims.clear();
+                self.fall(item.id().into(), now);
                 let op = self.ctx.as_ref().and_then(|c| drag::drop_op(&item, &target, &c.board));
                 if let Some(op) = op
                     && self.run_op(op).is_some()
-                    && let Item::Card { id, .. } = item
                 {
-                    self.anims.start_settle(id, now);
+                    self.nudge(item.id(), now);
                 }
             }
+        }
+    }
+
+    /// What was in the hand drops into the place it has now.
+    fn fall(&mut self, id: String, now: Instant) {
+        self.anims.start_fall(id, self.lift.hold(0.0), now);
+        self.lift.picture = None;
+    }
+
+    /// The neighbours of what was just dropped give way a little.
+    fn nudge(&mut self, id: &str, now: Instant) {
+        let beside = |ids: Vec<&str>| {
+            let i = ids.iter().position(|x| *x == id)?;
+            let at = |i: usize| ids.get(i).map(|s| s.to_string());
+            Some([i.checked_sub(1).and_then(at), at(i + 1)])
+        };
+        let found = beside(self.boards.iter().map(|b| b.0.as_str()).collect()).or_else(|| {
+            let b = &self.ctx.as_ref()?.board;
+            let mut lists: Vec<Vec<&str>> = b.columns.iter().map(|c| c.cards.iter().map(|k| k.id.as_str()).collect()).collect();
+            lists.push(b.columns.iter().map(|c| c.id.as_str()).collect());
+            lists.extend([EntryKind::Type, EntryKind::Priority, EntryKind::Tag].map(|k| b.settings.list(k).iter().map(|e| e.id.as_str()).collect()));
+            lists.into_iter().find_map(beside)
+        });
+        if let Some(found) = found {
+            self.anims.nudge(found, now);
+        }
+    }
+
+    /// Cards the user just moved to another column since `old` land there.
+    fn landed(&mut self, old: Option<kanban_core::model::Board>) {
+        let Some((old, new)) = old.zip(self.ctx.as_ref().map(|c| &c.board)).filter(|(o, n)| o.id == n.id) else { return };
+        let now = Instant::now();
+        let moved: Vec<_> = reload::left_their_column(&old, new)
+            .into_iter()
+            .filter_map(|id| {
+                let (c, _) = new.find_card(&id)?;
+                let col = &new.columns[c];
+                Some((id, col.id.clone(), theme::resolve(&col.color), c > 0 && c + 1 == new.columns.len()))
+            })
+            .collect();
+        for (card, column, color, last) in moved {
+            self.anims.land(card, column, color, last, now);
+        }
+    }
+
+    /// Closes the open window, which shrinks away by itself.
+    fn shut(&mut self) {
+        let was = std::mem::take(&mut self.modal);
+        self.part(was);
+    }
+
+    fn part(&mut self, was: Modal) {
+        if self.anims.enabled && !matches!(was, Modal::None) {
+            self.parting = Some((was, Instant::now()));
         }
     }
 
@@ -857,10 +936,10 @@ impl App {
             }
             self.alerts.sound_error = None;
         }
-        self.modal = match std::mem::take(&mut self.modal) {
-            Modal::Picker { target, color, back, .. } => {
+        match std::mem::take(&mut self.modal) {
+            Modal::Picker { target, color, icon, back } => {
                 // A color still being dragged was only shown, not saved.
-                if color.is_some_and(|c| c.value() != c.saved) {
+                if color.as_ref().is_some_and(|c| c.value() != c.saved) {
                     if target == PickTarget::Accent {
                         self.apply_look();
                     } else {
@@ -868,10 +947,13 @@ impl App {
                         self.refresh_boards();
                     }
                 }
-                back.map_or(Modal::None, |b| *b)
+                match back {
+                    Some(b) => self.modal = *b,
+                    None => self.part(Modal::Picker { target, color, icon, back }),
+                }
             }
-            _ => Modal::None,
-        };
+            was => self.part(was),
+        }
     }
 
     fn open_picker(&mut self, target: PickTarget) {
@@ -926,12 +1008,16 @@ impl App {
             Msg::DeleteMine(r) => {
                 let uses = icon_uses(&self.store, &r);
                 if uses > 0 {
+                    crate::widgets::fx::failed();
                     picker.error = Some(format!("That icon is used in {uses} place{}. Change those first.", if uses == 1 { "" } else { "s" }));
                     return Task::none();
                 }
                 match icons::delete_custom(self.store.data_dir(), &r) {
                     Ok(()) => picker.mine.retain(|x| *x != r),
-                    Err(e) => picker.error = Some(format!("Couldn't delete that icon: {e}")),
+                    Err(e) => {
+                        crate::widgets::fx::failed();
+                        picker.error = Some(format!("Couldn't delete that icon: {e}"));
+                    }
                 }
                 return Task::none();
             }
@@ -1058,6 +1144,7 @@ impl App {
                 if name.is_empty() {
                     None
                 } else if settings::name_taken(list, &name, None) {
+                    crate::widgets::fx::failed();
                     s.error = Some("Already exists".into());
                     None
                 } else {
@@ -1086,6 +1173,7 @@ impl App {
                     if name.is_empty() || unchanged {
                         None
                     } else if settings::name_taken(list, &name, Some(&id)) {
+                        crate::widgets::fx::failed();
                         s.error = Some("Already exists".into());
                         s.renaming = Some((id, value));
                         None
@@ -1129,11 +1217,13 @@ impl App {
     }
 
     fn modal_layer(&self) -> Option<Element<'_, Message>> {
+        let open = !matches!(self.modal, Modal::None);
+        let modal = if open { &self.modal } else { &self.parting.as_ref()?.0 };
         // Preferences and Connect open without a board too.
         let b = self.ctx.as_ref().map(|c| &c.board);
         // Scrolls when the window is too low for all of it.
         let low = |e| crate::widgets::scroll::scroll(iced::widget::scrollable(e).id("dialog-scroll").auto_scroll(true));
-        let dialog = match &self.modal {
+        let dialog = match modal {
             Modal::None => return None,
             Modal::CardEditor(s) => container(card_editor::view(self, s, b?)).width(card_editor::WIDTH),
             Modal::Picker { target, color, icon, .. } => {
@@ -1150,8 +1240,16 @@ impl App {
             Modal::Connect(s) => container(connect::view(self, s)).max_height(760.0),
             Modal::Preferences(s) => container(low(preferences::view(self, s))),
         };
-        let scrim = mouse_area(container(Space::new()).width(Fill).height(Fill).style(theme::scrim)).on_press(Message::CloseModal);
-        Some(stack![scrim, center(opaque(dialog.style(theme::dialog).id("dialog"))).padding(if self.narrow() { 12 } else { 30 })].into())
+        let key = {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            std::mem::discriminant(modal).hash(&mut h);
+            if let Modal::CardEditor(s) = modal {
+                s.card.id.hash(&mut h);
+            }
+            h.finish()
+        };
+        Some(crate::widgets::window::window(dialog.style(theme::dialog).id("dialog"), key, open, if self.narrow() { 12.0 } else { 30.0 }, Message::CloseModal))
     }
 
     /// A text field has the keyboard: inline edits, and the column menu's WIP field
@@ -1358,6 +1456,9 @@ impl App {
                 if t == BoardTab::Docs && self.tab != t {
                     self.docs.list_open = self.docs.open.is_none() && !self.docs.pages.is_empty();
                 }
+                if self.tab != t {
+                    self.anims.start_turn(if t as u8 > self.tab as u8 { 1.0 } else { -1.0 }, Instant::now());
+                }
                 self.tab = t;
                 self.purge_ask = None;
                 self.menu = None;
@@ -1433,7 +1534,12 @@ impl App {
                 self.docs_tick(now);
             }
             Message::Drag(ev) => self.drag_event(ev),
+            Message::Grab(g, card) => return self.grabbed(g, card),
+            Message::Pictured(nth, p) => self.pictured(nth, p),
             Message::CursorMoved(p) => {
+                if self.drag.is_dragging() {
+                    self.lift.moved(p.x - self.cursor.x);
+                }
                 self.cursor = p;
                 self.drag_event(drag::Event::Move(p));
             }
@@ -1442,6 +1548,10 @@ impl App {
                 if self.leaving.is_some_and(|t| t <= Instant::now()) {
                     self.reload_pending = true;
                 }
+                if self.drag.is_dragging() {
+                    self.lift.step(Instant::now());
+                }
+                self.parting.take_if(|p| p.1.elapsed() > crate::widgets::window::GONE);
             }
             Message::CardSize(id, h) => {
                 self.card_heights.insert(id, h);
@@ -1600,7 +1710,7 @@ impl App {
         subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
         subs.push(window::open_events().map(|id| Message::Window(titlebar::Msg::Opened(id))));
         let now = Instant::now();
-        if self.anims.is_animating(now) || self.panels.is_animating(now) || self.start.is_animating(now) || (self.docs.list_open && self.docs.lit.is_some_and(|l| l.is_animating(now))) {
+        if self.anims.is_animating(now) || self.parting.is_some() || (self.drag.is_dragging() && self.lift.is_moving()) || self.panels.is_animating(now) || self.start.is_animating(now) || (self.docs.list_open && self.docs.lit.is_some_and(|l| l.is_animating(now))) {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         Subscription::batch(subs)
@@ -1609,17 +1719,14 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         // Another board slides in from the direction it has in the list.
         let left = self.anims.hop(Instant::now()).1;
-        let board = crate::widgets::live::live(board_view::view(self), |_, _| {}).shift(move |_| Vector::new(0.0, 26.0 * left)).veil(theme::alpha(theme::tok().bg, left.abs()));
+        let (aside, shade) = self.covered(Instant::now());
+        let veil = if shade > 0.0 { theme::alpha(Color::BLACK, 0.4 * shade) } else { theme::alpha(theme::tok().bg, left.abs()) };
+        let board = crate::widgets::live::live(board_view::view(self), |_, _| {}).push(28.0 * aside).shift(move |_| Vector::new(0.0, 26.0 * left)).veil(veil);
         let mut layers = stack![column![titlebar::view(self.maximized), self.beside(board.into())]];
         // Always there, like the menu's layer below.
         layers = layers.push(self.floating_panel().unwrap_or_else(|| Space::new().into()));
-        if let Some(modal) = self.modal_layer() {
-            layers = layers.push(modal);
-        }
-        if let Some(ghost) = self.ghost() {
-            layers = layers.push(ghost);
-        }
-        // Always there, so that opening a right-click menu doesn't shift the layers above it.
+        layers = layers.push(self.modal_layer().unwrap_or_else(|| Space::new().into()));
+        layers = layers.push(self.ghost().unwrap_or_else(|| Space::new().into()));
         layers = layers.push(self.context_menu().unwrap_or_else(|| Space::new().into()));
         crate::widgets::fx::layer(crate::widgets::hold_scroll::hold_scroll(layers.push(self.toast_layer())))
     }
@@ -1627,16 +1734,20 @@ impl App {
     /// The floating copy of what is being dragged, under the cursor.
     fn ghost(&self) -> Option<Element<'_, Message>> {
         let b = &self.ctx.as_ref()?.board;
+        if let (Some(Item::Card { .. }), Some((picture, at, tilt))) = (self.drag.item(), self.tilted()) {
+            return Some(crate::widgets::live::live(Space::new().width(Fill).height(Fill), move |p, _| p.picture(&picture, at, tilt.to_radians())).into());
+        }
         let dir = self.store.data_dir();
+        let wide = |w: f32| self.lift.grab.map_or(w, |g| g.from.width);
         let (content, width): (Element<'_, Message>, f32) = match self.drag.item()? {
             Item::Card { id, .. } => {
                 let (c, i) = b.find_card(id)?;
-                let w = board_view::inner_card_width(board_view::card_width(b.layout.card_width));
+                let w = wide(board_view::inner_card_width(board_view::card_width(b.layout.card_width)));
                 (board_view::card_face(self, b, &b.columns[c].cards[i], w, dir, 1.0), w)
             }
             Item::Column { id, .. } => {
                 let col = b.columns.iter().find(|c| c.id == *id)?;
-                let w = board_view::card_width(b.layout.card_width);
+                let w = wide(board_view::card_width(b.layout.card_width));
                 (container(board_view::column_header(self, col, dir)).padding(12).width(w).style(theme::lifted).into(), w)
             }
             Item::Entry { id, .. } => {
@@ -1645,16 +1756,17 @@ impl App {
                 let content = row![container(Space::new().width(12).height(12)).style(theme::fill(theme::resolve(&e.color), 6.0)), text(&e.name).size(theme::ts(13.0))]
                     .spacing(10)
                     .align_y(Alignment::Center);
-                (container(content).padding([8, 12]).width(240).style(theme::lifted).into(), 240.0)
+                let w = wide(240.0);
+                (container(content).padding([8, 12]).width(w).style(theme::lifted).into(), w)
             }
             Item::Board { id, .. } => {
                 let (id, name) = self.boards.iter().find(|(b, _)| b == id)?;
-                let w = self.open_width(panels::Which::Boards) - 10.0;
+                let w = wide(self.open_width(panels::Which::Boards) - 10.0);
                 (container(sidebar::board_row(self, id, name, false, false)).width(w).style(theme::lifted).into(), w)
             }
         };
-        let grab = Vector::new(width / 2.0, 18.0);
-        Some(pin(float(content).scale(1.03)).x(self.cursor.x - grab.x).y(self.cursor.y - grab.y).into())
+        let grab = self.lift.hold(width);
+        Some(pin(float(content).scale(lift::GROWN)).x(self.cursor.x - grab.x).y(self.cursor.y - grab.y).into())
     }
 
     fn toast_layer(&self) -> Element<'_, Message> {
@@ -1735,6 +1847,98 @@ pub(crate) mod tests {
         assert!(app.anims.settle(&a, Instant::now()) > 0.0);
         let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
         assert_eq!(card_ids(&app, 0)[0], a);
+    }
+
+    fn landings(app: &App, id: &str) -> Option<bool> {
+        app.anims.landing(id, Instant::now()).map(|l| l.last)
+    }
+
+    #[test]
+    fn a_card_that_changes_column_lands() {
+        let (_d, mut app) = test_app();
+        let a = add_card(&mut app, 0, "a");
+        let b = add_card(&mut app, 0, "b");
+        let item = |id: &str, from_idx| drag::Item::Card { id: id.into(), from_col: 0, from_idx };
+        assert_eq!(landings(&app, &a), None, "being added isn't a change of column");
+        drag(&mut app, item(&a, 0), drag::Event::HoverCard { col: 0, idx: 1, y: 50.0, height: 60.0, lane: None });
+        assert_eq!(landings(&app, &a), None, "nor is another place in the same one");
+        drag(&mut app, item(&b, 0), drag::Event::HoverColumnEnd { col: 1, len: 0, lane: None });
+        assert_eq!(landings(&app, &b), Some(false));
+        assert!(app.anims.glow(&board(&app).columns[1].id, Instant::now() + Duration::from_millis(200)) > 0.0);
+        let _ = app.update(Message::Key(Action::Undo));
+        assert!(app.anims.glow(&first_col(&app), Instant::now()) > 0.9, "undo takes it back, with sparks");
+        let last = board(&app).columns.last().unwrap().id.clone();
+        let _ = app.update(Message::MoveCardTo(a.clone(), last));
+        assert_eq!(landings(&app, &a), Some(true));
+        app.selected = Some(b.clone());
+        let _ = app.update(Message::Key(Action::Move(Dir::Right)));
+        assert_eq!(landings(&app, &b), Some(false));
+        app.anims = Anims::with_enabled(false);
+        let _ = app.update(Message::Key(Action::Move(Dir::Left)));
+        assert_eq!(landings(&app, &b), None);
+    }
+
+    #[test]
+    fn what_is_dragged_stays_where_it_was_taken_and_falls_back_on_esc() {
+        let (_d, mut app) = test_app();
+        add_card(&mut app, 0, "first");
+        let a = add_card(&mut app, 0, "taken");
+        app.toasts.items.clear();
+        fn see(app: &App) -> iced_test::Simulator<'_, Message> {
+            iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view())
+        }
+        let title = see(&app).find("taken").unwrap().bounds();
+        let at = Point::new(title.x + 30.0, title.y + 5.0);
+        let mut ui = see(&app);
+        ui.point_at(at);
+        let _ = ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+        for m in ui.into_messages().collect::<Vec<_>>() {
+            let _ = app.update(m);
+        }
+        let to = Point::new(at.x + 200.0, at.y + 100.0);
+        for p in [at, to] {
+            let _ = app.update(Message::CursorMoved(p));
+        }
+        assert!(app.drag.is_dragging());
+        // Seen at its usual size, its title is still as far from the pointer.
+        let held = see(&app).find("taken").unwrap().bounds();
+        assert!((held.x - title.x - 200.0).abs() < 1.0 && (held.y - title.y - 100.0).abs() < 1.0, "{held:?} {title:?}");
+        let _ = app.update(Message::Drag(drag::Event::Cancel));
+        assert!(app.anims.fall(&a, Instant::now()).is_some());
+        assert_eq!(card_ids(&app, 0)[1], a);
+        assert!(app.anims.fall(&a, Instant::now() + Duration::from_secs(1)).is_none());
+    }
+
+    #[test]
+    fn nothing_waits_for_a_closing_window() {
+        let (_d, mut app) = test_app();
+        let (a, b) = (add_card(&mut app, 0, "a"), add_card(&mut app, 0, "b"));
+        app.open_card(a);
+        let _ = app.update(Message::CloseModal);
+        assert!(matches!(app.modal, Modal::None) && matches!(app.parting, Some((Modal::CardEditor(_), _))));
+        app.open_card(b.clone());
+        assert!(matches!(&app.modal, Modal::CardEditor(s) if s.card.id == b));
+        let _ = app.update(Message::CloseModal);
+        std::thread::sleep(crate::widgets::window::GONE + Duration::from_millis(20));
+        let _ = app.update(Message::Frame);
+        assert!(app.parting.is_none());
+        app.anims.enabled = false;
+        app.open_card(b);
+        let _ = app.update(Message::CloseModal);
+        assert!(app.parting.is_none());
+    }
+
+    #[test]
+    fn pages_come_from_their_side() {
+        let (_d, mut app) = test_app();
+        let turn = |app: &mut App, t| {
+            let _ = app.update(Message::Tab(t));
+            app.anims.turn(Instant::now())
+        };
+        assert!(turn(&mut app, BoardTab::Docs) > 0.5);
+        assert!(turn(&mut app, BoardTab::Archive) < -0.5);
+        assert!(turn(&mut app, BoardTab::Docs) > 0.5);
+        assert_eq!(app.anims.turn(Instant::now() + Duration::from_secs(1)), 0.0);
     }
 
     #[test]
@@ -2234,6 +2438,7 @@ mod disk_reload {
         std::thread::sleep(anim::FADE_OUT);
         let _ = app.update(Message::Frame);
         assert_eq!(card_ids(&app, 1), std::slice::from_ref(&a));
+        assert_eq!(app.anims.landing(&a, Instant::now()), None, "Claude's moves stay quiet");
         let seen = app.anims.seen(&a, Instant::now());
         assert!(seen.hidden > 0.0 && seen.wash > 0.0, "{seen:?}");
         let t = app.toasts.items.last().unwrap().clone();

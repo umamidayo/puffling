@@ -5,6 +5,7 @@ use super::{App, Editing, Message, board_view, start};
 use crate::icons::{self, IconHandle};
 use crate::theme::{self, MEDIUM, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::away::away;
+use crate::widgets::carry::carry;
 use crate::widgets::controls::{round_in, tip, well};
 use crate::widgets::live::{Live, glyph, live};
 use crate::widgets::scroll::scroll;
@@ -157,7 +158,8 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
             list = list.push(container(body).padding(Padding::ZERO.bottom(ROW_GAP)));
             continue;
         }
-        let mut area = mouse_area(body)
+        let held = carry(body, |g| Message::Grab(g, false)).fall(app.anims.fall(id, now)).nudge(iced::Vector::new(0.0, app.anims.nudged(id, now)));
+        let mut area = mouse_area(held)
             .on_press(Message::Drag(DragEvent::Press(Item::Board { id: id.clone(), from_idx: i })))
             .on_release(Message::Drag(DragEvent::Release))
             .on_double_click(Message::StartEdit(Editing::BoardName { board_id: id.clone(), value: name.clone() }))

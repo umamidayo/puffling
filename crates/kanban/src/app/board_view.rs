@@ -5,6 +5,7 @@ use crate::icons;
 use super::menus::MenuId;
 use super::anim::pop;
 use crate::widgets::away::away;
+use crate::widgets::carry::carry;
 use crate::widgets::controls::{SHAKE, action, nothing, round_in, shake, tip, well};
 use crate::widgets::live::{glyph, live};
 use crate::widgets::popup::At;
@@ -12,7 +13,7 @@ use crate::theme::{self, CARD_WIDTH, MEDIUM, tok, SEMIBOLD, SOFT, mix, resolve, 
 use crate::widgets::roll::roll;
 use crate::widgets::scroll::scroll;
 use iced::widget::{Space, button, canvas, column, container, mouse_area, row, scrollable, sensor, text, text_input, tooltip};
-use iced::{Alignment, Color, Element, Fill, Padding, mouse};
+use iced::{Alignment, Color, Element, Fill, Padding, Vector, mouse};
 use jiff::civil::Date;
 use kanban_core::lanes;
 use kanban_core::model::{Author, Board, Card, CardHeight, CardWidth, ChecklistItem, Column, LaneBy, Layout, LayoutMode, Settings};
@@ -153,7 +154,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let on_board = app.tab == BoardTab::Board;
     if !on_board {
         let body = if app.tab == BoardTab::Docs { super::docs::pages::view(app) } else { super::archive_view::view(app) };
-        return column![top, body].spacing(14).padding(around).into();
+        return column![top, paged(app, body, now)].spacing(14).padding(around).into();
     }
 
     let (shown, all) = shown_counts(app);
@@ -185,7 +186,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .direction(direction)
         .width(Fill)
         .height(Fill));
-    column![top, board].spacing(18).padding(around).into()
+    column![top, paged(app, board, now)].spacing(18).padding(around).into()
+}
+
+/// Board, Archive or Docs, sliding in from its side when it was just opened.
+fn paged<'a>(app: &App, page: Element<'a, Message>, now: Instant) -> Element<'a, Message> {
+    let left = app.anims.turn(now);
+    live(page, |_, _| {}).shift(move |_| Vector::new(60.0 * left, 0.0)).veil(theme::alpha(tok().bg, left.abs())).into()
 }
 
 /// Columns per row in the Rows arrangement, kept to 2–6 whatever the file says.
@@ -233,6 +240,7 @@ fn columns_in<'a>(app: &'a App, b: &'a Board, range: std::ops::Range<usize>, cw:
     for (ci, col) in b.columns.iter().enumerate().take(range.end).skip(range.start) {
         cols = cols.push(column_gap(app, ci, cw, now));
         let view = column_view(app, b, ci, col, cw, dir, now, dragging_column == Some(col.id.as_str()));
+        let view = carry(view, |g| Message::Grab(g, false)).fall(app.anims.fall(&col.id, now)).nudge(Vector::new(app.anims.nudged(&col.id, now), 0.0));
         let mut area = mouse_area(container(view).padding(Padding::ZERO.right(COL_GAP)));
         if !app.drag.is_idle() {
             area = area.on_move(move |p| Message::Drag(DragEvent::HoverColumn { idx: ci, x: p.x, width: cw + COL_GAP }));
@@ -474,7 +482,8 @@ fn card_item<'a>(
             .on_resize(move |s| Message::CardSize(id.clone(), s.height))
             .into()
     };
-    let mut area = mouse_area(face)
+    let held = carry(face, |g| Message::Grab(g, true)).fall(app.anims.fall(&card.id, now)).landing(app.anims.landing(&card.id, now)).nudge(Vector::new(0.0, app.anims.nudged(&card.id, now)));
+    let mut area = mouse_area(held)
         .on_press(Message::Drag(DragEvent::Press(Item::Card { id: card.id.clone(), from_col: ci, from_idx: i })))
         // A fast click delivers press and release together, before the release listener subscribes.
         .on_release(Message::Drag(DragEvent::Release))
@@ -497,7 +506,9 @@ fn columns_stack<'a>(app: &'a App, b: &'a Board, cw: f32, dir: &'a Path, now: In
     let mut bands = column![];
     for (ci, col) in b.columns.iter().enumerate() {
         bands = bands.push(band_gap(app, ci, now));
-        let mut area = mouse_area(container(stack_band(app, b, ci, col, cw, dir, now, dragging_column == Some(col.id.as_str()))).padding(Padding::ZERO.bottom(COL_GAP)));
+        let band = stack_band(app, b, ci, col, cw, dir, now, dragging_column == Some(col.id.as_str()));
+        let band = carry(band, |g| Message::Grab(g, false)).fall(app.anims.fall(&col.id, now)).nudge(Vector::new(0.0, app.anims.nudged(&col.id, now)));
+        let mut area = mouse_area(container(band).padding(Padding::ZERO.bottom(COL_GAP)));
         if !app.drag.is_idle() {
             // Bands vary in height, so a dropped column lands before the band under the pointer.
             area = area.on_move(move |_| Message::Drag(DragEvent::HoverColumn { idx: ci, x: 0.0, width: 1.0 }));
@@ -557,7 +568,7 @@ fn stack_band<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f3
         body = body.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(ts(12.0)).color(tok().muted));
     }
     let body = body.push(container(add_card(app, b, ci, col, None, None)).width(cw));
-    container(body).padding(COL_PAD).width(Fill).style(theme::column_style(resolve(&col.color), 0.0, dim)).into()
+    container(body).padding(COL_PAD).width(Fill).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)).into()
 }
 
 /// "+ Add card" (or its input while typing) at the end of a column or lane cell.
@@ -584,17 +595,18 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
     // The button under it is the one that helps.
     let empty = (col.cards.is_empty() && !typing && app.drag.is_idle()).then(|| nothing("No cards yet", None));
     let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(empty).push(add_card(app, b, ci, col, None, None));
-    container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), 0.0, dim)).into()
+    container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)).into()
 }
 
 /// Swimlanes: column heads once at the top, then a row of cells per lane.
 fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path, now: Instant) -> Element<'a, Message> {
     let cell = |content: Element<'a, Message>, col: &Column| {
-        container(container(content).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), 0.0, false))).padding(Padding::ZERO.right(COL_GAP))
+        container(container(content).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), false))).padding(Padding::ZERO.right(COL_GAP))
     };
     let mut heads = row![];
     for (ci, col) in b.columns.iter().enumerate() {
-        let mut area = mouse_area(cell(column_head(app, ci, col, dir).into(), col));
+        let held = carry(cell(column_head(app, ci, col, dir).into(), col), |g| Message::Grab(g, false)).fall(app.anims.fall(&col.id, now));
+        let mut area = mouse_area(held);
         if !app.drag.is_idle() {
             area = area.on_move(move |p| Message::Drag(DragEvent::HoverColumn { idx: ci, x: p.x, width: cw + COL_GAP }));
         }

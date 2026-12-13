@@ -108,7 +108,9 @@ fn entry_row<'a>(app: &'a App, s: &'a State, b: &'a Board, i: usize, e: &'a Entr
     r = r.push(container(name).width(Fill));
     r = r.push(text(if n == 0 { "unused".into() } else { format!("used by {}", cards(n)) }).size(ts(12.0)).color(tok().muted));
     r = r.push(round_in("trash-2", tok().muted, 26.0, Some(msg(Msg::Delete(e.id.clone())))));
-    let mut area = mouse_area(container(r).height(ROW_H).align_y(Alignment::Center)).on_release(Message::Drag(DragEvent::Release));
+    let now = std::time::Instant::now();
+    let held = crate::widgets::carry::carry(container(r).height(ROW_H).align_y(Alignment::Center), |g| Message::Grab(g, false)).fall(app.anims.fall(&e.id, now)).nudge(iced::Vector::new(0.0, app.anims.nudged(&e.id, now)));
+    let mut area = mouse_area(held).on_release(Message::Drag(DragEvent::Release));
     if app.drag.is_dragging() {
         area = area.on_move(move |p| Message::Drag(DragEvent::HoverEntry { idx: i, y: p.y, height: ROW_H }));
     }

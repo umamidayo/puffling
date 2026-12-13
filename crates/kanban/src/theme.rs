@@ -321,10 +321,6 @@ pub fn window_button(close: bool) -> impl Fn(&Theme, button::Status) -> button::
 }
 
 /// The dimmed backdrop behind a dialog.
-pub fn scrim(_: &Theme) -> container::Style {
-    container::Style { background: Some(alpha(Color::BLACK, 0.6).into()), ..Default::default() }
-}
-
 /// A dialog surface.
 pub fn dialog(_: &Theme) -> container::Style {
     container::Style {

@@ -1,11 +1,17 @@
 //! Animation bookkeeping for drag-and-drop: the opening/closing gap and the drop settle.
 use super::drag::Target;
-use iced::Animation;
+use iced::{Animation, Color, Vector};
 use iced::animation::Easing;
 use std::time::{Duration, Instant};
 
-const SLOT: Duration = Duration::from_millis(150);
-const SETTLE: Duration = Duration::from_millis(180);
+const SLOT: Duration = Duration::from_millis(190);
+/// What is let go drops into its place, ms.
+pub const FALL: u64 = 150;
+const SETTLE: Duration = Duration::from_millis(FALL);
+/// Its neighbours give way a little as it lands.
+const NUDGE: Duration = Duration::from_millis(160);
+/// A column a card came to lights up.
+const GLOW: Duration = Duration::from_millis(600);
 /// Claude's changes: the card fades out, in at its new place, and loses its violet wash.
 pub const FADE_OUT: Duration = Duration::from_millis(140);
 const FADE_IN: Duration = Duration::from_millis(180);
@@ -79,9 +85,25 @@ impl Glide {
 }
 
 /// How far something that began at `start` has come, 0 to 1, slowing down.
-fn out(now: Instant, start: Instant, lasts: Duration) -> f32 {
+pub fn out(now: Instant, start: Instant, lasts: Duration) -> f32 {
     let t = (now.saturating_duration_since(start).as_secs_f32() / lasts.as_secs_f32().max(0.001)).min(1.0);
     1.0 - (1.0 - t).powi(3)
+}
+
+/// Something was just let go, held `grab` from its top left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fall {
+    pub at: Instant,
+    pub grab: Vector,
+}
+
+/// A card came to another column, of this `color`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landing {
+    pub at: Instant,
+    pub color: Color,
+    /// It is the board's last one.
+    pub last: bool,
 }
 
 /// Why a card looks different for a moment.
@@ -110,6 +132,15 @@ pub struct Anims {
     closing: Option<(Target, Animation<bool>)>,
     settle: Option<(String, Animation<bool>)>,
     moments: Vec<(String, Moment, Instant)>,
+    fall: Option<(String, Fall)>,
+    /// What lies before and after the thing that was dropped, and when it lands.
+    nudged: Option<([Option<String>; 2], Instant)>,
+    /// Cards that just changed column.
+    landings: Vec<(String, Landing)>,
+    /// Columns they came to, lit from then on.
+    glows: Vec<(String, Instant)>,
+    /// Another page slides in from the right (1) or the left (-1).
+    turn: Option<(f32, Instant)>,
     /// The distance in the list between the board that was open and the one that is now.
     hop: Option<(f32, Instant)>,
     /// Off: everything jumps to its end state (Preferences, stage 5).
@@ -129,7 +160,7 @@ impl Moment {
 
 impl Default for Anims {
     fn default() -> Self {
-        Anims { slot: None, closing: None, settle: None, moments: Vec::new(), hop: None, enabled: true }
+        Anims { slot: None, closing: None, settle: None, moments: Vec::new(), fall: None, nudged: None, landings: Vec::new(), glows: Vec::new(), turn: None, hop: None, enabled: true }
     }
 }
 
@@ -159,7 +190,7 @@ impl Anims {
                 }
                 other => {
                     self.closing = other;
-                    self.anim(SLOT).go(true, now)
+                    self.anim(SLOT).easing(Easing::Custom(pop)).go(true, now)
                 }
             };
             self.slot = Some((t, a));
@@ -172,7 +203,7 @@ impl Anims {
             .into_iter()
             .flatten()
             .find(|(s, _)| s == t)
-            .map_or(0.0, |(_, a)| a.interpolate(0.0, full, now))
+            .map_or(0.0, |(_, a)| a.interpolate(0.0, full, now).max(0.0))
     }
 
     /// Drop everything at once (a drop or cancel).
@@ -181,8 +212,62 @@ impl Anims {
         self.closing = None;
     }
 
-    pub fn start_settle(&mut self, card_id: String, now: Instant) {
-        self.settle = Some((card_id, self.anim(SETTLE).go(true, now)));
+    /// `id` was let go and drops into its place.
+    pub fn start_fall(&mut self, id: String, grab: Vector, now: Instant) {
+        self.settle = Some((id.clone(), self.anim(SETTLE).go(true, now)));
+        self.fall = self.enabled.then_some((id, Fall { at: now, grab }));
+    }
+
+    /// For a short while only, or something shown again later would fall once more.
+    pub fn fall(&self, id: &str, now: Instant) -> Option<Fall> {
+        self.fall.as_ref().filter(|(f, at)| f == id && now.saturating_duration_since(at.at) < GLOW).map(|f| f.1)
+    }
+
+    /// What lies beside the thing that is falling.
+    pub fn nudge(&mut self, beside: [Option<String>; 2], now: Instant) {
+        self.nudged = self.enabled.then_some((beside, now + Duration::from_millis(FALL * 2 / 3)));
+    }
+
+    /// How far `id` gives way: below 0 towards the start.
+    pub fn nudged(&self, id: &str, now: Instant) -> f32 {
+        let Some(([before, after], at)) = &self.nudged else { return 0.0 };
+        let t = (now.saturating_duration_since(*at).as_secs_f32() / NUDGE.as_secs_f32()).min(1.0);
+        let by = 3.0 * (t * std::f32::consts::PI).sin();
+        match id {
+            _ if before.as_deref() == Some(id) => -by,
+            _ if after.as_deref() == Some(id) => by,
+            _ => 0.0,
+        }
+    }
+
+    /// A card came to another column. When it was dropped there, that shows once it has fallen.
+    pub fn land(&mut self, card: String, column: String, color: Color, last: bool, now: Instant) {
+        self.landings.retain(|(_, l)| now.saturating_duration_since(l.at) < GLOW);
+        self.glows.retain(|(c, at)| *c != column && now.saturating_duration_since(*at) < GLOW);
+        if self.enabled {
+            let lit = if self.fall(&card, now).is_some_and(|f| f.at == now) { now + Duration::from_millis(FALL) } else { now };
+            self.landings.push((card, Landing { at: now, color, last }));
+            self.glows.push((column, lit));
+        }
+    }
+
+    pub fn landing(&self, card: &str, now: Instant) -> Option<Landing> {
+        self.landings.iter().find(|(c, l)| c == card && now.saturating_duration_since(l.at) < GLOW).map(|l| l.1)
+    }
+
+    /// How much of the light of a landing is on `column`, 0 to 1.
+    pub fn glow(&self, column: &str, now: Instant) -> f32 {
+        self.glows.iter().find(|(c, at)| c == column && *at <= now).map_or(0.0, |(_, at)| 1.0 - (now.saturating_duration_since(*at).as_secs_f32() / GLOW.as_secs_f32()).min(1.0))
+    }
+
+    /// The page to the right (1) or left (-1) was opened.
+    pub fn start_turn(&mut self, way: f32, now: Instant) {
+        self.turn = self.enabled.then_some((way, now));
+    }
+
+    /// How much of the page's way in is left, 1 (or -1) to 0.
+    pub fn turn(&self, now: Instant) -> f32 {
+        self.turn.map_or(0.0, |(way, at)| way * (1.0 - out(now, at, SLIDE)))
     }
 
     /// How "lifted" a just-dropped card still looks: 1.0 at the drop, 0.0 at rest.
@@ -228,6 +313,9 @@ impl Anims {
 
     pub fn is_animating(&self, now: Instant) -> bool {
         self.hop.is_some_and(|h| now.saturating_duration_since(h.1) < HOP)
+            || self.turn.is_some_and(|h| now.saturating_duration_since(h.1) < SLIDE)
+            || self.nudged.as_ref().is_some_and(|n| now < n.1 + NUDGE)
+            || self.glows.iter().any(|g| now < g.1 + GLOW)
             || self.slot.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.closing.as_ref().is_some_and(|s| s.1.is_animating(now))
             || self.settle.as_ref().is_some_and(|s| s.1.is_animating(now))
@@ -281,7 +369,7 @@ mod tests {
     fn settle_goes_to_rest() {
         let t0 = Instant::now();
         let mut a = Anims::default();
-        a.start_settle("c".into(), t0);
+        a.start_fall("c".into(), Vector::ZERO, t0);
         assert!((a.settle("c", t0) - 1.0).abs() < 1e-6);
         assert_eq!(a.settle("c", t0 + MS(300)), 0.0);
         assert_eq!(a.settle("other", t0), 0.0);

@@ -97,6 +97,9 @@ impl App {
                         Err(failed.join("\n"))
                     }
                 });
+                if matches!(s.setup, Some(Err(_))) {
+                    crate::widgets::fx::failed();
+                }
             }
             Msg::Copy(t) => return iced::clipboard::write(t),
             Msg::Test => {

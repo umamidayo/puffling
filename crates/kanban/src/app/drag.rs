@@ -1,13 +1,13 @@
 //! Drag-and-drop as a state machine, independent of the window.
 //!
 //! `mouse_area::on_press` carries no position and the cursor isn't tracked while idle,
-//! so the first `Move` after `Press` sets the origin and the 5 px threshold is measured from there.
+//! so the first `Move` after `Press` sets the origin and the 4 px threshold is measured from there.
 use iced::Point;
 use kanban_core::lanes;
 use kanban_core::model::Board;
 use kanban_core::ops::Op;
 
-pub const THRESHOLD: f32 = 5.0;
+pub const THRESHOLD: f32 = 4.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
@@ -16,6 +16,14 @@ pub enum Item {
     Board { id: String, from_idx: usize },
     /// A priority, type or tag in board settings.
     Entry { id: String, from_idx: usize },
+}
+
+impl Item {
+    pub fn id(&self) -> &str {
+        match self {
+            Item::Card { id, .. } | Item::Column { id, .. } | Item::Board { id, .. } | Item::Entry { id, .. } => id,
+        }
+    }
 }
 
 /// A gap between items: slot `i` is just before item `i`; slot `len` is the end.
@@ -56,7 +64,7 @@ pub enum State {
 pub enum Outcome {
     None,
     Started,
-    /// Released before moving 5 px.
+    /// Released before moving 4 px.
     Click(Item),
     Drop(Item, Target),
     Cancelled,

@@ -89,7 +89,10 @@ pub fn burst(b: &Burst, now: Instant) {
             let angle = random() * std::f32::consts::TAU;
             let dir = Vector::new(angle.cos(), angle.sin());
             let r = b.from;
-            let from = Point::new(r.center_x() + dir.x * r.width / 2.0, r.center_y() + dir.y * r.height / 2.0);
+            let (w, h) = (r.width / 2.0, r.height / 2.0);
+            // As far as the edge goes in that direction.
+            let edge = if w > 0.0 && h > 0.0 { 1.0 / (dir.x.abs() / w).max(dir.y.abs() / h) } else { 0.0 };
+            let from = r.center() + dir * edge;
             let far = b.reach * (0.45 + 0.55 * random());
             s.push(Spark {
                 from,

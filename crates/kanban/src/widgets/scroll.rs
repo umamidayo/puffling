@@ -15,13 +15,21 @@ const THIN: f32 = 6.0;
 const THICK: f32 = 13.0;
 const CLEAR: f32 = 8.0;
 
+/// `hold_scroll` draws the middle-click mark instead of iced.
+const NO_MARK: scrollable::AutoScroll = scrollable::AutoScroll {
+    background: iced::Background::Color(Color::TRANSPARENT),
+    border: iced::Border { color: Color::TRANSPARENT, width: 0.0, radius: iced::border::Radius { top_left: 0.0, top_right: 0.0, bottom_right: 0.0, bottom_left: 0.0 } },
+    shadow: iced::Shadow { color: Color::TRANSPARENT, offset: Vector::ZERO, blur_radius: 0.0 },
+    icon: Color::TRANSPARENT,
+};
+
 pub fn scroll<'a, M: 'a>(area: Scrollable<'a, M, Theme, Renderer>) -> Element<'a, M> {
     let hidden = scrollable::Rail {
         background: None,
         border: Default::default(),
         scroller: scrollable::Scroller { background: Color::TRANSPARENT.into(), border: Default::default() },
     };
-    Element::new(Scroll(area.style(move |t, s| scrollable::Style { vertical_rail: hidden, horizontal_rail: hidden, gap: None, ..scrollable::default(t, s) }).into()))
+    Element::new(Scroll(area.style(move |t, s| scrollable::Style { vertical_rail: hidden, horizontal_rail: hidden, gap: None, auto_scroll: NO_MARK, ..scrollable::default(t, s) }).into()))
 }
 
 struct Scroll<'a, M>(Element<'a, M>);

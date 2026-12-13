@@ -62,6 +62,15 @@ impl<'r> Paint<'r> {
         }
     }
 
+    /// A picture of something lifted, turned by `angle` (radians), with its shadow.
+    pub fn picture(&mut self, picture: &iced::advanced::image::Handle, at: Rectangle, angle: f32) {
+        use iced::advanced::image::Renderer as _;
+        // The turned picture covers all of this but the shadow.
+        let shadow = Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.55), offset: Vector::new(0.0, 14.0), blur_radius: 36.0 };
+        self.quad(at.shrink(12.0), iced::border::rounded(14.0), shadow, Color::BLACK.into());
+        self.r.draw_image(iced::advanced::image::Image::new(picture.clone()).rotation(Radians(angle)), at, self.clip);
+    }
+
     pub fn label(&mut self, t: &str, at: Point, size: f32, font: Font, color: Color, align: iced::widget::text::Alignment) {
         use iced::advanced::text::{self, Renderer as _};
         let line = text::Text {
@@ -113,6 +122,7 @@ pub struct Live<'a, M> {
     shift: Option<Box<dyn Fn(Look) -> Vector + 'a>>,
     zoom: Option<Box<dyn Fn(Look) -> f32 + 'a>>,
     veil: Color,
+    push: f32,
     pulse: Option<u64>,
 }
 
@@ -134,6 +144,7 @@ pub fn live<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, paint: impl F
         shift: None,
         zoom: None,
         veil: Color::TRANSPARENT,
+        push: 0.0,
         pulse: None,
     }
 }
@@ -200,6 +211,11 @@ impl<'a, M: Clone + 'a> Live<'a, M> {
     /// Draws everything this many times as large, around its middle. The place that takes the mouse stays put.
     pub fn zoom(mut self, f: impl Fn(Look) -> f32 + 'a) -> Self {
         self.zoom = Some(Box::new(f));
+        self
+    }
+    /// Lays the content out this far to the right, without giving it less room.
+    pub fn push(mut self, by: f32) -> Self {
+        self.push = by;
         self
     }
     /// Covers it with this color, which is how something fades into what is behind it.
@@ -303,7 +319,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
         let node = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
         let full = node.size();
         let width = self.collapsed.map_or(full.width, |w| w.min(full.width) + (full.width - w.min(full.width)) * on);
-        let x = if self.from_end { width - full.width } else { 0.0 };
+        let x = if self.from_end { width - full.width } else { self.push };
         layout::Node::with_children(Size::new(width, full.height), vec![node.move_to(Point::new(x, 0.0))])
     }
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, op: &mut dyn Operation) {
@@ -390,7 +406,8 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
         }
         let by = self.shift.as_ref().map_or(Vector::ZERO, |f| f(look));
         if by != Vector::ZERO {
-            return renderer.with_translation(by, |r| self.draw_at(tree, r, theme, style, layout, cursor, &(*viewport - by), look));
+            renderer.with_translation(by, |r| self.draw_at(tree, r, theme, style, layout, cursor, &(*viewport - by), look));
+            return self.draw_veil(renderer, bounds, viewport);
         }
         let zoom = self.zoom.as_ref().map_or(1.0, |f| f(look));
         if (zoom - 1.0).abs() > 0.001 {
@@ -399,11 +416,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
             return renderer.with_layer(*viewport, |r| r.with_transformation(to, |r| self.draw_at(tree, r, theme, style, layout, cursor, &Rectangle::INFINITE, look)));
         }
         self.draw_at(tree, renderer, theme, style, layout, cursor, viewport, look);
-        if self.veil.a > 0.0 {
-            // Wide enough to hide the shadow too.
-            let over = bounds.expand(9.0);
-            renderer.with_layer(*viewport, |r| r.fill_quad(renderer::Quad { bounds: over, border: iced::border::rounded(14.0), ..Default::default() }, self.veil));
-        }
+        self.draw_veil(renderer, bounds, viewport);
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout.child(0), renderer, viewport, translation)
@@ -411,6 +424,14 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Live<'a, M> {
 }
 
 impl<M> Live<'_, M> {
+    fn draw_veil(&self, renderer: &mut Renderer, bounds: Rectangle, viewport: &Rectangle) {
+        if self.veil.a > 0.0 {
+            // Wide enough to hide the shadow too.
+            let over = bounds.expand(9.0);
+            renderer.with_layer(*viewport, |r| r.fill_quad(renderer::Quad { bounds: over, border: iced::border::rounded(14.0), ..Default::default() }, self.veil));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_at(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, look: Look) {
         let bounds = layout.bounds();

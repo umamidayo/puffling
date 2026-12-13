@@ -260,7 +260,7 @@ impl App {
         let Some(card) = card else {
             s.gone = true;
             if !s.unfinished() {
-                self.modal = Modal::None;
+                self.shut();
                 self.menu = None;
             }
             return;
@@ -442,11 +442,11 @@ impl App {
             Msg::History => s.show_history = !s.show_history,
             Msg::Archive | Msg::Delete => {
                 if self.finish_typing() {
-                    self.modal = Modal::None;
+                    self.shut();
                     self.run_op(if matches!(msg, Msg::Archive) { Op::ArchiveCard { card_id: id } } else { Op::RemoveCard { card_id: id } });
                 }
             }
-            Msg::Discard => self.modal = Modal::None,
+            Msg::Discard => self.shut(),
             Msg::BringBack => {
                 if let (Some(entry), Some(board)) = (self.gone_by(&id), self.current.clone()) {
                     self.undo_entry(board, entry);
@@ -482,7 +482,7 @@ impl App {
         let Modal::CardEditor(s) = &mut self.modal else { return false };
         let typing = s.typing.take().is_some();
         if typing && s.gone {
-            self.modal = Modal::None;
+            self.shut();
         }
         typing
     }

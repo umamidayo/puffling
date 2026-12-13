@@ -17,6 +17,8 @@ pub const STRIP: f32 = 52.0;
 /// Dragged this far below its smallest width, a panel folds.
 const FOLD: f32 = 45.0;
 const GLIDE: u64 = 190;
+/// Going away altogether, ms.
+const LEAVES: u64 = 130;
 const OPENS: Duration = Duration::from_millis(50);
 const CLOSES: Duration = Duration::from_millis(250);
 
@@ -226,7 +228,8 @@ impl App {
                 if dragging == Some(which) && (to - g.target()).abs() < 60.0 {
                     g.steer(to);
                 } else {
-                    g.go(to, if at_once { 0 } else { GLIDE }, now);
+                    let ms = if to == 0.0 { LEAVES } else { GLIDE };
+                    g.go(to, if at_once { 0 } else { ms }, now);
                 }
             }
         }
@@ -417,6 +420,13 @@ impl App {
         mouse_area(grip).on_press(msg(Msg::GrabEdge(which))).on_release(msg(Msg::Release)).on_double_click(msg(Msg::ResetWidth(which))).interaction(mouse::Interaction::ResizingHorizontally).into()
     }
 
+    /// How the board gives way to a panel over it: to which side (-1 to 1) and how dim.
+    pub(super) fn covered(&self, now: Instant) -> (f32, f32) {
+        let Some(which) = self.panels.peek.filter(|w| self.folded(*w) && self.shown(*w)) else { return (0.0, 0.0) };
+        let t = self.panels.peek_glide.at(now);
+        (if self.on_right(which) { -t } else { t }, t)
+    }
+
     /// The folded panel that is open over the board, or a panel being carried to the other side.
     pub(super) fn floating_panel(&self) -> Option<Element<'_, Message>> {
         if let Some(Hand::Header { which, from: Some(from), at, lifted: true, .. }) = self.panels.hand {
@@ -435,7 +445,7 @@ impl App {
         let at = self.panel_at(which);
         let full = self.open_width(which).min(self.size.width - 2.0 * GAP);
         let w = STRIP + (full - STRIP) * t;
-        let surface = container(self.panel_box(which, w, false)).height(at.height + GAP);
+        let surface = container(self.panel_box(which, w, false)).height(at.height + GAP).id(crate::widgets::hold_scroll::COVERS);
         let shade = live(container(surface), move |p, _| {
             let seen = Rectangle::new(p.bounds.position(), Size::new(p.bounds.width, p.bounds.height - GAP));
             let shadow = Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5 * t), offset: Vector::new(0.0, 8.0), blur_radius: 28.0 };

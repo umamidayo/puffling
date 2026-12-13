@@ -195,6 +195,97 @@ mod tests {
         assert!(whole(&app, "dialog").is_some() && whole(&app, "dialog-scroll").is_some());
     }
 
+    /// Pictures of things on their way, in `FIT_DIR`.
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn motion() {
+        use crate::app::{BoardTab, drag};
+        use iced::{Event, window};
+        use std::time::{Duration, Instant};
+        let dir = std::path::PathBuf::from(std::env::var_os("FIT_DIR").expect("set FIT_DIR"));
+        let (_d, mut app) = test_app();
+        let mut ids = Vec::new();
+        for (c, t) in [(0, "Book the flights"), (0, "Renew passport before March"), (0, "Plain card"), (1, "Compare hotels near the station"), (2, "Pick dates")] {
+            ids.push(add_card(&mut app, c, t));
+        }
+        app.toasts.items.clear();
+        app.size = iced::Size::new(1280.0, 800.0);
+        // Runs the events, then frames until `ms` after the first, and takes a picture.
+        let shot = |app: &App, name: &str, at: iced::Point, events: Vec<Event>, ms: u64| {
+            let mut ui = ui(app);
+            ui.point_at(at);
+            let (_, t) = (ui.simulate(events), Instant::now());
+            // In real time, which is what the picture is taken at.
+            while t.elapsed() < Duration::from_millis(ms) {
+                let _ = ui.simulate([Event::Window(window::Event::RedrawRequested(Instant::now()))]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(ui.snapshot(&crate::theme::app_theme()).unwrap().matches_image(dir.join(format!("move-{name}.png"))).unwrap());
+        };
+        let mid = iced::Point::new(700.0, 500.0);
+        std::thread::sleep(Duration::from_millis(300));
+        // The middle-click mark, pulled down to the right.
+        use iced::mouse::{Button, Event as Mouse};
+        let pull = |to: iced::Point| vec![Event::Mouse(Mouse::ButtonPressed(Button::Middle)), Event::Mouse(Mouse::ButtonReleased(Button::Middle)), Event::Mouse(Mouse::CursorMoved { position: to })];
+        let app_size = std::mem::replace(&mut app.size, iced::Size::new(640.0, 300.0));
+        for (n, to) in [("ring-rest", (302.0, 202.0)), ("ring-far", (430.0, 260.0)), ("ring-left", (180.0, 190.0))] {
+            shot(&app, n, iced::Point::new(300.0, 200.0), pull(to.into()), 400);
+        }
+        app.size = app_size;
+        // Dragging, with a picture of the card in the hand.
+        let spot = ui(&app).find("Plain card").unwrap().bounds();
+        let press = iced::Point::new(spot.x + 40.0, spot.y + 6.0);
+        let mut before = ui(&app);
+        before.point_at(press);
+        let _ = before.simulate([Event::Mouse(Mouse::ButtonPressed(Button::Left))]);
+        for m in before.into_messages().collect::<Vec<_>>() {
+            let _ = app.update(m);
+        }
+        for p in [press, iced::Point::new(press.x + 330.0, press.y + 30.0)] {
+            let _ = app.update(Message::CursorMoved(p));
+        }
+        let _ = app.update(Message::Drag(drag::Event::HoverCard { col: 1, idx: 0, y: 50.0, height: 60.0, lane: None }));
+        std::thread::sleep(Duration::from_millis(300));
+        shot(&app, "drag", app.cursor, vec![], 0);
+        let _ = app.update(Message::Drag(drag::Event::Release));
+        shot(&app, "drop-60", app.cursor, vec![], 60);
+        let last = board(&app).columns[2].id.clone();
+        std::thread::sleep(Duration::from_millis(700));
+        let _ = app.update(Message::MoveCardTo(ids[4].clone(), board(&app).columns[0].id.clone()));
+        let _ = app.update(Message::MoveCardTo(ids[4].clone(), last));
+        app.toasts.items.clear();
+        shot(&app, "land-120", app.cursor, vec![], 120);
+        // With a picture of the card taken before, and the pointer on its way.
+        let photo = {
+            let still = ui(&app).find("Renew passport before March").unwrap().bounds();
+            let from = Rectangle::new(iced::Point::new(still.x - 14.0, still.y - 11.0), app.lift.grab.unwrap().from.size());
+            app.lift.grab = Some(crate::widgets::carry::Grab { at: iced::Vector::new(40.0, 20.0), from, whole: true });
+            crate::app::lift::tests::photo(&mut ui(&app), from)
+        };
+        let _ = app.update(Message::Drag(drag::Event::Press(drag::Item::Card { id: ids[1].clone(), from_col: 0, from_idx: 1 })));
+        for p in [press, iced::Point::new(press.x + 330.0, press.y + 30.0)] {
+            let _ = app.update(Message::CursorMoved(p));
+        }
+        (app.lift.tilt, app.lift.picture) = (5.0, Some(photo));
+        shot(&app, "tilt", app.cursor, vec![], 100);
+        let _ = app.update(Message::Drag(drag::Event::Cancel));
+        // Windows, pages and the panel over the board.
+        app.open_card(ids[0].clone());
+        for ms in [0, 40, 90, 250] {
+            shot(&app, &format!("open-{ms}"), mid, vec![], ms);
+        }
+        let _ = app.update(Message::CloseModal);
+        shot(&app, "close-50", mid, vec![], 50);
+        app.parting = None;
+        let _ = app.update(Message::Tab(BoardTab::Archive));
+        shot(&app, "page", mid, vec![], 0);
+        let _ = app.update(Message::Tab(BoardTab::Board));
+        app.prefs.boards_panel.folded = true;
+        let _ = app.update(Message::Panel(Msg::Open(Which::Boards)));
+        std::thread::sleep(Duration::from_millis(300));
+        shot(&app, "peek", iced::Point::new(100.0, 300.0), vec![], 0);
+    }
+
     /// Pictures of the main screens at several sizes: `FIT_DIR=… cargo test -p kanban gallery -- --ignored`;
     /// `FIT_ONLY=card` takes only those with "card" in their name.
     #[test]
