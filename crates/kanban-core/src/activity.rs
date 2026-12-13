@@ -19,6 +19,9 @@ pub struct ActivityEntry<O = Op> {
     pub id: String,
     pub at: Timestamp,
     pub by: Author,
+    /// The person's id, on a shared board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
     /// Which process wrote it (`Store::write_id`).
     pub write_id: String,
     pub text: String,
@@ -105,7 +108,7 @@ mod tests {
 
     fn entry_at(id: &str, at: jiff::Timestamp) -> ActivityEntry {
         ActivityEntry {
-            id: id.into(), at, by: Author::User, write_id: "w".into(), text: "t".into(), card_id: None,
+            id: id.into(), at, by: Author::User, who: None, write_id: "w".into(), text: "t".into(), card_id: None,
             kind: "remove_card".into(), op: Op::RemoveCard { card_id: "a".into() }, inverse: None, undoes: None,
         }
     }

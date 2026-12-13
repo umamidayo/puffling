@@ -49,6 +49,7 @@ fn edited(p: &crate::ops::CardPatch, card: &str) -> String {
         (p.tags.is_some(), "tags"),
         (p.due.is_some(), "due date"),
         (p.checklist.is_some(), "checklist"),
+        (p.people.is_some(), "people"),
     ];
     let changed: Vec<&str> = parts.iter().filter(|(c, _)| *c).map(|(_, n)| *n).collect();
     match changed[..] {

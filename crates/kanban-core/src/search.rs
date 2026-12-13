@@ -132,7 +132,7 @@ mod tests {
     fn text_matches_comments_and_tag_names() {
         let mut c = card();
         c.tags = vec!["t1".into()];
-        c.comments.push(Comment { id: "k".into(), author: Author::User, text: "ask Dana".into(), at: jiff::Timestamp::now() });
+        c.comments.push(Comment { id: "k".into(), author: Author::User, text: "ask Dana".into(), at: jiff::Timestamp::now(), who: None });
         let f = |t: &str| Filter { text: Some(t.into()), ..Filter::default() };
         assert!(matches(&c, &st(), &f("dana"), today()));
         assert!(matches(&c, &st(), &f("backend"), today()));
@@ -223,7 +223,7 @@ mod tests {
         c.last_moved_by = Author::Claude;
         assert!(matches(&c, &st(), &f, today()));
         c.last_moved_by = Author::User;
-        c.comments.push(Comment { id: "c".into(), author: Author::Claude, text: "hi".into(), at: jiff::Timestamp::now() });
+        c.comments.push(Comment { id: "c".into(), author: Author::Claude, text: "hi".into(), at: jiff::Timestamp::now(), who: None });
         assert!(matches(&c, &st(), &f, today()));
     }
 }

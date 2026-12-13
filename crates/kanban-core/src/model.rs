@@ -121,6 +121,15 @@ pub struct ChecklistItem {
     pub text: String,
     #[serde(default)]
     pub done: bool,
+    /// Tells it apart from the others when two people change the list, on a shared board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+impl ChecklistItem {
+    pub fn new(text: String, done: bool) -> ChecklistItem {
+        ChecklistItem { text, done, id: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129,6 +138,9 @@ pub struct Comment {
     pub author: Author,
     pub text: String,
     pub at: Timestamp,
+    /// The person's id, on a shared board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,8 +166,14 @@ pub struct Card {
     /// Pages of the board by title, and web addresses ([`is_web`]). Older boards have one `linked_doc`.
     #[serde(default, alias = "linked_doc", deserialize_with = "links")]
     pub links: Vec<String>,
+    /// Ids of the people it's for, on a shared board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
     #[serde(default)]
     pub last_moved_by: Author,
+    /// Whose move it was, on a shared board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_moved_who: Option<String>,
     pub created: Timestamp,
     pub updated: Timestamp,
 }
@@ -195,7 +213,9 @@ impl Card {
             checklist: Vec::new(),
             comments: Vec::new(),
             links: Vec::new(),
+            people: Vec::new(),
             last_moved_by: Author::User,
+            last_moved_who: None,
             created: now,
             updated: now,
         }
@@ -282,6 +302,20 @@ mod tests {
         let patch = crate::ops::CardPatch { links: Some(vec!["A".into(), "https://x.y".into()]), ..Default::default() };
         assert_eq!(serde_json::from_value::<crate::ops::CardPatch>(serde_json::to_value(&patch).unwrap()).unwrap(), patch);
         assert_eq!(serde_json::from_str::<crate::ops::CardPatch>("{}").unwrap().links, None);
+    }
+
+    #[test]
+    fn a_local_board_is_saved_as_before() {
+        let saved = concat!(
+            r#"{"id":"b","name":"Trip","icon":null,"settings":{"priorities":[],"types":[],"tags":[]},"#,
+            r#""layout":LAYOUT,"columns":[{"id":"c","name":"To do","color":"blue","icon":null,"wip_limit":null,"cards":[{"#,
+            r#""id":"k","title":"Fly","description":"","type":null,"priority":null,"tags":["t"],"color":null,"due":"2027-01-02","#,
+            r#""checklist":[{"text":"x","done":true}],"comments":[{"id":"m","author":"claude","text":"hi","at":"2026-12-13T10:00:00Z"}],"#,
+            r#""links":[],"last_moved_by":"claude","created":"2026-12-13T10:00:00Z","updated":"2026-12-13T10:00:00Z"}]}]}"#,
+        )
+        .replace("LAYOUT", &serde_json::to_string(&Layout::default()).unwrap());
+        let board: Board = serde_json::from_str(&saved).unwrap();
+        assert_eq!(serde_json::to_string(&board).unwrap(), saved);
     }
 
     #[test]

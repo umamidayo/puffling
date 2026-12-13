@@ -330,7 +330,7 @@ impl App {
                 to.checklist.remove(i);
             }
             Piece::Item(i) => to.checklist[i].text = typed.into(),
-            Piece::NewItem => to.checklist.push(ChecklistItem { text: typed.into(), done: false }),
+            Piece::NewItem => to.checklist.push(ChecklistItem::new(typed.into(), false)),
             Piece::Comment => {}
         }
         diff(&card, &to).is_none_or(|op| self.run_op(op).is_some())
@@ -460,7 +460,7 @@ impl App {
                 if text.is_empty() {
                     return Task::none();
                 }
-                let comment = Comment { id: kanban_core::ids::new_id(), author: Author::User, text, at: jiff::Timestamp::now() };
+                let comment = Comment { id: kanban_core::ids::new_id(), author: Author::User, text, at: jiff::Timestamp::now(), who: None };
                 // A failed post keeps the text.
                 if self.run_op(Op::AddComment { card_id: id.clone(), comment }).is_some() {
                     self.drafts.remove(&id);
@@ -1045,7 +1045,7 @@ mod tests {
         let store = kanban_core::store::Store::open(app.store.data_dir().to_path_buf(), Author::Claude).unwrap();
         let card = app.card(&id).unwrap().clone();
         let mut to = card.clone();
-        to.checklist.insert(0, ChecklistItem { text: "new".into(), done: true });
+        to.checklist.insert(0, ChecklistItem::new("new".into(), true));
         store.execute(&board, diff(&card, &to).unwrap()).unwrap();
         send(&mut app, Msg::Tick(0, "x".into()));
         assert_eq!(items(&app, &id), [("new".into(), true), ("x".into(), true), ("y".into(), false)]);

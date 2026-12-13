@@ -79,6 +79,8 @@ pub struct CardPatch {
     pub due: Option<Option<Date>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checklist: Option<Vec<ChecklistItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,7 +140,7 @@ pub fn still_current(ctx: &BoardCtx, op: &Op) -> bool {
     match op {
         Op::UpdateCard { card_id, patch } => ctx.board.find_card(card_id).is_none_or(|(ci, ki)| {
             let card = &ctx.board.columns[ci].cards[ki];
-            same!(patch, card, title, description, card_type, priority, color, links, tags, due, checklist)
+            same!(patch, card, title, description, card_type, priority, color, links, tags, due, checklist, people)
         }),
         Op::UpdateColumn { column_id, patch } => ctx.board.column_index(column_id)
             .is_none_or(|i| same!(patch, ctx.board.columns[i], name, color, icon, wip_limit)),
@@ -180,6 +182,20 @@ pub struct Stamp<'a> {
     pub now: Timestamp,
 }
 
+/// Puts the sender's name on everything in `op` that says who wrote or moved something.
+pub fn sign(op: &mut Op, stamp: &Stamp) {
+    let comment = |c: &mut Comment| (c.author, c.who) = (stamp.by, stamp.who.map(Into::into));
+    match op {
+        Op::AddComment { comment: c, .. } => comment(c),
+        Op::AddCard { card, .. } => {
+            card.comments.iter_mut().for_each(comment);
+            (card.last_moved_by, card.last_moved_who) = (stamp.by, stamp.who.map(Into::into));
+        }
+        Op::Batch { ops } => ops.iter_mut().for_each(|o| sign(o, stamp)),
+        _ => {}
+    }
+}
+
 /// Like [`apply`], with the pages and files on `shelf`.
 pub fn apply_on(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stamp) -> Result<Option<Op>, OpError> {
     let saved = (ctx.board.clone(), ctx.archive.clone());
@@ -192,20 +208,20 @@ pub fn apply_on(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stam
 
 fn apply_inner(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stamp) -> Result<Option<Op>, OpError> {
     use Op::*;
-    let (by, now) = (stamp.by, stamp.now);
+    let now = stamp.now;
     match op {
         AddColumn { column, index } => cards::add_column(ctx, column, *index),
         RemoveColumn { column_id } => cards::remove_column(ctx, column_id),
         UpdateColumn { column_id, patch } => cards::update_column(ctx, column_id, patch),
         MoveColumn { column_id, to_index } => cards::move_column(ctx, column_id, *to_index),
-        AddCard { column_id, index, card } => cards::add_card(ctx, column_id, *index, card, by),
+        AddCard { column_id, index, card } => cards::add_card(ctx, column_id, *index, card, stamp),
         RemoveCard { card_id } => cards::remove_card(ctx, card_id),
         UpdateCard { card_id, patch } => cards::update_card(ctx, card_id, patch, now),
-        MoveCard { card_id, to_column, to_index } => cards::move_card(ctx, card_id, to_column, *to_index, by, now),
+        MoveCard { card_id, to_column, to_index } => cards::move_card(ctx, card_id, to_column, *to_index, stamp),
         AddComment { card_id, comment } => cards::add_comment(ctx, card_id, comment),
         RemoveComment { card_id, comment_id } => cards::remove_comment(ctx, card_id, comment_id),
         ArchiveCard { card_id } => cards::archive_card(ctx, card_id, now),
-        RestoreCard { card_id, to_column, to_index } => cards::restore_card(ctx, card_id, to_column.as_deref(), *to_index, by),
+        RestoreCard { card_id, to_column, to_index } => cards::restore_card(ctx, card_id, to_column.as_deref(), *to_index, stamp),
         PurgeArchived { card_id } => cards::purge_archived(ctx, card_id),
         AddEntry { kind, entry, index, restore_on } => settings::add_entry(ctx, *kind, entry, *index, restore_on),
         RemoveEntry { kind, entry_id } => settings::remove_entry(ctx, *kind, entry_id),

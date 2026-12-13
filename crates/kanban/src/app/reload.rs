@@ -79,7 +79,7 @@ mod tests {
 
     fn entry(by: Author, write_id: &str) -> ActivityEntry {
         ActivityEntry {
-            id: "e".into(), at: jiff::Timestamp::now(), by, write_id: write_id.into(), text: "t".into(), card_id: None,
+            id: "e".into(), at: jiff::Timestamp::now(), by, who: None, write_id: write_id.into(), text: "t".into(), card_id: None,
             kind: "remove_card".into(), op: Op::RemoveCard { card_id: "a".into() }, inverse: None, undoes: None,
         }
     }

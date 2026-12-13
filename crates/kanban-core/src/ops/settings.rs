@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn comment_add_and_undo() {
         let mut c = ctx();
-        let cm = Comment { id: "m1".into(), author: Author::Claude, text: "```ps1\nls\n```".into(), at: now() };
+        let cm = Comment { id: "m1".into(), author: Author::Claude, text: "```ps1\nls\n```".into(), at: now(), who: None };
         let inv = apply(&mut c, &Op::AddComment { card_id: "a".into(), comment: cm }, Author::Claude, now()).unwrap().unwrap();
         assert_eq!(c.board.columns[0].cards[0].comments.len(), 1);
         apply(&mut c, &inv, Author::User, now()).unwrap();

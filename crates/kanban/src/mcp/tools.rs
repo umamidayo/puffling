@@ -464,7 +464,8 @@ impl Server {
             links: a.links,
             tags: a.tags.map(|t| t.iter().map(|k| resolve::entry(s, EntryKind::Tag, k)).collect::<Result<_, _>>()).transpose()?,
             due: a.due.map(|o| o.as_deref().map(date).transpose()).transpose()?,
-            checklist: a.checklist.map(|l| l.into_iter().map(|i| ChecklistItem { text: i.text, done: i.done }).collect()),
+            checklist: a.checklist.map(|l| l.into_iter().map(|i| ChecklistItem::new(i.text, i.done)).collect()),
+            people: None,
         };
         if patch == CardPatch::default() {
             return Err("Nothing to change: give at least one field".into());
@@ -492,7 +493,7 @@ impl Server {
         if a.text.trim().is_empty() {
             return Err("A comment needs text".into());
         }
-        let comment = Comment { id: new_id(), author: kanban_core::model::Author::Claude, text: a.text, at: jiff::Timestamp::now() };
+        let comment = Comment { id: new_id(), author: kanban_core::model::Author::Claude, text: a.text, at: jiff::Timestamp::now(), who: None };
         done(&self.exec(&id, Op::AddComment { card_id, comment })?, serde_json::json!({}))
     }
 

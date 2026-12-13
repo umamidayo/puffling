@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn undo_refuses_when_field_changed_since() {
         let (d, s, b, _) = setup();
-        let item = |t: &str, done| crate::model::ChecklistItem { text: t.into(), done };
+        let item = |t: &str, done| crate::model::ChecklistItem::new(t.into(), done);
         let claude = Store::open(d.path().into(), Author::Claude).unwrap();
         let tick = claude.execute(&b, Op::UpdateCard { card_id: "a".into(), patch: CardPatch { checklist: Some(vec![item("x", true)]), ..Default::default() } }).unwrap();
         s.execute(&b, Op::UpdateCard { card_id: "a".into(), patch: CardPatch { checklist: Some(vec![item("x", true), item("y", false)]), ..Default::default() } }).unwrap();

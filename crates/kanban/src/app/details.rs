@@ -488,6 +488,7 @@ pub fn diff(from: &Card, to: &Card) -> Option<Op> {
         tags: d(&from.tags, &to.tags),
         due: d(&from.due, &to.due),
         checklist: d(&from.checklist, &to.checklist),
+        people: d(&from.people, &to.people),
     };
     (patch != CardPatch::default()).then(|| Op::UpdateCard { card_id: from.id.clone(), patch })
 }

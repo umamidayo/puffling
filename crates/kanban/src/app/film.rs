@@ -139,7 +139,7 @@ fn party() -> (tempfile::TempDir, App) {
         let mut patch = CardPatch { priority: Some(s.priorities.get(n % 3).map(|e| e.id.clone())), card_type: Some(s.types.get(kind).map(|e| e.id.clone())), ..Default::default() };
         if title == "Plan the menu" {
             patch.description = Some("Something for everyone, and cake.".into());
-            patch.checklist = Some([("Ask about allergies", true), ("Choose a cake", false), ("Buy lemonade", false)].map(|(t, done)| ChecklistItem { text: t.into(), done }).to_vec());
+            patch.checklist = Some([("Ask about allergies", true), ("Choose a cake", false), ("Buy lemonade", false)].map(|(t, done)| ChecklistItem::new(t.into(), done)).to_vec());
         }
         app.run_op(Op::UpdateCard { card_id: id, patch }).unwrap();
     }

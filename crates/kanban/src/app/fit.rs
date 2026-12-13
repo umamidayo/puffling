@@ -158,7 +158,7 @@ mod tests {
             let entry = Entry { id: format!("t{n}"), name: name.into(), color: "green".into(), icon: None };
             app.run_op(kanban_core::ops::Op::AddEntry { kind: EntryKind::Tag, entry, index: n, restore_on: Vec::new() }).unwrap();
         }
-        let comment = Comment { id: "c".into(), author: Author::User, text: "x".into(), at: jiff::Timestamp::now() };
+        let comment = Comment { id: "c".into(), author: Author::User, text: "x".into(), at: jiff::Timestamp::now(), who: None };
         app.run_op(kanban_core::ops::Op::AddComment { card_id: id.clone(), comment }).unwrap();
         for (width, size) in [(CardWidth::S, 13), (CardWidth::M, 13), (CardWidth::Xl, 13), (CardWidth::S, 15)] {
             let layout = Layout { card_width: width, ..board(&app).layout };
@@ -171,7 +171,7 @@ mod tests {
                     priority: Some(Some(board(&app).settings.priorities[0].id.clone())),
                     due: Some(Some(jiff::civil::date(2027, 12, 28))),
                     links: Some(vec!["Guide".into(); 2]),
-                    checklist: Some(vec![ChecklistItem { text: "x".into(), done: true }]),
+                    checklist: Some(vec![ChecklistItem::new("x".into(), true)]),
                     ..Default::default()
                 };
                 app.run_op(kanban_core::ops::Op::UpdateCard { card_id: id.clone(), patch }).unwrap();
@@ -498,7 +498,7 @@ mod tests {
         shot(&mut app, "card-plain");
         let first = board(&app).columns[0].cards[0].id.clone();
         use kanban_core::model::{Author, ChecklistItem, Comment};
-        let items = [("Compare three airlines", true), ("Ask Sam about the dates", true), ("Book the seats", false)].map(|(t, done)| ChecklistItem { text: t.into(), done });
+        let items = [("Compare three airlines", true), ("Ask Sam about the dates", true), ("Book the seats", false)].map(|(t, done)| ChecklistItem::new(t.into(), done));
         let patch = kanban_core::ops::CardPatch {
             description: Some("Leave on a weekday if it saves more than 50 euros.\nNo stops longer than three hours.".into()),
             due: Some(Some(jiff::civil::date(2027, 3, 4))),
@@ -507,7 +507,7 @@ mod tests {
         };
         app.run_op(kanban_core::ops::Op::UpdateCard { card_id: first.clone(), patch }).unwrap();
         for (author, text) in [(Author::Claude, "The morning flight is the cheapest:\n```\nLX 1234  08:15\n```"), (Author::User, "Take it.")] {
-            let comment = Comment { id: kanban_core::ids::new_id(), author, text: text.into(), at: jiff::Timestamp::now() };
+            let comment = Comment { id: kanban_core::ids::new_id(), author, text: text.into(), at: jiff::Timestamp::now(), who: None };
             app.run_op(kanban_core::ops::Op::AddComment { card_id: first.clone(), comment }).unwrap();
         }
         for (n, (name, color)) in [("Mobile", "green"), ("Server", "blue"), ("Design", "pink"), ("Reminders", "orange"), ("Launch", "violet")].into_iter().enumerate() {

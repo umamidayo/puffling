@@ -2474,7 +2474,7 @@ pub(crate) mod tests {
         let id = add_card(&mut app, 0, "a");
         let check = |done| Op::UpdateCard {
             card_id: id.clone(),
-            patch: CardPatch { checklist: Some(vec![ChecklistItem { text: "x".into(), done }]), ..Default::default() },
+            patch: CardPatch { checklist: Some(vec![ChecklistItem::new("x".into(), done)]), ..Default::default() },
         };
         let first = app.run_op(check(false)).unwrap();
         app.run_op(check(true)).unwrap();
@@ -2667,13 +2667,13 @@ fn seed_demo() {
                 priority: Some(s.priorities.get((i + col) % s.priorities.len()).map(|e| e.id.clone())),
                 tags: Some(s.tags.iter().take(i % 3).map(|e| e.id.clone()).collect()),
                 due: (i == 1).then(|| Some(jiff::ZonedDateTime::now().date().saturating_add(jiff::Span::new().days(col as i64 - 1)))),
-                checklist: (i == 2).then(|| vec![ChecklistItem { text: "a".into(), done: true }, ChecklistItem { text: "b".into(), done: false }]),
+                checklist: (i == 2).then(|| vec![ChecklistItem::new("a".into(), true), ChecklistItem::new("b".into(), false)]),
                 color: (i == 3 && col == 1).then(|| Some("cyan".into())),
                 ..Default::default()
             };
             app.run_op(Op::UpdateCard { card_id: id.clone(), patch }).unwrap();
             if i == 0 {
-                let c = Comment { id: new_id(), author: Author::Claude, text: "Looks good".into(), at: jiff::Timestamp::now() };
+                let c = Comment { id: new_id(), author: Author::Claude, text: "Looks good".into(), at: jiff::Timestamp::now(), who: None };
                 app.run_op(Op::AddComment { card_id: id, comment: c }).unwrap();
             }
         }

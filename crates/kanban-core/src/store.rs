@@ -192,7 +192,7 @@ impl Store {
             Some(u) => ("undo".to_string(), u.text, Some(u.undoes)),
             None => (kind(&op), text, None),
         };
-        let entry = ActivityEntry { id: new_id(), at: now, by: self.by, write_id: self.write_id.clone(), text, card_id, kind, op, inverse, undoes };
+        let entry = ActivityEntry { id: new_id(), at: now, by: self.by, who: None, write_id: self.write_id.clone(), text, card_id, kind, op, inverse, undoes };
         activity::append(&self.activity_path(board_id), &entry)?;
         Ok(entry)
     }
@@ -201,7 +201,7 @@ impl Store {
         let kind = if undoes.is_some() { "undo".to_string() } else {
             serde_json::to_value(&op).ok().and_then(|v| v["op"].as_str().map(String::from)).unwrap_or_default()
         };
-        let entry = ActivityEntry { id: new_id(), at: Timestamp::now(), by: self.by, write_id: self.write_id.clone(), text, card_id: None, kind, op, inverse, undoes };
+        let entry = ActivityEntry { id: new_id(), at: Timestamp::now(), by: self.by, who: None, write_id: self.write_id.clone(), text, card_id: None, kind, op, inverse, undoes };
         activity::append(&self.root_activity_path(), &entry)?;
         Ok(entry)
     }

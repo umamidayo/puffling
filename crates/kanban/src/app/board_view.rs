@@ -867,7 +867,7 @@ mod tests {
     #[test]
     fn checklist_progress_counts() {
         assert_eq!(checklist_progress(&[]), None);
-        let items = [ChecklistItem { text: "a".into(), done: true }, ChecklistItem { text: "b".into(), done: false }];
+        let items = [ChecklistItem::new("a".into(), true), ChecklistItem::new("b".into(), false)];
         assert_eq!(checklist_progress(&items), Some((1, 2)));
     }
 
@@ -883,11 +883,11 @@ mod tests {
             tags: Some(s.tags.iter().map(|e| e.id.clone()).collect()),
             due: Some(Some(jiff::civil::date(2020, 1, 1))),
             color: Some(Some("pink".into())),
-            checklist: Some(vec![ChecklistItem { text: "x".into(), done: true }]),
+            checklist: Some(vec![ChecklistItem::new("x".into(), true)]),
             ..Default::default()
         };
         app.run_op(Op::UpdateCard { card_id: id.clone(), patch }).unwrap();
-        let comment = Comment { id: "c1".into(), author: Author::Claude, text: "hi".into(), at: jiff::Timestamp::now() };
+        let comment = Comment { id: "c1".into(), author: Author::Claude, text: "hi".into(), at: jiff::Timestamp::now(), who: None };
         app.run_op(Op::AddComment { card_id: id.clone(), comment }).unwrap();
         app.selected = Some(id);
         let _ = app.view();

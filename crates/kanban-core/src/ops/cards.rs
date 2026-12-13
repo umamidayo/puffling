@@ -1,6 +1,6 @@
 //! Card and column ops.
-use super::{BoardCtx, CardPatch, ColumnPatch, Op, OpError, check_color, swap_fields};
-use crate::model::{ArchivedCard, Author, Card, Column, Comment};
+use super::{BoardCtx, CardPatch, ColumnPatch, Op, OpError, Stamp, check_color, swap_fields};
+use crate::model::{ArchivedCard, Card, Column, Comment};
 use jiff::Timestamp;
 
 fn col_idx(ctx: &BoardCtx, id: &str) -> Result<usize, OpError> {
@@ -62,14 +62,18 @@ pub(super) fn move_column(ctx: &mut BoardCtx, id: &str, to: usize) -> Result<Opt
     Ok(Some(Op::MoveColumn { column_id: id.into(), to_index: from }))
 }
 
-pub(super) fn add_card(ctx: &mut BoardCtx, column_id: &str, index: usize, card: &Card, by: Author) -> Result<Option<Op>, OpError> {
+fn moved(card: &mut Card, stamp: &Stamp) {
+    (card.last_moved_by, card.last_moved_who) = (stamp.by, stamp.who.map(Into::into));
+}
+
+pub(super) fn add_card(ctx: &mut BoardCtx, column_id: &str, index: usize, card: &Card, stamp: &Stamp) -> Result<Option<Op>, OpError> {
     if ctx.board.find_card(&card.id).is_some() {
         return Err(OpError::Invalid(format!("card {} already exists", card.id)));
     }
     let ci = target_column(ctx, column_id)?;
     let cards = &mut ctx.board.columns[ci].cards;
     let mut card = card.clone();
-    card.last_moved_by = by;
+    moved(&mut card, stamp);
     cards.insert(index.min(cards.len()), card.clone());
     Ok(Some(Op::RemoveCard { card_id: card.id }))
 }
@@ -86,17 +90,17 @@ pub(super) fn update_card(ctx: &mut BoardCtx, id: &str, patch: &CardPatch, now: 
     }
     let card = card_mut(ctx, id)?;
     let mut inv = CardPatch::default();
-    swap_fields!(inv, patch, card, title, description, card_type, priority, color, links, tags, due, checklist);
+    swap_fields!(inv, patch, card, title, description, card_type, priority, color, links, tags, due, checklist, people);
     card.updated = now;
     Ok(Some(Op::UpdateCard { card_id: id.into(), patch: inv }))
 }
 
-pub(super) fn move_card(ctx: &mut BoardCtx, id: &str, to_column: &str, to_index: usize, by: Author, now: Timestamp) -> Result<Option<Op>, OpError> {
+pub(super) fn move_card(ctx: &mut BoardCtx, id: &str, to_column: &str, to_index: usize, stamp: &Stamp) -> Result<Option<Op>, OpError> {
     let (ci, ki) = find_card(ctx, id)?;
     let from_column = ctx.board.columns[ci].id.clone();
     let mut card = ctx.board.columns[ci].cards.remove(ki);
-    card.last_moved_by = by;
-    card.updated = now;
+    moved(&mut card, stamp);
+    card.updated = stamp.now;
     let ti = target_column(ctx, to_column)?;
     let cards = &mut ctx.board.columns[ti].cards;
     cards.insert(to_index.min(cards.len()), card);
@@ -131,11 +135,11 @@ pub(super) fn archive_card(ctx: &mut BoardCtx, id: &str, now: Timestamp) -> Resu
     Ok(Some(Op::RestoreCard { card_id: id.into(), to_column: Some(from_column_id), to_index: Some(ki) }))
 }
 
-pub(super) fn restore_card(ctx: &mut BoardCtx, id: &str, to_column: Option<&str>, to_index: Option<usize>, by: Author) -> Result<Option<Op>, OpError> {
+pub(super) fn restore_card(ctx: &mut BoardCtx, id: &str, to_column: Option<&str>, to_index: Option<usize>, stamp: &Stamp) -> Result<Option<Op>, OpError> {
     let ai = ctx.archive.iter().position(|a| a.card.id == id).ok_or_else(|| OpError::CardNotFound(id.into()))?;
     let ci = target_column(ctx, to_column.unwrap_or(&ctx.archive[ai].from_column_id.clone()))?;
     let mut card = ctx.archive.remove(ai).card;
-    card.last_moved_by = by;
+    moved(&mut card, stamp);
     let cards = &mut ctx.board.columns[ci].cards;
     cards.insert(to_index.unwrap_or(cards.len()).min(cards.len()), card);
     Ok(Some(Op::ArchiveCard { card_id: id.into() }))
@@ -164,6 +168,33 @@ mod tests {
         apply(&mut c, &inv, Author::User, now()).unwrap();
         assert_eq!(c.board.columns[0].cards.iter().map(|x| &*x.id).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(c.board.columns.len(), before.columns.len());
+    }
+
+    #[test]
+    fn a_move_is_signed() {
+        let mut c = ctx();
+        let op = Op::MoveCard { card_id: "a".into(), to_column: c.board.columns[1].id.clone(), to_index: 0 };
+        let mut shelf = crate::shelf::Memory::default();
+        apply_on(&mut c, &mut shelf, &op, &Stamp { by: Author::User, who: Some("p1"), now: now() }).unwrap();
+        assert_eq!(c.board.columns[1].cards[0].last_moved_who.as_deref(), Some("p1"));
+        apply(&mut c, &op, Author::User, now()).unwrap();
+        assert_eq!(c.board.columns[1].cards[0].last_moved_who, None);
+    }
+
+    #[test]
+    fn nobody_signs_for_someone_else() {
+        use crate::model::{Card, Comment};
+        let forged = || Comment { id: "m".into(), author: Author::User, text: "hi".into(), at: now(), who: Some("boss".into()) };
+        let mut card = Card::new("T", now());
+        (card.comments, card.last_moved_who) = (vec![forged()], Some("boss".into()));
+        let add = Op::AddCard { column_id: "c".into(), index: 0, card };
+        let say = Op::AddComment { card_id: "a".into(), comment: forged() };
+        for op in [add.clone(), say.clone(), Op::Batch { ops: vec![add, Op::Batch { ops: vec![say] }] }] {
+            let mut op = op;
+            sign(&mut op, &Stamp { by: Author::Claude, who: Some("p1"), now: now() });
+            let s = serde_json::to_string(&op).unwrap();
+            assert!(!s.contains("boss") && !s.contains("\"user\"") && s.contains("p1"), "{s}");
+        }
     }
 
     #[test]
