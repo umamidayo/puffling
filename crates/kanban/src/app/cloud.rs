@@ -51,20 +51,33 @@ impl App {
         }
     }
 
-    /// The board that's showing is gone: what's typed in its page goes to a file. `false`: there's nothing.
-    pub(super) fn put_typing_aside(&mut self) -> bool {
-        let (Some(place), Some(open)) = (&self.cloud, &self.docs.open) else { return false };
-        if open.dirty_at.is_none() {
-            return false;
+    /// The board that's showing is gone.
+    pub(super) fn board_gone(&mut self) {
+        if self.shows_cloud() && self.put_typing_aside() {
+            self.error("This board was deleted. What you were typing is in Documents.");
         }
-        let file = free_file(&place.aside, &format!("{}.md", open.title));
-        match file.and_then(|f| std::fs::write(f, markdown::serialize(&open.page))) {
-            Ok(()) => true,
-            Err(e) => {
+        self.select_fallback();
+    }
+
+    /// What's typed in the open page and card goes to files, and they close. `false`: there's nothing.
+    fn put_typing_aside(&mut self) -> bool {
+        let Some(aside) = self.cloud.as_ref().map(|c| c.aside.clone()) else { return false };
+        let page = self.docs.open.as_ref().filter(|o| o.dirty_at.is_some()).map(|o| (o.title.clone(), markdown::serialize(&o.page)));
+        let card = self.sheet().and_then(|s| s.unsaved());
+        let (has_page, has_card) = (page.is_some(), card.is_some());
+        for (name, text) in page.into_iter().chain(card) {
+            if let Err(e) = free_file(&aside, &format!("{name}.md")).and_then(|f| std::fs::write(f, text)) {
                 self.error(e);
-                false
+                return false;
             }
         }
+        if has_page {
+            self.docs.open = None;
+        }
+        if has_card {
+            self.modal = Modal::None;
+        }
+        has_page || has_card
     }
 
     /// The open page of a shared board is the same one under any name.
@@ -146,7 +159,10 @@ fn words(n: &Notice, store: &Store) -> String {
         What::MovedAside { name, .. } => format!("“{name}” was changed outside Puffling. That version is now in Documents."),
         What::Unsent { name, .. } => format!("“{name}” was deleted a month ago. What you hadn't sent is in Documents."),
         What::NotShared { name } => format!("Your team's server doesn't know “{name}” any more. Your copy stays."),
-        What::Removed { .. } => "You're no longer in this team.".into(),
+        What::Removed { unsent } => {
+            let rest = if unsent.is_some() { " What you hadn't sent is in Documents." } else { "" };
+            format!("You're in another team now. The boards from before are gone from this computer.{rest}")
+        }
     }
 }
 

@@ -9,6 +9,7 @@ use crate::store::Store;
 use crate::sync::change::{Change, Named, Stage};
 use crate::sync::referee::{Answer, Numbered, Referee};
 use crate::sync::space::Space;
+use crate::sync::wire::{FromServer, ToServer};
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -494,4 +495,46 @@ fn an_edit_from_outside_survives_the_board() {
     assert_eq!(d.aside(), [("Guide.md".into(), "from outside".into())]);
     assert!(d.cloud().back(&d.board, "robin").unwrap());
     d.files_fit();
+}
+
+fn session(d: &Desk) -> Session {
+    Session::open(d.dir.path().join("cloud"), d.dir.path().join("aside")).unwrap().unwrap()
+}
+
+/// They may be another team's. If they aren't, they come whole.
+#[test]
+fn a_new_team_isnt_told_about_the_boards_from_before() {
+    let d = desk();
+    d.store.execute(&d.board, title("mine")).unwrap();
+    let hello = FromServer::Welcome { me: "me".into(), key: None, team: Team::default() };
+    let (s, _) = Session::welcomed(d.dir.path().join("cloud"), d.dir.path().join("aside"), "https://b.example", hello).unwrap();
+    let ToServer::Hello { boards, .. } = s.unwrap().hello("key", "https://b.example").unwrap() else { panic!() };
+    assert!(boards.is_empty(), "{boards:?}");
+}
+
+/// What another server than one's own says about this person means nothing.
+#[test]
+fn only_ones_own_server_ends_the_membership() {
+    let d = desk();
+    let mut s = session(&d);
+    s.hello("key", "https://elsewhere.example").unwrap();
+    let heard = s.hear(vec![FromServer::Removed]).unwrap();
+    assert!(heard.end.is_some() && !matches!(heard.end, Some(End::Removed(_))) && d.folder().exists());
+    assert_eq!(d.cloud().account().unwrap().stopped, None);
+    s.hello("key", "http://127.0.0.1").unwrap();
+    assert!(matches!(s.hear(vec![FromServer::Removed]).unwrap().end, Some(End::Removed(_))) && !d.dir.path().join("cloud").exists());
+}
+
+/// A connection can last for days.
+#[test]
+fn a_board_that_was_right_again_can_be_fetched_again() {
+    let d = desk();
+    let mut s = session(&d);
+    let sum = |s: &str| FromServer::Checksum { board: d.board.clone(), seq: 0, sum: s.into() };
+    let right = d.cloud().look(&d.board, "robin", |l| l.mirror.confirmed.checksum()).unwrap();
+    let fetch = [ToServer::Fetch { board: d.board.clone() }];
+    assert_eq!(s.hear(vec![sum("wrong")]).unwrap().send, fetch);
+    assert!(s.hear(vec![sum("wrong")]).unwrap().send.is_empty());
+    assert!(s.hear(vec![sum(&right)]).unwrap().send.is_empty());
+    assert_eq!(s.hear(vec![sum("wrong")]).unwrap().send, fetch);
 }

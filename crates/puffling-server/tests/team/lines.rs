@@ -10,7 +10,7 @@ use kanban_core::model::Author;
 use kanban_core::ops::{CardPatch, Op};
 use kanban_core::presets::Preset;
 use kanban_core::store::Store;
-use kanban_core::sync::wire::Ask;
+use kanban_core::sync::wire::{Ask, FromServer};
 use line::{Handle, Keys, Say, State, handle};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -218,6 +218,36 @@ async fn a_silent_server_is_left() {
     side.state(|s| matches!(s, State::Waiting { .. })).await;
     assert!((5..12).contains(&begun.elapsed().as_secs()), "{:?}", begun.elapsed());
     silent.abort();
+}
+
+/// A server that greets and hangs up every time isn't asked every second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_hangs_up_is_asked_less_often() {
+    use futures_util::{SinkExt, StreamExt};
+    let (_d, p, mut side) = alone().await;
+    side.state(|s| matches!(s, State::Waiting { .. })).await;
+    let team = side.store(Author::User).account().unwrap().unwrap().team;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", p.port)).await.unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((s, _)) = listener.accept().await {
+            let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+            // Unread, it would make Windows drop the answer.
+            ws.next().await;
+            for m in [FromServer::Welcome { me: "me".into(), key: None, team: team.clone() }, FromServer::Ready] {
+                ws.send(tokio_tungstenite::tungstenite::Message::text(serde_json::to_string(&m).unwrap())).await.unwrap();
+            }
+            let _ = ws.close(None).await;
+        }
+    });
+    side.state(|s| s == State::On).await;
+    let mut pauses = Vec::new();
+    for _ in 0..3 {
+        let State::Waiting { until } = side.state(|s| matches!(s, State::Waiting { .. })).await else { panic!() };
+        pauses.push((until - Instant::now()).as_secs_f32());
+        side.handle.try_now();
+    }
+    assert!(pauses[2] > 6.0, "{pauses:?}");
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

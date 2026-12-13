@@ -27,7 +27,7 @@ pub struct Session {
     /// All that was missed has come.
     ready: bool,
     arriving: Option<Arriving>,
-    /// Boards asked for again on this connection. Once is enough: one that still differs always will.
+    /// Boards asked for again that haven't been right since. Once is enough: one that still differs always will.
     fetched: HashSet<String>,
     /// Boards the server has told about on this connection.
     here: HashSet<String>,
@@ -157,13 +157,15 @@ impl Session {
 
     /// Deleted boards too: one could have come back, also because the server went back to a backup.
     fn have(&self) -> Result<Vec<Have>, StoreError> {
-        let (cloud, me) = (self.cloud(), self.account()?.me);
-        // One that can't be read is left out, and so comes whole.
-        let boards = cloud.boards().into_iter().filter_map(|board| {
+        let (cloud, Account { me, before, .. }) = (self.cloud(), self.account()?);
+        // One that can't be read is left out, and so comes whole. So do those from before a new link: another team's
+        // server mustn't hear of them.
+        let known = |b: &String| !before.contains(b);
+        let boards = cloud.boards().into_iter().filter(known).filter_map(|board| {
             let (seq, last) = cloud.look(&board, &me, |l| (l.mirror.seq, l.last.clone())).ok()?;
             Some(Have { board, seq, last })
         });
-        Ok(boards.chain(cloud.gone_boards().into_iter().map(|(board, g)| Have { board, seq: g.seq, last: g.last })).collect())
+        Ok(boards.chain(cloud.gone_boards().into_iter().filter(|g| known(&g.0)).map(|(board, g)| Have { board, seq: g.seq, last: g.last })).collect())
     }
 
     /// All that was missed has come.
@@ -239,6 +241,11 @@ impl Session {
                     self.after_join()?;
                     self.ready = true;
                     self.again.extend(self.cloud().boards());
+                }
+                // As with a key that isn't known: only one's own server can say so.
+                FromServer::Removed if self.account()?.address != self.address => {
+                    out.end = Some(End::Stopped(Stopped::UnknownKey));
+                    return Ok(out);
                 }
                 FromServer::Removed => {
                     out.end = Some(End::Removed(self.cloud().leave_all(&self.account()?.me)?));
@@ -319,7 +326,7 @@ impl Session {
                         told(l, change, answer, text).into_iter().try_for_each(|what| cloud.tell(Some(board), what))?;
                     }
                 }
-                Ok(heard && sum.is_none_or(|(seq, sum)| (l.mirror.seq, l.mirror.confirmed.checksum()) == (seq, sum)))
+                Ok(heard && sum.as_ref().is_none_or(|(seq, sum)| l.mirror.seq == *seq && l.mirror.confirmed.checksum() == *sum))
             })?
         } else {
             !there
@@ -327,8 +334,12 @@ impl Session {
         if there {
             self.here.insert(board.into());
         }
-        if !same && self.fetched.insert(board.into()) {
-            out.send.push(ToServer::Fetch { board: board.into() });
+        if !same {
+            if self.fetched.insert(board.into()) {
+                out.send.push(ToServer::Fetch { board: board.into() });
+            }
+        } else if sum.is_some() {
+            self.fetched.remove(board);
         }
         Ok(())
     }

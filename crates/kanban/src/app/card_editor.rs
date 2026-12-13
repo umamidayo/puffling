@@ -13,7 +13,7 @@ use iced::widget::{Space, button, column, container, rich_text, row, scrollable,
 use iced::{Alignment, Element, Fill, Padding, Point, Task};
 use kanban_core::markdown::{self, Kind};
 use kanban_core::model::{Author, Board, Card, ChecklistItem, Comment, Entry, PALETTE};
-use kanban_core::ops::Op;
+use kanban_core::ops::{Op, docs::sanitize_title};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -108,6 +108,12 @@ pub enum Msg {
 impl State {
     pub fn new(card: Card, history: Vec<(String, String)>) -> State {
         State { card, gone: false, typing: None, open_code: HashSet::new(), history, show_history: false, lit: None }
+    }
+
+    /// What would be lost if the window closed now, with a name for its file.
+    pub(super) fn unsaved(&self) -> Option<(String, String)> {
+        let t = self.typing.as_ref().filter(|_| self.unfinished())?;
+        Some((sanitize_title(&self.card.title), t.now()))
     }
 
     /// Something typed would be lost if the window closed now.
@@ -240,7 +246,7 @@ fn saved(card: &Card, piece: &mut Piece, was: &str, items_before: usize) -> Opti
 
 impl App {
     /// The card window, also while a color panel is open over it.
-    fn sheet(&mut self) -> Option<&mut State> {
+    pub(super) fn sheet(&mut self) -> Option<&mut State> {
         match &mut self.modal {
             Modal::CardEditor(s) => Some(s),
             Modal::Picker { back: Some(b), .. } => match &mut **b {

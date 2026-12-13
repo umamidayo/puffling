@@ -19,6 +19,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_conf
 
 /// After a lost connection; it doubles each time up to `MOST`.
 const SOON: Duration = Duration::from_secs(1);
+/// A connection that lasted this long was a good one.
+const STEADY: Duration = Duration::from_secs(10);
 const MOST: Duration = Duration::from_secs(60);
 /// When the server refuses this app, only an update or the owner changes that.
 const REFUSED: Duration = Duration::from_secs(600);
@@ -213,8 +215,8 @@ async fn with<T: Send + 'static>(work: &mut Option<Work>, f: impl FnOnce(&mut Wo
 
 #[derive(Default)]
 struct Over {
-    /// All that was missed had come.
-    ready: bool,
+    /// Since when all that was missed had come.
+    ready: Option<Instant>,
     end: Option<End>,
 }
 
@@ -250,7 +252,8 @@ pub async fn run(dir: PathBuf, aside: PathBuf, keys: impl Keys, mut orders: Orde
             Ok(Err(e)) => eprintln!("cloud boards: {e}"),
             Err(_) => {}
         }
-        if over.ready {
+        // Not after a moment: it may go wrong the same way every time.
+        if over.ready.is_some_and(|t| t.elapsed() > STEADY) {
             wait = SOON;
         }
         let mut stopped = None;
@@ -370,8 +373,8 @@ async fn talk(at: &str, work: &mut Option<Work>, keys: &impl Keys, orders: &mut 
                         over.end = heard.end;
                         return;
                     }
-                    if ready && !over.ready {
-                        over.ready = true;
+                    if ready && over.ready.is_none() {
+                        over.ready = Some(Instant::now());
                         let _ = say.send(Say::State(State::On));
                     }
                     send = heard.send;

@@ -307,3 +307,21 @@ Message::Cloud(Say)
 - The screens: the switcher, joining, Team, the state of sending, the list of notices with its buttons, names in Activity, Copy to cloud and back, reminders from both profiles.
 - A computer that joins gets boards without their earlier Activity, as the server doesn't send it.
 - Part 5: files and icons, AI access to the cloud, who's here. Until then an AI only sees local boards.
+
+## Built, and left for later
+Built on 2026-12-13 and tried with two windows and a server on one computer.
+
+| Measured | |
+|---|---|
+| From a change to the other person's folder | 94 ms (median of 20), at most 101 ms |
+| The window that receives 500 changes in 17 s | answers within 0.2 ms mostly, 103 ms at worst |
+| The window whose own folder another program changes 500 times in 17 s | 246 ms for 1 in 100, 722 ms at worst |
+| A connected window left alone | 0.00 s of processor time in 80 s, 268 MB of memory (273 MB before this part) |
+| The app | 30.9 MB; 36.6 MB before this part. The libraries are 0.2 MB, our own code 2.6 MB, and whole-program optimization takes 8.6 MB off |
+
+Left for later:
+- **Who's typing, and where their cursor is**, with name and color (asked for by the owner during this part). It needs a message that the server only passes on, and a mockup first.
+- `kanban cloud join`, `share`, `ask` and `open` are for trying it out. They go when part 4 has screens.
+- A notice shows for about ten seconds. The list to look them up in is part 4's.
+- Many waiting changes are played again at every answer from the server. Fine for hundreds, slow for thousands.
+- A card dropped on an empty column only lands over "+ Add card". It was so before.

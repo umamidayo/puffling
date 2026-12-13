@@ -550,7 +550,7 @@ impl App {
                         self.select_fallback();
                     }
                     if self.current.as_ref().is_some_and(|c| !self.boards.iter().any(|(id, _)| id == c)) {
-                        self.select_fallback();
+                        self.board_gone();
                     }
                 }
                 DiskEvent::Status => self.mcp_status = crate::mcp::status::load(self.store.data_dir()),
@@ -583,11 +583,7 @@ impl App {
         let ctx = match self.store.load_board(&id) {
             Ok(c) => c,
             Err(StoreError::BoardNotFound(_)) => {
-                if self.shows_cloud() && self.put_typing_aside() {
-                    self.error("This board was deleted. What you were typing is in Documents.");
-                }
-                self.refresh_boards();
-                return self.select_fallback();
+                return self.board_gone();
             }
             // Mid-write or unreadable: the next change event tries again.
             Err(_) => return,

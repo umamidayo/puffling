@@ -391,6 +391,8 @@ fn each_notice_has_its_words() {
     let say = |what| words(&Notice { id: "n".into(), at: Timestamp::now(), board: Some("b".into()), what }, &d.app.store);
     assert_eq!(say(What::Renamed { from: "Plan".into(), to: "Plan (2)".into() }), "“Plan” is now called “Plan (2)”, as there was one already.");
     assert_eq!(say(What::MovedAside { name: "Plan.md".into(), to: "x".into() }), "“Plan.md” was changed outside Puffling. That version is now in Documents.");
+    assert_eq!(say(What::Removed { unsent: None }), "You're in another team now. The boards from before are gone from this computer.");
+    assert_eq!(say(What::Removed { unsent: Some("x".into()) }), "You're in another team now. The boards from before are gone from this computer. What you hadn't sent is in Documents.");
     let p = |p: CardPatch| parts(&p);
     assert_eq!(p(CardPatch { title: Some("x".into()), due: Some(None), tags: Some(vec![]), ..Default::default() }), "title, tags and due date");
 }
@@ -418,6 +420,46 @@ fn a_board_deleted_under_typing_leaves_the_typing() {
     d.see();
     assert!(d.app.current.is_none());
     assert_eq!(d.aside(), ["Guide.md"]);
+}
+
+/// The list of boards can be noticed before the board's own files.
+#[test]
+fn typing_survives_whatever_is_noticed_first() {
+    for another in [false, true] {
+        let mut d = desk();
+        if another {
+            let board = Board { id: "z".into(), ..d.server.space.ctx.board.clone() };
+            let ctx = BoardCtx { board, archive: vec![], docs_dir: Default::default() };
+            let space = Box::new(Space::new(ctx, Memory::default()));
+            d.session.hear(vec![FromServer::Board { seq: 0, last: None, space, pages: 0, parted: false }]).unwrap();
+        }
+        d.open("Guide");
+        d.types(0, "!");
+        d.toasts();
+        d.session.hear(vec![FromServer::BoardGone { board: "b".into(), by: Some("sam".into()) }]).unwrap();
+        for e in [DiskEvent::Boards, DiskEvent::Board("b".into()), DiskEvent::Boards, DiskEvent::Board("b".into())] {
+            let _ = d.app.update(Message::Disk(vec![e]));
+            d.saves();
+        }
+        assert_eq!(d.app.current.as_deref(), another.then_some("z"));
+        assert_eq!(d.aside(), ["Guide.md"]);
+        assert_eq!(d.toasts(), ["This board was deleted. What you were typing is in Documents."]);
+    }
+}
+
+#[test]
+fn typing_in_a_card_survives_its_board() {
+    use crate::app::card_editor::{Msg as C, Piece};
+    let mut d = desk();
+    let card = |d: &mut Desk, m| drop(d.app.update(Message::Card(m)));
+    let _ = d.app.update(Message::OpenCard("a".into()));
+    card(&mut d, C::Start(Piece::Description));
+    "words".chars().for_each(|c| card(&mut d, C::Type(Action::Edit(Edit::Insert(c)))));
+    d.session.hear(vec![FromServer::BoardGone { board: "b".into(), by: Some("sam".into()) }]).unwrap();
+    d.see();
+    assert!(d.app.current.is_none() && matches!(d.app.modal, Modal::None));
+    assert_eq!(d.aside(), ["a.md"]);
+    assert_eq!(std::fs::read_to_string(crate::paths::aside_dir(&d.app.prefs_dir).join("a.md")).unwrap(), "words");
 }
 
 #[test]
