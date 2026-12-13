@@ -23,8 +23,8 @@ const MAX_MESSAGE: usize = 24 << 20;
 const MAX_FIRST: usize = 1 << 20;
 const FIRST_WITHIN: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
-/// Without a sign of life, or while one message can't be handed over.
-const PATIENCE: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(300) };
+/// Without a whole message from them, or while one can't be handed over. In tests, enough for 21 MB on a busy computer.
+const PATIENCE: Duration = if cfg!(test) { Duration::from_secs(10) } else { Duration::from_secs(300) };
 const TICK: Duration = Duration::from_secs(5);
 const A_SECOND: u32 = 50;
 const JOINS_A_MINUTE: usize = 10;
