@@ -462,8 +462,8 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
 /// iced draws the caret in the wrong place in an editor that scrolls sideways itself.
 fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize) -> Element<'a, Message> {
     let wide = code::width(&e.page.blocks[i].text) + 24.0;
-    responsive(move |area| {
-        let nums = code::width(&lines.to_string()) + 10.0;
+    let nums = code::width(&lines.to_string()) + 10.0;
+    let code = responsive(move |area| {
         let code = text_editor(&e.contents[i])
             .id(block_id(i))
             .on_action(move |a| emsg(Msg::Edit(i, a)))
@@ -471,14 +471,13 @@ fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize) -> Element
             .font(MONO)
             .size(ts(code::SIZE))
             .padding([0, 4])
-            .width(wide.max(area.width - nums))
+            .width(wide.max(area.width))
             .wrapping(text::Wrapping::None)
             .style(plain)
             .key_binding(move |k| bind(i, k, true));
-        code::scroll(row![container(code::numbers(lines)).width(nums), code].padding(Padding::ZERO.bottom(10)))
-    })
-    .height(iced::Shrink)
-    .into()
+        code::scroll(code)
+    });
+    row![container(code::numbers(lines)).width(nums), code.height(iced::Shrink)].into()
 }
 
 fn callout_look(k: CalloutKind) -> (&'static str, Color) {

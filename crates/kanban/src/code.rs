@@ -2,7 +2,7 @@
 use crate::icons;
 use crate::theme::{self, MONO, SOFT, resolve, tok, ts};
 use iced::advanced::text::highlighter::{self, Highlighter};
-use iced::widget::{Space, button, rich_text, row, scrollable, span, text};
+use iced::widget::{Space, button, container, rich_text, row, scrollable, span, text};
 use iced::{Alignment, Element, Fill, Font, Padding, Theme};
 use std::fmt;
 use std::ops::Range;
@@ -531,7 +531,8 @@ pub fn numbers<'a, M: 'a>(n: usize) -> Element<'a, M> {
 
 pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
-    scrollable(content).direction(scrollable::Direction::Horizontal(bar)).width(Fill).into()
+    // Room for the bar, so it never covers the last line.
+    scrollable(container(content).padding(Padding::ZERO.bottom(10))).direction(scrollable::Direction::Horizontal(bar)).width(Fill).into()
 }
 
 /// The first `max_lines` lines, numbered and coloured.
@@ -553,7 +554,8 @@ pub fn read_only<'a, M: Clone + 'a>(code: &str, lang: Lang, max_lines: usize) ->
         spans.push(span(line[at..].to_string()));
     }
     let body = rich_text(spans).font(MONO).size(ts(SIZE)).color(tok().text).wrapping(text::Wrapping::None);
-    scroll(row![numbers(line_count(code).min(max_lines)), body].spacing(14).padding(Padding::ZERO.bottom(10)))
+    // The numbers stay put while the code scrolls sideways.
+    row![numbers(line_count(code).min(max_lines)), scroll(body)].spacing(14).into()
 }
 
 /// Language, file name, line count and Copy.
