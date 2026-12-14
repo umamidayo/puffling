@@ -2,6 +2,31 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+## Status: paused on 2026-12-14, nothing built yet
+
+**Where collaboration stands**
+
+| Part | State |
+|------|-------|
+| 1. Shared rules (`kanban-core`) | Built |
+| 2. Server (`puffling-server`) | Built, tried on Windows and on Linux in Docker. Not tried: Caddy with a real web address |
+| 3. The app connects, sends and receives | Built, tried with two windows. Nothing to click yet |
+| 4. The screens (this plan) | Looks picked, plan written. **The owner hasn't approved the plan yet** |
+| 5. Files, and AI access in Cloud | No plan yet |
+| 6. Trial with the team on a real host | No plan yet |
+
+What parts 1 to 3 left open is at the end of their own plans.
+
+**Picked looks:** a name flag on a coloured cursor while someone types; Team as a list that slides in from the right; Messages inside the three-dot menu, with the number on its button. Open `team.html` and `profiles.html` (linked below) in a browser to see them.
+
+**To pick it up again**
+
+1. The owner reads this plan and says yes, or what to change.
+2. Check the names in this plan against the code first: it was written on 7257a3c, and 741c01c (dropping a card anywhere on a column) changed `board_view.rs`, `drag.rs` and `mod.rs` since.
+3. Run all tests, then build from Task 1 with superpowers:executing-plans, with one fresh reviewer at the end (recommended, as for the earlier parts). Ask before using the owner's screen for the trial in Task 8.
+
+Everything is on the local branch `redesign`. It isn't merged into `main` and isn't pushed; both need the owner's yes.
+
 **Goal:** Everything a team needs can be done by clicking: switch to Cloud, join, invite, give cards to people, answer messages, and see who's here and where they type.
 
 **Architecture:** The window keeps one `Place` for the cloud: the running line's `Handle`, its state, the messages and who's here. It's carried over when the window switches between the two folders. Owner actions and new boards are asked of the server through the `Handle`; everything else stays an `Op` in the folder, as it is. Who's here is a new pair of messages that the server passes on and never stores.
