@@ -14,6 +14,7 @@ pub mod filter_bar;
 mod film;
 pub mod fit;
 pub mod menus;
+mod messages;
 pub mod panels;
 pub mod people;
 pub mod top_bar;
@@ -119,6 +120,8 @@ pub enum Modal {
     Settings(settings::State),
     Preferences(preferences::State),
     Team(team::State),
+    /// Two versions of the same part.
+    Versions(messages::Versions),
 }
 
 pub struct App {
@@ -295,6 +298,7 @@ pub enum Message {
     Cloud(crate::cloud::line::Say),
     Profile(profile::Msg),
     Team(team::Msg),
+    Messages(messages::Msg),
     Copies(cloud::Msg),
 }
 
@@ -1423,6 +1427,7 @@ impl App {
             }
             Modal::Settings(s) => container(low(settings::view(self, s, b?))).max_height(720.0),
             Modal::Preferences(s) => container(low(preferences::view(self, s))),
+            Modal::Versions(v) => container(low(messages::versions(self, v))).max_width(theme::ts(660.0)),
             Modal::Team(s) => {
                 let list = container(low(team::view(self, s))).width(theme::ts(350.0)).height(iced::Fill);
                 return Some(crate::widgets::window::drawer(list.style(theme::dialog).id("dialog"), 0, open, Message::CloseModal));
@@ -1469,6 +1474,7 @@ impl App {
         self.prune_filter();
         self.refresh_docs();
         self.sync_sheet();
+        self.read_messages();
     }
 
     /// Whether the open board's lane `key` is collapsed.
@@ -1662,6 +1668,7 @@ impl App {
             Message::Cloud(say) => self.cloud_msg(say),
             Message::Profile(m) => return self.profile_msg(m),
             Message::Team(m) => return self.team_msg(m),
+            Message::Messages(m) => return self.messages_msg(m),
             Message::Copies(m) => return self.copies_msg(m),
             Message::SetLayout(layout) => {
                 self.run_op(Op::SetLayout { layout });
@@ -1746,6 +1753,9 @@ impl App {
             Message::Tick(now) => {
                 self.toasts.expire(now);
                 self.docs_tick(now);
+                if self.on_its_way() {
+                    self.read_waits();
+                }
             }
             Message::Drag(ev) => self.drag_event(ev),
             Message::Grab(g, card) => return self.grabbed(g, card),
@@ -1926,7 +1936,7 @@ impl App {
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
             _ => None,
         }))];
-        if !self.toasts.items.is_empty() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
+        if !self.toasts.items.is_empty() || self.on_its_way() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
             subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
         }
         if self.docs.audio.as_ref().is_some_and(|a| !a.paused()) {

@@ -1,9 +1,10 @@
 //! What comes from the team's server: in words, and what it changes in the window.
+use super::messages::Said;
 use super::{App, Editing, Message, Modal, docs};
 use iced::Task;
 use crate::cloud::line::{Handle, OFFLINE, Say, State};
 use kanban_core::activity::ActivityEntry;
-use kanban_core::cloud::{ACCOUNT, Account, Notice, What, blank, free_file, keep, share};
+use kanban_core::cloud::{ACCOUNT, Account, Notice, Waits, What, blank, free_file, keep, share};
 use kanban_core::markdown;
 use kanban_core::ops::files::list_files;
 use kanban_core::ops::{CardPatch, Op};
@@ -26,6 +27,10 @@ pub struct Place {
     pub state: State,
     /// The board that's being copied or made.
     pub coming: Option<Coming>,
+    /// Newest first.
+    pub notices: Vec<Said>,
+    /// Oldest first.
+    pub waits: Vec<Waits>,
 }
 
 /// A board on its way to the team's server.
@@ -54,7 +59,7 @@ impl Place {
     pub fn of(prefs_dir: &Path) -> Option<Place> {
         let folder = crate::paths::cloud_dir(prefs_dir);
         let stopped = folder.join(ACCOUNT).exists().then(|| account(&folder))?.and_then(|a| a.stopped);
-        Some(Place { aside: crate::paths::aside_dir(prefs_dir), folder, line: None, state: stopped.map_or(State::Connecting, State::Stopped), coming: None })
+        Some(Place { aside: crate::paths::aside_dir(prefs_dir), folder, line: None, state: stopped.map_or(State::Connecting, State::Stopped), coming: None, notices: Vec::new(), waits: Vec::new() })
     }
 }
 
@@ -202,11 +207,16 @@ impl App {
                 self.read_account();
                 let Some(place) = &mut self.cloud else { return };
                 // Trying again doesn't mean that the reason is gone.
-                let still = matches!(place.state, State::Stopped(_)) && matches!(new, State::Connecting | State::Waiting { .. });
+                let still = match place.state {
+                    State::Stopped(_) => matches!(new, State::Connecting | State::Waiting { .. }),
+                    State::Waiting { .. } => new == State::Connecting,
+                    _ => false,
+                };
                 if !still {
                     place.state = new;
                 }
                 self.settle_join();
+                self.read_waits();
             }
             Say::Notices(new) => {
                 let Some(place) = &self.cloud else { return };
@@ -221,6 +231,7 @@ impl App {
                     }
                     self.toasts.push(text, None, !given, now);
                 }
+                self.read_messages();
             }
             Say::Gone(unsent) => {
                 let shown = self.shows_cloud();
@@ -314,16 +325,8 @@ fn parts(p: &CardPatch) -> String {
     }
 }
 
-fn deletes(op: &Op) -> bool {
-    match op {
-        Op::RemoveCard { .. } | Op::PurgeArchived { .. } | Op::RemoveColumn { .. } | Op::RemoveFile { .. } | Op::WriteDoc { text: None, .. } => true,
-        Op::Batch { ops } => ops.iter().any(deletes),
-        _ => false,
-    }
-}
-
 /// `store`: the cloud folder.
-fn words(n: &Notice, store: &Store) -> String {
+pub(super) fn words(n: &Notice, store: &Store) -> String {
     let account = store.account().ok().flatten();
     let name = |who: Option<&str>| account.as_ref().map_or_else(|| "Someone".into(), |a| a.name(who));
     match &n.what {
@@ -331,7 +334,7 @@ fn words(n: &Notice, store: &Store) -> String {
             let reason = account.as_ref().map_or_else(|| "It was too late".into(), |a| first_big(&a.reason(why)));
             match why {
                 Refusal::ChangedSince { .. } if change.undoes.is_some() => format!("{reason}, so it wasn't undone."),
-                Refusal::ChangedSince { .. } if deletes(&change.op) => format!("{reason}, so it wasn't deleted."),
+                Refusal::ChangedSince { .. } if change.deletes() => format!("{reason}, so it wasn't deleted."),
                 _ => format!("{reason}. Your change wasn't saved."),
             }
         }
@@ -354,7 +357,7 @@ fn words(n: &Notice, store: &Store) -> String {
 }
 
 /// What `thing` is called, and who else changed it last.
-fn clashed(store: &Store, board: &str, change: &Change, thing: Option<&Thing>) -> (Option<String>, Option<String>) {
+pub(super) fn clashed(store: &Store, board: &str, change: &Change, thing: Option<&Thing>) -> (Option<String>, Option<String>) {
     let (log, me) = (store.activity(board).unwrap_or_default(), store.me().ok().flatten());
     let last = |about: &dyn Fn(&ActivityEntry) -> bool| log.iter().rev().find(|e| e.who != me && about(e)).and_then(|e| e.who.clone());
     match thing {

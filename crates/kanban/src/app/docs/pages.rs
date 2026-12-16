@@ -5,12 +5,12 @@ use crate::app::{App, Message};
 use crate::icons;
 use crate::theme::{self, SEMIBOLD, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::aside::aside;
-use crate::widgets::controls::{action, nothing, round, well};
+use crate::widgets::controls::{action, hint, nothing, round, well};
 use crate::widgets::cut::cut;
 use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::border::radius;
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Point, Rectangle};
 use kanban_core::markdown::{MediaKind, media_kind};
 use std::time::Instant;
@@ -66,12 +66,20 @@ fn list(app: &App) -> Element<'_, Message> {
             .into()
         } else {
             let open = d.open.as_ref().is_some_and(|e| e.title == *p);
+            // It has two versions, and nobody has chosen yet.
+            let two = app.said().iter().any(|s| s.page.as_ref() == Some(p) && s.notice.board == app.current).then(|| {
+                let dot = live(Space::new().width(16).height(16), |p, _| p.circle(p.bounds.center(), 8.0, crate::app::messages::amber()));
+                hint(dot, "Two versions: look at Messages", tooltip::Position::Bottom)
+            });
             let light = open.then(|| d.lit.map_or(0.0, |l| l.at(now) - n as f32));
             row![
                 mouse_area(row_face("file-text", p, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))).on_right_press(Message::Context(Target::Page(p.clone()))),
+            ]
+            .push(two)
+            .extend([
                 round("pencil", "Rename", Some(msg(Msg::StartRename(p.clone())))),
                 round("trash-2", "Delete", Some(msg(Msg::AskDelete(p.clone())))),
-            ]
+            ])
             .align_y(Alignment::Center)
             .into()
         };

@@ -186,6 +186,29 @@ pub fn merge_text(base: &str, mine: &str, now: &str) -> Merged {
     Merged { text: join(out, nl), clashes }
 }
 
+/// `text` with one's own version of a clash in place of theirs, or under it (`both`). Where theirs isn't there any
+/// more, one's own is added and the rest stays.
+pub fn put_back(text: &str, c: &Clash, both: bool) -> String {
+    let blocks = |t: &str| if t.is_empty() { Vec::new() } else { let c = cut(t); c.says.into_iter().zip(c.gaps).collect::<Vec<_>>() };
+    let (mut now, theirs, mut mine) = (blocks(text), blocks(&c.theirs), blocks(&c.mine));
+    let len = theirs.len();
+    let found = if len == 0 { None } else { now.windows(len).enumerate().filter(|(_, w)| w.iter().zip(&theirs).all(|(a, b)| a.0 == b.0)).map(|w| w.0).min_by_key(|i| i.abs_diff(c.block)) };
+    let at = match found {
+        Some(i) if both => i + len..i + len,
+        Some(i) => i..i + len,
+        None => c.block.min(now.len())..c.block.min(now.len()),
+    };
+    // What followed the block before now follows this; `join` sets apart what has nothing in between.
+    let gap = if !at.is_empty() { now[at.end - 1].1.clone() } else if at.start > 0 && !mine.is_empty() { std::mem::take(&mut now[at.start - 1].1) } else { String::new() };
+    if let Some(last) = mine.last_mut() {
+        last.1 = gap;
+    } else if at.end == now.len() && !at.is_empty() && at.start > 0 {
+        now[at.start - 1].1 = gap;
+    }
+    now.splice(at, mine);
+    join(now, if text.contains("\r\n") { "\r\n" } else { "\n" })
+}
+
 /// Whether `b` still is a block of its own when it comes right after `a` and `gap`.
 fn apart(a: &str, gap: &str, b: &str) -> bool {
     let cut = cut(&format!("{a}{gap}{b}"));
@@ -263,6 +286,23 @@ mod tests {
         assert_eq!(text, "a\n\nc\n");
         assert_eq!(clashes, [Clash { block: 1, mine: "B".into(), theirs: String::new() }]);
         assert_eq!(m("a\n\nb\n", "a\n", "a\n"), clean("a\n"));
+    }
+
+    #[test]
+    fn a_version_goes_back_in() {
+        let c = |block, mine: &str, theirs: &str| Clash { block, mine: mine.into(), theirs: theirs.into() };
+        let all = |text: &str, c: Clash| (put_back(text, &c, false), put_back(text, &c, true));
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(all("now\n", c(0, "mine", "now")), two("mine\n", "now\n\nmine\n"));
+        // The nearest of two, below what was added since.
+        assert_eq!(all("new\n\nnow\n\nb\n\nnow\n", c(0, "mine", "now")), two("new\n\nmine\n\nb\n\nnow\n", "new\n\nnow\n\nmine\n\nb\n\nnow\n"));
+        assert_eq!(all("- a\n- now\n- c\n", c(1, "- mine", "- now")), two("- a\n- mine\n- c\n", "- a\n- now\n- mine\n- c\n"));
+        // Theirs is gone.
+        assert_eq!(all("a\n\nother\n", c(1, "mine", "now")), two("a\n\nmine\n\nother\n", "a\n\nmine\n\nother\n"));
+        assert_eq!(all("a\n", c(1, "mine", "")), two("a\n\nmine\n", "a\n\nmine\n"));
+        assert_eq!(all("", c(0, "mine", "")), two("mine", "mine"));
+        // I had removed it.
+        assert_eq!(all("a\n\nnow\n", c(1, "", "now")), two("a\n", "a\n\nnow\n"));
     }
 
     const PAGES: [&str; 9] = [

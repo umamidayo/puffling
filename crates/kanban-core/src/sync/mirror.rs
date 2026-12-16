@@ -129,6 +129,14 @@ impl Mirror {
         result
     }
 
+    /// Makes a change again that was refused, to the board as it is now.
+    pub fn again(&mut self, old: &Change, now: Timestamp) -> Result<Made, Refusal> {
+        if let Some(id) = &old.undoes {
+            return self.undo(id, Author::User, now).map(|change| Made { change, clashes: Vec::new() });
+        }
+        self.add(Change { id: new_id(), seen: self.seq, at: now, by: Author::User, stage: Stage::Waiting, ..old.clone() }, None)
+    }
+
     fn add(&mut self, mut change: Change, undone: Option<Undone>) -> Result<Made, Refusal> {
         let fitted = self.shown.fit(&change, &self.who, undone)?;
         let stamp = Stamp { by: change.by, who: Some(&self.who), now: change.at };

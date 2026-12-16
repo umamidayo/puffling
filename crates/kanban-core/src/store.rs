@@ -1,6 +1,6 @@
 //! The data folder: board index, locked load-apply-save, and the activity log.
 use crate::activity::{self, ActivityEntry};
-use crate::cloud::{ACCOUNT, Account, Cloud, Notice};
+use crate::cloud::{ACCOUNT, Account, Cloud, Notice, Settle, Waits};
 use crate::describe::{describe, kind};
 use crate::ids::new_id;
 use crate::model::{ArchivedCard, Author, Board, Column, Settings};
@@ -139,6 +139,14 @@ impl Store {
     /// What has to be said about shared boards, oldest first.
     pub fn notices(&self) -> Result<Vec<Notice>, StoreError> {
         self.cloud.as_ref().map_or(Ok(Vec::new()), |c| c.notices())
+    }
+    /// Deals with one of them.
+    pub fn settle(&self, notice: &str, how: Settle) -> Result<(), StoreError> {
+        self.cloud.as_ref().map_or(Ok(()), |c| c.settle(notice, how, &self.write_id))
+    }
+    /// Changes the server hasn't taken yet, oldest first.
+    pub fn waiting(&self) -> Result<Vec<Waits>, StoreError> {
+        self.cloud.as_ref().map_or(Ok(Vec::new()), |c| c.waiting())
     }
     /// The id for life of a shared board's page.
     pub fn page_id(&self, board: &str, title: &str) -> Option<String> {

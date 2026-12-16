@@ -3,7 +3,7 @@ use super::menus::{self, MenuId};
 use super::{App, BoardTab, Message, PickTarget, keys};
 use crate::icons;
 use crate::theme::{self, SEMIBOLD, resolve, tok, ts};
-use crate::widgets::controls::{Place, hint, switcher, tool, well};
+use crate::widgets::controls::{Place, hint, marked, switcher, tool, well};
 use crate::widgets::cut::cut;
 use crate::widgets::live::live;
 use crate::widgets::popup::At;
@@ -61,7 +61,16 @@ impl App {
 
     /// The tools are out.
     pub fn bar_open(&self) -> bool {
-        self.bar.pointed || self.bar.pinned || self.searching() || [MenuId::View, MenuId::Filter, MenuId::Settings].iter().any(|m| self.menu_open(m))
+        self.bar.pointed || self.bar.pinned || self.searching() || [MenuId::View, MenuId::Filter, MenuId::Messages, MenuId::Settings].iter().any(|m| self.menu_open(m))
+    }
+}
+
+/// The number on the three dots: messages come before filters. With the tools out, each has its own.
+pub fn mark(app: &App) -> (usize, iced::Color) {
+    match app.said().len() {
+        _ if app.bar_open() => (0, tok().accent),
+        0 => (super::filter_bar::active_count(&app.filter), tok().accent),
+        n => (n, super::messages::amber()),
     }
 }
 
@@ -94,6 +103,11 @@ pub fn tools(app: &App) -> Element<'_, Message> {
         r = r.push(container(search).id("tool-search"));
         r = r.push(container(tool("activity", "Activity", 0, resolve("pink"), app.activity_open, Message::Activity(super::activity_panel::Msg::Toggle))).id("tool-activity"));
     }
+    if app.shows_cloud() {
+        let (n, amber) = (app.said().len(), super::messages::amber());
+        let bell = marked("bell", "Messages", (n, amber), amber, n > 0 || app.menu_open(&MenuId::Messages), toggle(MenuId::Messages));
+        r = r.push(container(app.with_menu(MenuId::Messages, At::BelowEnd, bell)).id("tool-messages"));
+    }
     let settings = tool("settings", "Settings", 0, resolve("blue"), app.menu_open(&MenuId::Settings), toggle(MenuId::Settings));
     r = r.push(container(app.with_menu(MenuId::Settings, At::BelowEnd, settings)).id("tool-settings"));
     // The tools float over the board's name when there's little room, so they bring their own background.
@@ -107,7 +121,7 @@ pub fn tools(app: &App) -> Element<'_, Message> {
     .on(open)
     .collapsed(0.0)
     .show_end();
-    let dots = tool("ellipsis", "", if open { 0 } else { count }, tok().accent, app.bar.pinned, Message::Bar(Msg::Pin));
+    let dots = marked("ellipsis", "", mark(app), tok().accent, app.bar.pinned, Message::Bar(Msg::Pin));
     let dots = mouse_area(container(dots).id("menu-dots")).on_enter(Message::Bar(Msg::Enter));
     mouse_area(row![out, dots].align_y(Alignment::Center)).on_enter(Message::Bar(Msg::Enter)).on_exit(Message::Bar(Msg::Leave)).into()
 }

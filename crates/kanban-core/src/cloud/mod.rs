@@ -4,6 +4,7 @@ mod board;
 mod files;
 mod gone;
 mod session;
+mod settle;
 mod share;
 mod tell;
 #[cfg(test)]
@@ -28,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 pub use files::free_file;
 pub use session::{End, Heard, Session, address};
+pub use settle::{Settle, Waits};
 pub use share::{blank, keep, share};
 pub use tell::{Notice, What};
 

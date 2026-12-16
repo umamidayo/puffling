@@ -93,12 +93,12 @@ impl Desk {
         news.into_iter().chain(answer).collect()
     }
     /// Sam does something. The app hasn't noticed yet.
-    fn sam(&mut self, op: Op) {
+    pub fn sam(&mut self, op: Op) {
         let news = self.take("sam", op, Author::User);
         self.session.hear(news).unwrap();
     }
     /// What waits goes to the server, and its answers come back.
-    fn send(&mut self) {
+    pub fn send(&mut self) {
         for m in self.session.to_send().unwrap() {
             let ToServer::Change { change, .. } = m else { panic!() };
             let heard = self.decide("robin", *change);
@@ -106,7 +106,7 @@ impl Desk {
         }
     }
     /// The window notices what's new, as the watcher and the line would tell it.
-    fn see(&mut self) {
+    pub fn see(&mut self) {
         let _ = self.app.update(Message::Disk(vec![DiskEvent::Board("b".into())]));
         let new = self.session.notices().unwrap().split_off(self.told);
         self.told += new.len();
@@ -133,7 +133,7 @@ impl Desk {
         let _ = self.app.update(Message::Tick(Instant::now() + Duration::from_millis(600)));
     }
     /// What the server has.
-    fn page(&self, title: &str) -> &str {
+    pub fn page(&self, title: &str) -> &str {
         &self.server.space.shelf.pages[title]
     }
     pub fn toasts(&mut self) -> Vec<String> {

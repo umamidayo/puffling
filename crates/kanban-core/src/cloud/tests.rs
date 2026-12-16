@@ -412,6 +412,175 @@ fn i_am_told_when_i_get_a_card() {
     assert_eq!(told(&d).len(), 3);
 }
 
+impl Desk {
+    /// What waits goes to the server, and what it can't take is said.
+    fn asks(&mut self) {
+        let mut s = Session::open(self.dir.path().join("cloud"), self.dir.path().join("aside")).unwrap().unwrap();
+        let sent = self.cloud().edit(&self.board, "robin", |l| Ok(l.mirror.to_send(true))).unwrap();
+        for c in sent {
+            let (id, answer) = (c.id.clone(), self.take(c, "robin"));
+            let news = match &answer {
+                Answer::Done { numbered, .. } => Some(FromServer::News { board: self.board.clone(), numbered: numbered.clone() }),
+                _ => None,
+            };
+            s.hear(news.into_iter().chain([FromServer::Answer { board: self.board.clone(), id, answer }]).collect()).unwrap();
+        }
+    }
+    fn only(&self) -> Notice {
+        let mut all = self.cloud().notices().unwrap();
+        assert_eq!(all.len(), 1, "{all:?}");
+        all.remove(0)
+    }
+    /// What the server has, once everything is sent.
+    fn both_same(&mut self) {
+        self.asks();
+        assert!(self.waiting().is_empty());
+        self.cloud().look(&self.board, "robin", |l| assert_eq!(l.mirror.shown.checksum(), self.server.space.checksum())).unwrap();
+        assert!(self.cloud().notices().unwrap().is_empty(), "{:?}", self.cloud().notices());
+        self.files_fit();
+    }
+}
+
+#[test]
+fn bringing_back_keeps_my_change() {
+    let gone: [(&[Op], Op); 3] = [
+        (&[Op::RemoveCard { card_id: "a".into() }], title("mine")),
+        (&[Op::ArchiveCard { card_id: "a".into() }], title("mine")),
+        (&[Op::WriteDoc { title: "Guide".into(), text: None }], Op::RenameDoc { from: "Guide".into(), to: "Ours".into() }),
+    ];
+    for (theirs, mine) in gone {
+        let mut d = desk();
+        d.store.execute(&d.board, mine.clone()).unwrap();
+        for op in theirs {
+            let n = d.sam(op.clone());
+            d.hear(&[n]);
+        }
+        d.asks();
+        let n = d.only();
+        assert!(matches!(&n.what, What::Refused { why: Refusal::Gone { .. }, .. }), "{n:?}");
+        assert_eq!(n.ways(), [Settle::BringBack, Settle::Drop]);
+        d.store.settle(&n.id, Settle::BringBack).unwrap();
+        assert_eq!(d.waiting().len(), theirs.len() + 1);
+        if matches!(mine, Op::RenameDoc { .. }) {
+            assert_eq!(d.page("Ours"), "one\n\ntwo\n\nthree\n");
+        } else {
+            let ctx = d.store.load_board(&d.board).unwrap();
+            assert_eq!(ctx.board.columns[0].cards[0].title, "mine");
+        }
+        let log = d.store.activity(&d.board).unwrap();
+        assert!(log.iter().rev().take(theirs.len() + 1).all(|e| e.who.as_deref() == Some("robin")));
+        d.both_same();
+    }
+}
+
+#[test]
+fn what_is_gone_for_good_is_said() {
+    let mut d = desk();
+    d.store.execute(&d.board, title("mine")).unwrap();
+    for op in [Op::ArchiveCard { card_id: "a".into() }, Op::PurgeArchived { card_id: "a".into() }] {
+        let n = d.sam(op);
+        d.hear(&[n]);
+    }
+    d.asks();
+    let n = d.only();
+    assert_eq!(d.store.settle(&n.id, Settle::BringBack).unwrap_err().to_string(), "That can't be brought back any more");
+    assert_eq!(d.only().id, n.id);
+    d.store.settle(&n.id, Settle::Drop).unwrap();
+    d.both_same();
+}
+
+#[test]
+fn a_refused_one_can_be_tried_again() {
+    let mut d = desk();
+    d.store.execute(&d.board, Op::RemoveCard { card_id: "a".into() }).unwrap();
+    let n = d.sam(title("new"));
+    d.hear(&[n]);
+    d.asks();
+    let n = d.only();
+    assert!(matches!(&n.what, What::Refused { why: Refusal::ChangedSince { .. }, change, .. } if change.deletes()), "{n:?}");
+    assert!(d.store.settle(&n.id, Settle::Mine).is_err());
+    d.store.settle(&n.id, Settle::Again).unwrap();
+    assert!(d.store.load_board(&d.board).unwrap().board.find_card("a").is_none());
+    d.both_same();
+}
+
+#[test]
+fn a_version_is_never_lost() {
+    for (how, want) in [
+        (Settle::Theirs, "new\n\none\n\nSAM\n\nthree\n"),
+        (Settle::Mine, "new\n\none\n\nMINE\n\nthree\n"),
+        (Settle::Both, "new\n\none\n\nSAM\n\nMINE\n\nthree\n"),
+    ] {
+        let mut d = desk();
+        d.store.execute(&d.board, write("Guide", "one\n\nMINE\n\nthree\n")).unwrap();
+        for text in ["one\n\nSAM\n\nthree\n", "new\n\none\n\nSAM\n\nthree\n"] {
+            let n = d.sam(write("Guide", text));
+            d.hear(&[n]);
+        }
+        d.asks();
+        d.store.settle(&d.only().id, how).unwrap();
+        assert_eq!(d.page("Guide"), want, "{how:?}");
+        d.both_same();
+    }
+}
+
+#[test]
+fn theirs_only_if_it_still_fits() {
+    for third in [false, true] {
+        let mut d = desk();
+        d.store.execute(&d.board, title("mine")).unwrap();
+        let n = d.sam(title("theirs"));
+        d.hear(&[n]);
+        d.asks();
+        let n = d.only();
+        assert!(matches!(&n.what, What::Replaced { .. }));
+        if third {
+            let s = d.sam(title("third"));
+            d.hear(&[s]);
+            let e = d.store.settle(&n.id, Settle::Theirs).unwrap_err();
+            assert_eq!(e.to_string(), "It was changed again since");
+            assert_eq!(d.only().id, n.id);
+            d.store.settle(&n.id, Settle::Mine).unwrap();
+        } else {
+            d.store.settle(&n.id, Settle::Theirs).unwrap();
+        }
+        let want = if third { "third" } else { "theirs" };
+        assert_eq!(d.store.load_board(&d.board).unwrap().board.columns[0].cards[0].title, want);
+        d.both_same();
+    }
+}
+
+#[test]
+fn dealt_with_stays_so() {
+    let d = desk();
+    let tell = |from: &str| d.cloud().tell(None, What::Renamed { from: from.into(), to: "x".into() }).unwrap();
+    tell("a");
+    tell("b");
+    let first = d.cloud().notices().unwrap().remove(0);
+    // Another program adds one meanwhile.
+    let other = open(&d.dir, Author::Claude);
+    std::thread::scope(|s| {
+        s.spawn(|| (0..20).for_each(|_| other.cloud.as_ref().unwrap().tell(None, What::Renamed { from: "c".into(), to: "x".into() }).unwrap()));
+        s.spawn(|| d.store.settle(&first.id, Settle::Drop).unwrap());
+    });
+    let left = open(&d.dir, Author::User).notices().unwrap();
+    assert_eq!(left.len(), 21);
+    assert!(left.iter().all(|n| n.id != first.id));
+    d.store.settle(&first.id, Settle::Drop).unwrap();
+}
+
+#[test]
+fn what_waits_is_known() {
+    let mut d = desk();
+    assert_eq!(d.store.waiting().unwrap(), []);
+    d.store.execute(&d.board, title("x")).unwrap();
+    d.store.execute(&d.board, title("y")).unwrap();
+    let all = open(&d.dir, Author::User).waiting().unwrap();
+    assert_eq!(all.iter().map(|w| (w.board.as_str(), w.text.as_str())).collect::<Vec<_>>(), [(d.board.as_str(), "Renamed “a” to “x”"), (d.board.as_str(), "Renamed “x” to “y”")]);
+    d.asks();
+    assert_eq!(d.store.waiting().unwrap(), []);
+}
+
 #[test]
 fn nothing_changes_while_stopped() {
     let d = desk();

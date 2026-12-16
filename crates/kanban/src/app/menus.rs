@@ -52,6 +52,10 @@ pub enum MenuId {
     Settings,
     /// Whose boards are shown.
     Profile,
+    /// What has to be looked at in Cloud.
+    Messages,
+    /// Changes the server hasn't taken yet.
+    Waits,
     /// The choices for one of a card's details.
     Detail(Detail),
     QuietFrom,
@@ -168,6 +172,8 @@ impl App {
                 one(s)
             }
             MenuId::Profile => one(self.profile_strips()),
+            MenuId::Messages => self.message_groups(),
+            MenuId::Waits => super::messages::waits_groups(),
             MenuId::Detail(d) => one(self.detail_strips(*d)),
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
             MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),
@@ -516,6 +522,11 @@ impl App {
         if let MenuId::Doc(_) = o.id {
             return super::details::ring(self.menu_groups(&o.id).into_iter().flat_map(|g| g.strips).collect(), o.at, None);
         }
+        // Room for shadows, which a scrolling area would cut off.
+        let padding = iced::Padding::new(2.0).right(16.0).bottom(14.0);
+        if o.id == MenuId::Messages && !self.said().is_empty() {
+            return scroll(scrollable(container(self.message_list(o.at)).padding(padding)).id(LIST));
+        }
         let groups = self.menu_shown();
         let all = self.menu_groups(&o.id).iter().map(|g| g.strips.len()).sum::<usize>();
         let mut i = 0;
@@ -534,12 +545,12 @@ impl App {
                 c.into()
             })
             .collect();
-        // Room for shadows, which a scrolling area would cut off.
-        let padding = iced::Padding::new(2.0).right(16.0).bottom(14.0);
         if grouped {
             return scroll(scrollable(container(row(lists).spacing(12).wrap().vertical_spacing(14)).padding(padding)).id(LIST));
         }
         let list = lists.pop().unwrap_or_else(|| column![].into());
+        let above = if o.id == MenuId::Waits { self.waits_list() } else { None };
+        let list = column![].push(above).push(list).spacing(GAP).width(ts(WIDTH));
         if !has_search(&o.id, all) {
             return scroll(scrollable(container(list).padding(padding)).id(LIST));
         }
@@ -554,7 +565,7 @@ const GAP: f32 = 6.0;
 
 /// Long lists get a search box; a card's links always do.
 fn has_search(id: &MenuId, strips: usize) -> bool {
-    matches!(id, MenuId::Detail(Detail::Links) | MenuId::Mention(_)) || (strips > MANY && !id.stays() && !matches!(id, MenuId::Doc(_)))
+    matches!(id, MenuId::Detail(Detail::Links) | MenuId::Mention(_)) || (strips > MANY && *id != MenuId::Messages && !id.stays() && !matches!(id, MenuId::Doc(_)))
 }
 
 fn time_strip(t: jiff::civil::Time, on: bool, m: preferences::Msg) -> Strip<Message> {

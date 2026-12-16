@@ -1,7 +1,9 @@
 //! The boards list: a row per board with its badge and counts, and the way to a new one.
 use super::drag::{Event as DragEvent, Item, Target};
 use super::panels::STRIP;
-use super::{App, Editing, Message, board_view, profile, start};
+use super::menus::{MenuId, Msg as MenuMsg};
+use super::{App, Editing, Message, board_view, messages, profile, start};
+use crate::cloud::line::State;
 use crate::icons::{self, IconHandle};
 use crate::theme::{self, MEDIUM, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::away::away;
@@ -9,6 +11,7 @@ use crate::widgets::carry::carry;
 use crate::widgets::controls::{hint, round_in, well};
 use crate::widgets::cut::cut;
 use crate::widgets::live::{Live, Look, glyph, live};
+use crate::widgets::popup::At;
 use crate::widgets::scroll::scroll;
 use iced::widget::{Space, column, container, mouse_area, row, scrollable, text, text_input, tooltip::Position};
 use iced::{Alignment, Color, Element, Fill, Padding, Point, Rectangle, Size, mouse};
@@ -200,6 +203,23 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
     let prefs = badge_row(glyph("sliders-horizontal"), tok().muted, false, words("Preferences"), 42.0).on_press_maybe(press(Message::OpenPrefs));
     let team = (app.in_cloud() && !app.asks_for_link())
         .then(|| badge_row(glyph("users"), resolve("violet"), true, words("Team"), 42.0).on_press_maybe(press(Message::Team(super::team::Msg::Open))));
-    let body = column![list, team, prefs].spacing(2).padding([0.0, PAD]);
+    let late = app.cloud.as_ref().filter(|_| app.shows_cloud()).and_then(|c| Some((messages::sending(&c.state, &c.waits, jiff::Timestamp::now())?, c)));
+    let late = late.map(|(said, c)| -> Element<'_, Message> {
+        let (icon, color) = match c.state {
+            State::Stopped(_) => ("triangle-alert", "red"),
+            State::Waiting { .. } => ("cloud-off", "orange"),
+            _ => ("cloud-upload", "blue"),
+        };
+        let more = match c.waits.len() {
+            _ if !matches!(c.state, State::Stopped(_) | State::Waiting { .. }) => None,
+            0 => None,
+            1 => Some("1 change waits".to_string()),
+            n => Some(format!("{n} changes wait")),
+        };
+        let words = (!strip).then(|| column![text(said).size(ts(13.0))].push(more.map(|m| text(m).size(ts(11.0)).color(SOFT))).width(Fill).into());
+        let row = badge_row(glyph(icon), resolve(color), false, words, 42.0).on_press_maybe(press(Message::Menu(MenuMsg::Toggle(MenuId::Waits))));
+        if strip { row.into() } else { app.with_menu(MenuId::Waits, At::Below, row) }
+    });
+    let body = column![list, late, team, prefs].spacing(2).padding([0.0, PAD]);
     column![Space::new().height(6), profile::head(app, strip), Space::new().height(4), body].padding(Padding::ZERO.bottom(8)).into()
 }

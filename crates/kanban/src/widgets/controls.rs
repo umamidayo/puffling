@@ -200,7 +200,7 @@ pub fn strip<'a, M: Clone + 'a>(s: Strip<M>, lit: bool, nth: usize) -> Element<'
 }
 
 /// A small filled button inside something bigger (a message's Undo).
-pub fn small<'a, M: Clone + 'a>(word: &'a str, press: Option<M>) -> Element<'a, M> {
+pub fn small<'a, M: Clone + 'a>(word: impl text::IntoFragment<'a>, press: Option<M>) -> Element<'a, M> {
     live(container(text(word).size(ts(13.0)).font(MEDIUM).wrapping(text::Wrapping::None)).padding([0.0, ts(12.0)]).center_y(ts(30.0)), |p, l| {
         p.fill(p.bounds, ts(11.0), mix(tok().accent, Color::WHITE, 0.15 * l.hover));
     })
@@ -226,6 +226,23 @@ pub fn message<'a, M: Clone + 'a>(icon: &str, color: Color, words: &'a str, butt
         let t = tok();
         p.raised(p.bounds, ts(17.0), if bad { mix(t.dialog, resolve("red"), 0.28) } else { mix(t.strip, t.text, 0.04) }, 0.5);
         let at = Point::new(p.bounds.x + pad + badge / 2.0, p.bounds.center_y());
+        p.circle(at, badge, color);
+        p.icon(&g, at, badge * 0.56, on(color), 0.0);
+    })
+    .ink(|_| tok().text)
+    .into()
+}
+
+/// A message that stays until it's dealt with: its buttons stand under the words. `lit`: the keyboard is on it.
+pub fn message_card<'a, M: Clone + 'a>(icon: &str, color: Color, words: &'a str, buttons: Option<Element<'a, M>>, close: Option<M>, lit: bool) -> Element<'a, M> {
+    let (badge, pad) = (ts(30.0), ts(10.0));
+    let words = column![text(words).size(ts(13.0)).line_height(1.35)].push(buttons).spacing(8).width(Fill);
+    let body = row![Space::new().width(badge), words].push(close.map(|m| round("x", "Done with this", Some(m)))).spacing(pad).padding(pad);
+    let g = glyph(icon);
+    live(container(body).width(ts(330.0)), move |p, _| {
+        let t = tok();
+        p.raised(p.bounds, ts(17.0), mix(t.strip, t.text, if lit { 0.1 } else { 0.02 }), 0.4);
+        let at = Point::new(p.bounds.x + pad + badge / 2.0, p.bounds.y + pad + badge / 2.0);
         p.circle(at, badge, color);
         p.icon(&g, at, badge * 0.56, on(color), 0.0);
     })
@@ -390,6 +407,11 @@ pub fn switcher<'a, M: Clone + 'a>(places: Vec<Place<M>>) -> Element<'a, M> {
 
 /// A round button of the top bar: gray and still until pointed at, then in its color with its name below.
 pub fn tool<'a, M: Clone + 'a>(icon: &str, name: &'static str, count: usize, color: Color, active: bool, press: M) -> Element<'a, M> {
+    marked(icon, name, (count, tok().accent), color, active, press)
+}
+
+/// A tool whose number has its own color.
+pub fn marked<'a, M: Clone + 'a>(icon: &str, name: &'static str, (count, mark): (usize, Color), color: Color, active: bool, press: M) -> Element<'a, M> {
     let d = ts(38.0);
     let g = glyph(icon);
     live(Space::new().width(d).height(d), move |p, l| {
@@ -403,8 +425,8 @@ pub fn tool<'a, M: Clone + 'a>(icon: &str, name: &'static str, count: usize, col
         }
         if count > 0 {
             let c = Point::new(at.x + d * 0.36, at.y - d * 0.36);
-            p.circle(c, ts(16.0), t.accent);
-            p.label(&count.to_string(), c, ts(10.0), MEDIUM, on(t.accent), text::Alignment::Center);
+            p.circle(c, ts(16.0), mark);
+            p.label(&count.to_string(), c, ts(10.0), MEDIUM, on(mark), text::Alignment::Center);
         }
     })
     .on(active)
