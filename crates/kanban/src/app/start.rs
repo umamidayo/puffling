@@ -88,6 +88,10 @@ impl App {
                 let t = self.start.lit.unwrap_or_default();
                 return self.start_msg(Msg::Make(t));
             }
+            Msg::Make(t) if self.in_cloud() => {
+                self.start = Start::default();
+                return self.new_shared(first_name(t), t);
+            }
             Msg::Make(t) => {
                 let Some(id) = self.make_board(first_name(t), t) else { return Task::none() };
                 // Its name is ready to be typed over.
@@ -126,6 +130,7 @@ impl App {
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.start.glide.at(Instant::now());
+    let why = app.in_cloud().then(|| app.cant_bring()).flatten();
     let room = (app.main_width() - 32.0).max(200.0);
     let (w, h) = (ts(146.0), ts(46.0));
     let (w, h) = (w + (room.min(ts(570.0)) - w) * t, h + (ts(100.0) - h) * t);
@@ -142,7 +147,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             p.icon(&plus, at, ts(16.0), on(tok().accent), 0.0);
         })
         .ink(|_| on(tok().accent))
-        .on_press(msg(Msg::Open))
+        .on_press_maybe(why.is_none().then(|| msg(Msg::Open)))
         .into()
     };
     let button = container(inside).width(w).height(h).center(iced::Length::Shrink).width(w).height(h).clip(true).style(move |_| container::Style {
@@ -153,7 +158,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let button: Element<'_, Message> = if app.start.open { away(button, msg(Msg::Close)) } else { button.into() };
     // The button stretches in a place that keeps its size.
     let button = container(container(button).id("start")).center_x(Fill).center_y(ts(104.0));
-    let words = column![text("No board open").size(ts(22.0)).font(SEMIBOLD), text("Make a new one, or open a board from the list.").size(ts(13.0)).color(SOFT)].spacing(4).align_x(Alignment::Center);
+    let words = column![text("No board open").size(ts(22.0)).font(SEMIBOLD), text(why.unwrap_or("Make a new one, or open a board from the list.")).size(ts(13.0)).color(SOFT)].spacing(4).align_x(Alignment::Center);
     let left = app.size.height - super::titlebar::HEIGHT - ts(104.0) - ts(60.0) - 40.0;
     let middle = column![floaters(app.start.lit, room.min(560.0), left), words, button].spacing(10).align_x(Alignment::Center);
     stack![container(middle).center(Fill), container(top_bar::tools(app)).align_right(Fill).padding([18, 18])].into()

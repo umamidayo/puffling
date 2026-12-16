@@ -91,6 +91,15 @@ impl Handle {
         async { answer.await.unwrap_or_else(|_| Err(OFFLINE.into())) }
     }
 
+    /// One after the other; the first refusal ends it. Gives the last answer.
+    pub async fn ask_all(self, all: Vec<Ask>) -> Result<Value, String> {
+        let mut last = Value::Null;
+        for what in all {
+            last = self.ask(what).await?;
+        }
+        Ok(last)
+    }
+
     /// `to` went through `address`.
     pub fn go_to(&self, to: String) {
         let _ = self.0.send(Order::To(to));

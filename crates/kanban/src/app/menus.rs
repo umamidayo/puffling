@@ -1,7 +1,7 @@
 //! Every menu of the app: at most one is open, shown as floating strips (right-click menus, the column
 //! menu, View, Filter, Settings and all dropdowns).
 use super::details::Detail;
-use super::{App, Editing, Message, docs, filter_bar, preferences};
+use super::{App, Editing, Message, cloud, docs, filter_bar, preferences};
 use crate::code::Lang;
 use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
 use crate::widgets::controls::{self, Badge, Strip, strip, strip_height, well};
@@ -75,6 +75,8 @@ pub struct Open {
     pub naming: bool,
     /// What was typed isn't a date.
     pub bad: bool,
+    /// Deleting was clicked once; the second click does it.
+    pub sure: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -226,11 +228,34 @@ impl App {
 
     fn board_strips(&self, id: &str) -> Vec<Strip<Message>> {
         let Some((_, name)) = self.boards.iter().find(|(b, _)| b == id) else { return Vec::new() };
-        vec![
+        let mut v = vec![
             item("Rename", "pencil", Message::StartEdit(Editing::BoardName { board_id: id.into(), value: name.clone() })),
             item("Color and icon", "palette", Message::OpenPicker(super::PickTarget::Board(id.into()))),
-            item("Delete board", "trash-2", Message::DeleteBoard(id.into())).danger(),
-        ]
+        ];
+        let copy = |label: &str, icon: &str, m: cloud::Msg| Strip::new(label, Badge::new(icon, resolve("violet")), pick(Message::Copies(m)));
+        let delete = Message::DeleteBoard(id.into());
+        if !self.shows_cloud() {
+            let mut up = copy("Copy to cloud", "cloud-upload", cloud::Msg::ToCloud(id.into()));
+            if let Some(why) = self.cant_bring() {
+                (up.press, up.note) = (None, why.into());
+            }
+            v.extend([up, item("Delete board", "trash-2", delete).danger()]);
+            return v;
+        }
+        v.push(copy("Copy to this computer", "monitor-down", cloud::Msg::ToHere(id.into())));
+        if self.account.as_ref().is_some_and(|a| super::team::owner(&a.team, &a.me)) {
+            let sure = self.menu.as_ref().is_some_and(|m| m.sure);
+            let mut strip = if sure {
+                item("Delete for everyone?", "trash-2", delete).note("You can bring it back for 30 days".into())
+            } else {
+                Strip::new("Delete board", Badge::new("trash-2", resolve("red")), Some(stay(delete)))
+            };
+            if !self.can_ask() {
+                (strip.press, strip.note) = (None, crate::cloud::line::OFFLINE.into());
+            }
+            v.push(strip.danger());
+        }
+        v
     }
 
     fn text_strips(&self, block: Option<usize>, selected: bool) -> Vec<Strip<Message>> {
@@ -375,7 +400,7 @@ impl App {
         }
         let now = strips.iter().position(|s| s.on).unwrap_or(0);
         let many = id.circles().is_none() && has_search(&id, strips.len());
-        self.menu = Some(Open { id, query: String::new(), at: None, point: self.cursor, naming: false, bad: false });
+        self.menu = Some(Open { id, query: String::new(), at: None, point: self.cursor, naming: false, bad: false, sure: false });
         if !many {
             return Task::none();
         }

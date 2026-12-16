@@ -9,7 +9,7 @@ use crate::store::Store;
 use crate::sync::change::{Change, Named, Stage};
 use crate::sync::referee::{Answer, Numbered, Referee};
 use crate::sync::space::Space;
-use crate::sync::wire::{FromServer, ToServer};
+use crate::sync::wire::{FromServer, Person, ToServer};
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -328,6 +328,45 @@ fn boards_need_the_server() {
     d.store.move_board(&d.board, 0).unwrap();
     assert!(matches!(d.store.execute("nope", title("x")), Err(StoreError::BoardNotFound(_))));
     assert!(!d.store.board_dir("nope").exists());
+}
+
+#[test]
+fn a_copy_on_this_computer_is_my_own() {
+    let mut s = start();
+    let comment = |id: &str, who: Option<&str>| crate::model::Comment { id: id.into(), author: Author::User, text: "hi".into(), at: now(), who: who.map(String::from) };
+    let card = &mut s.ctx.board.columns[0].cards[0];
+    card.people = vec!["sam".into(), "robin".into()];
+    card.last_moved_who = Some("sam".into());
+    card.comments = vec![comment("1", Some("sam")), comment("2", Some("robin")), comment("3", None)];
+    let (gone, id) = (card.clone(), s.ctx.board.id.clone());
+    s.ctx.archive = vec![crate::model::ArchivedCard { card: Card { id: "old".into(), ..gone }, archived_at: now(), from_column_id: "c".into(), from_column_name: "c".into() }];
+    let d = desk_with(s);
+    let sam = Person { id: "sam".into(), name: "Sam".into(), color: "green".into(), owner: false, gone: false };
+    let mut account = d.store.account().unwrap().unwrap();
+    account.team.people = vec![sam];
+    save_json(&d.dir.path().join("cloud").join(ACCOUNT), &account).unwrap();
+    let before = tree(&d.store.board_dir(&id));
+    let was = d.store.load_board(&id).unwrap();
+
+    let local = Store::open(d.dir.path().join("mine"), Author::User).unwrap();
+    let new = keep(&d.store, &id, &local).unwrap();
+    assert_ne!(new, id);
+    assert_eq!(local.list_boards().unwrap(), [(new.clone(), was.board.name.clone())]);
+    let mine = local.load_board(&new).unwrap();
+    for (c, was) in [(&mine.board.columns[0].cards[0], &was.board.columns[0].cards[0]), (&mine.archive[0].card, &was.archive[0].card)] {
+        assert_eq!((&c.id, &c.title, &c.description), (&was.id, &was.title, &was.description));
+        assert_eq!(c.comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Sam: hi", "hi", "hi"]);
+        assert!(c.people.is_empty() && c.last_moved_who.is_none() && c.comments.iter().all(|c| c.who.is_none()));
+    }
+    for page in ["Guide", "Plan"] {
+        assert_eq!(std::fs::read(crate::ops::docs::doc_path(&mine.docs_dir, page)).unwrap(), std::fs::read(crate::ops::docs::doc_path(&was.docs_dir, page)).unwrap());
+    }
+    // It goes back as a board like any other.
+    assert!(share(&local, &new).unwrap().len() == 4);
+    assert_eq!((tree(&d.store.board_dir(&id)), d.store.load_board(&id).unwrap()), (before, was));
+    // Not into the team's own folder.
+    assert!(matches!(keep(&d.store, &id, &d.store), Err(StoreError::NeedsServer)));
+    assert_eq!(std::fs::read_dir(d.dir.path().join("cloud").join("boards")).unwrap().count(), 1);
 }
 
 #[test]

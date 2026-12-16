@@ -51,6 +51,7 @@ use anim::Anims;
 use drag::{Drag, Item, Outcome, Target};
 use keys::{Action, Dir};
 use kanban_core::sync::mirror::Seen;
+use kanban_core::sync::wire::Ask;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -294,6 +295,7 @@ pub enum Message {
     Cloud(crate::cloud::line::Say),
     Profile(profile::Msg),
     Team(team::Msg),
+    Copies(cloud::Msg),
 }
 
 /// `m`, with the window it happened in.
@@ -606,6 +608,7 @@ impl App {
                 DiskEvent::Boards => {
                     let none = self.boards.is_empty();
                     self.refresh_boards();
+                    self.settle_coming();
                     if none && self.current.is_none() && self.shows_cloud() {
                         self.select_fallback();
                     }
@@ -1655,6 +1658,7 @@ impl App {
             Message::Cloud(say) => self.cloud_msg(say),
             Message::Profile(m) => return self.profile_msg(m),
             Message::Team(m) => return self.team_msg(m),
+            Message::Copies(m) => return self.copies_msg(m),
             Message::SetLayout(layout) => {
                 self.run_op(Op::SetLayout { layout });
             }
@@ -1673,6 +1677,14 @@ impl App {
             Message::AddBoard => return self.start_edit(Editing::NewBoard { value: String::new(), template: Template::default() }),
             Message::Panel(m) => return self.panel_msg(m),
             Message::Start(m) => return self.start_msg(m),
+            Message::DeleteBoard(id) if self.in_cloud() => {
+                // The first click is in the menu, which then asks.
+                if let Some(menu) = &mut self.menu {
+                    menu.sure = true;
+                    return Task::none();
+                }
+                return self.ask(Ask::DeleteBoard { id }, |r| Message::Copies(cloud::Msg::Deleted(r)));
+            }
             Message::DeleteBoard(id) => {
                 match self.store.delete_board(&id) {
                     Ok(entry) => {
@@ -1694,6 +1706,13 @@ impl App {
                 }
             }
             Message::CommitEdit => {
+                if let Editing::NewBoard { value, template } = &self.editing
+                    && self.in_cloud()
+                {
+                    let (name, t) = (value.trim().to_string(), *template);
+                    self.editing = Editing::None;
+                    return self.new_shared(if name.is_empty() { start::first_name(t) } else { &name }, t);
+                }
                 self.commit_edit();
                 if self.editing != Editing::None {
                     return iced::widget::operation::focus(board_view::EDIT_ID);

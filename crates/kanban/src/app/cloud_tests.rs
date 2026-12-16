@@ -214,6 +214,151 @@ fn a_drag_lands_where_it_was_dropped() {
     assert_eq!(d.cards(), ["n", "b", "a", "c"]);
 }
 
+/// What a task says, run to its end.
+fn run(app: &mut App, t: iced::Task<Message>) -> std::thread::JoinHandle<Vec<Message>> {
+    let _ = app;
+    std::thread::spawn(move || {
+        let Some(stream) = iced_test::runtime::task::into_stream(t) else { return Vec::new() };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let said = rt.block_on(futures_util::StreamExt::collect::<Vec<_>>(stream));
+        said.into_iter().filter_map(|a| if let iced_test::runtime::Action::Output(m) = a { Some(m) } else { None }).collect()
+    })
+}
+
+/// Answers `n` questions and gives them.
+fn answer(orders: &mut crate::cloud::line::Orders, n: usize) -> Vec<Ask> {
+    (0..n)
+        .map(|_| {
+            let crate::cloud::line::Order::Ask(what, reply) = orders.blocking_recv().unwrap() else { panic!() };
+            reply.send(Ok(Value::Null)).unwrap();
+            what
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_cloud_board_opens_when_it_comes() {
+    let mut d = desk();
+    let mut orders = crate::app::team::tests::online(&mut d.app);
+    let _ = d.app.update(Message::AddBoard);
+    let _ = d.app.update(Message::EditChanged("Trip".into()));
+    let task = d.app.update(Message::CommitEdit);
+    let said = run(&mut d.app, task);
+    let asks = answer(&mut orders, 2);
+    let Ask::StartBoard { board, .. } = &asks[0] else { panic!() };
+    let id = board.board.id.clone();
+    assert!(board.board.name == "Trip" && board.board.columns.len() == 3 && asks[1] == Ask::FinishBoard { id: id.clone() });
+    for text in ["Trip", "Making it…"] {
+        assert!(ui(&d.app).find(text).is_ok());
+    }
+    for m in said.join().unwrap() {
+        let _ = d.app.update(m);
+    }
+    assert_eq!(d.app.current.as_deref(), Some("b"), "it isn't here yet");
+    let space = Space::new((**board).clone(), Memory::default());
+    d.session.hear(vec![FromServer::Board { seq: 0, last: None, space: Box::new(space), pages: 0, parted: false }]).unwrap();
+    let _ = d.app.update(Message::Disk(vec![DiskEvent::Boards]));
+    assert_eq!(d.app.current, Some(id));
+    assert!(d.app.cloud.as_ref().unwrap().coming.is_none() && d.toasts().is_empty());
+
+    // Without a connection nothing is asked.
+    let until = tokio::time::Instant::now();
+    let _ = d.app.update(Message::Cloud(Say::State(State::Waiting { until })));
+    let _ = d.app.update(Message::Start(crate::app::start::Msg::Make(Template::Week)));
+    assert!(orders.try_recv().is_err() && d.app.cloud.as_ref().unwrap().coming.is_none());
+    assert_eq!(d.toasts(), ["You're offline"]);
+}
+
+#[test]
+fn only_the_owner_deletes_boards() {
+    let mut d = desk();
+    let mut orders = crate::app::team::tests::online(&mut d.app);
+    let open = |d: &mut Desk| drop(d.app.update(Message::Context(crate::app::menus::Target::Board("b".into()))));
+    let click = |d: &mut Desk, label: &str| {
+        let strips = d.app.menu_groups(&d.app.menu.as_ref().unwrap().id.clone()).remove(0).strips;
+        let press = strips.into_iter().find(|s| s.label == label).unwrap_or_else(|| panic!("no {label}")).press.unwrap();
+        let crate::app::Message::Menu(m) = press else { panic!() };
+        // As the window does it: a pick closes the menu, then does its thing.
+        let mut tasks = vec![d.app.update(Message::Menu(m))];
+        while let Some(t) = tasks.pop() {
+            let app = &mut d.app;
+            for m in run(app, t).join().unwrap() {
+                tasks.push(d.app.update(m));
+            }
+        }
+    };
+    open(&mut d);
+    let labels = |d: &Desk| d.app.menu_groups(&d.app.menu.as_ref().unwrap().id).remove(0).strips.into_iter().map(|s| s.label).collect::<Vec<_>>();
+    assert_eq!(labels(&d), ["Rename", "Color and icon", "Copy to this computer"]);
+    crate::app::team::tests::make_owner(&mut d.app, "robin");
+    click(&mut d, "Delete board");
+    assert!(orders.try_recv().is_err());
+    assert_eq!(labels(&d).last().unwrap(), "Delete for everyone?");
+    // Opened again, it asks again.
+    open(&mut d);
+    assert_eq!(labels(&d).last().unwrap(), "Delete board");
+    click(&mut d, "Delete board");
+    let there = std::thread::spawn(move || answer(&mut orders, 1));
+    click(&mut d, "Delete for everyone?");
+    assert_eq!(there.join().unwrap(), [Ask::DeleteBoard { id: "b".into() }]);
+    assert_eq!(d.app.boards.len(), 1, "it goes when the server says so");
+}
+
+#[test]
+fn copying_says_what_stays() {
+    let mut d = desk();
+    let mut orders = crate::app::team::tests::online(&mut d.app);
+    let _ = d.app.update(Message::Profile(crate::app::profile::Msg::Show(false)));
+    assert!(!d.app.shows_cloud());
+    let id = d.app.make_board("Garden", Template::Simple).unwrap();
+    d.app.run_op(write("Seeds", "peas\n")).unwrap();
+    let docs = d.app.store.board_dir(&id).join("docs");
+    let files = kanban_core::ops::files::files_dir(&docs);
+    std::fs::create_dir_all(&files).unwrap();
+    for f in ["a.png", "b.png", "c.png"] {
+        std::fs::write(files.join(f), "x").unwrap();
+    }
+    let copy = || Message::Copies(Msg::ToCloud(id.clone()));
+    d.toasts();
+    let task = d.app.update(copy());
+    let said = run(&mut d.app, task);
+    assert!(matches!(&answer(&mut orders, 3)[1], Ask::Page { text, .. } if text == "peas\n"));
+    assert!(ui(&d.app).find("Copying…").is_ok());
+    for m in said.join().unwrap() {
+        let _ = d.app.update(m);
+    }
+    assert_eq!(d.toasts(), ["Your team has a copy now. Its 3 files stay on this computer for now."]);
+    assert!(d.app.cloud.as_ref().unwrap().coming.is_none() && d.app.current.as_deref() == Some(&id));
+
+    std::fs::write(docs.join("Long.md"), "x".repeat(kanban_core::sync::wire::MAX_PAGE + 1)).unwrap();
+    let _ = d.app.update(copy());
+    assert!(d.toasts()[0].contains("“Long”") && orders.try_recv().is_err() && d.app.cloud.as_ref().unwrap().coming.is_none());
+    std::fs::remove_file(docs.join("Long.md")).unwrap();
+
+    // One that's cut off says so, and can be copied again.
+    let task = d.app.update(copy());
+    let said = run(&mut d.app, task);
+    answer(&mut orders, 1);
+    drop(orders);
+    for m in said.join().unwrap() {
+        let _ = d.app.update(m);
+    }
+    assert_eq!(d.toasts(), ["“Garden” didn't get to your team: You're offline"]);
+    assert_eq!(d.app.cant_bring(), None);
+
+    // And back, into the local folder.
+    let _ = d.app.update(Message::Profile(crate::app::profile::Msg::Show(true)));
+    let _ = d.app.update(Message::Copies(Msg::ToHere("b".into())));
+    assert_eq!(d.toasts(), ["“Team” is on this computer too now. The copy is only yours."]);
+    let _ = d.app.update(Message::Profile(crate::app::profile::Msg::Show(false)));
+    assert_eq!(d.app.boards.iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["Garden", "Team"]);
+    d.app.cloud = None;
+    assert_eq!(d.app.cant_bring(), Some("Join a team first"));
+    for icon in ["cloud-upload", "monitor-down"] {
+        assert!(crate::icons::builtin(icon).is_some(), "{icon}");
+    }
+}
+
 #[test]
 fn ctrl_z_leaves_others_alone() {
     let mut d = desk();

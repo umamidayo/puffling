@@ -464,3 +464,35 @@ async fn the_address_can_be_changed_by_hand() {
     robin.state(|s| s == State::On).await;
     assert_eq!(robin.store(Author::User).account().unwrap().unwrap().address, at(there.port));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_was_cut_off_never_shows() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Program::start(d.path());
+    let (robin, mut sam) = two(&p).await;
+    let mine = tempfile::tempdir().unwrap();
+    let local = Store::open(mine.path().into(), Author::User).unwrap();
+    let b = local.create_board("Garden", Preset::Simple).unwrap();
+    for title in ["One", "Two"] {
+        local.execute(&b, Op::WriteDoc { title: title.into(), text: Some("x\n".into()) }).unwrap();
+    }
+    let mut asks = share(&local, &b).unwrap();
+    assert_eq!(asks.len(), 4);
+    asks.truncate(2);
+    sam.handle.clone().ask_all(asks).await.unwrap();
+    // The connection ends between the two pages.
+    let port = p.port;
+    assert!(p.stop());
+    sam.state(|s| matches!(s, State::Waiting { .. })).await;
+    assert_eq!(sam.handle.clone().ask_all(share(&local, &b).unwrap()).await, Err("You're offline".into()));
+    let _p = Program::start_on(d.path(), port);
+    robin.handle.try_now();
+    sam.handle.try_now();
+    sam.state(|s| s == State::On).await;
+    sleep(Duration::from_millis(500)).await;
+    let boards = |s: &Side| s.store(Author::User).list_boards().unwrap().len();
+    assert_eq!((boards(&robin), boards(&sam)), (1, 1));
+    sam.handle.clone().ask_all(share(&local, &b).unwrap()).await.unwrap();
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!((boards(&robin), boards(&sam)), (2, 2));
+}

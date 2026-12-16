@@ -8,7 +8,7 @@ use crate::widgets::away::away;
 use crate::widgets::carry::carry;
 use crate::widgets::controls::{hint, round_in, well};
 use crate::widgets::cut::cut;
-use crate::widgets::live::{Live, glyph, live};
+use crate::widgets::live::{Live, Look, glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::widget::{Space, column, container, mouse_area, row, scrollable, text, text_input, tooltip::Position};
 use iced::{Alignment, Color, Element, Fill, Padding, Point, Rectangle, Size, mouse};
@@ -65,7 +65,8 @@ pub fn board_row<'a>(app: &'a App, id: &'a str, name: &'a str, selected: bool, s
     let color = g.map_or(tok().muted, |g| resolve(&g.color));
     let icon = g.and_then(|g| icons::handle(g.icon.as_deref()?, app.store.data_dir())).or_else(|| glyph("layout-dashboard"));
     let words = (!strip).then(|| {
-        let note = container(text(g.map_or("", |g| g.note.as_str())).size(ts(11.0)).color(SOFT).wrapping(text::Wrapping::None)).clip(true);
+        let going = app.cloud.as_ref().and_then(|c| c.coming.as_ref()).is_some_and(|c| c.from.as_deref() == Some(id));
+        let note = container(text(if going { "Copying…" } else { g.map_or("", |g| g.note.as_str()) }).size(ts(11.0)).color(SOFT).wrapping(text::Wrapping::None)).clip(true);
         let name = cut(container(text(name).size(ts(13.0)).font(MEDIUM).wrapping(text::Wrapping::None)).clip(true), name, ts(13.0), MEDIUM);
         let bar = g.filter(|g| selected && g.spread.iter().any(|s| s.1 > 0)).map(|g| container(spread(&g.spread)).padding(Padding::ZERO.top(5)));
         let dots = selected.then(|| round_in("ellipsis", "Board options", SOFT, 26.0, Some(Message::Context(super::menus::Target::Board(id.into())))));
@@ -80,6 +81,13 @@ pub fn board_row<'a>(app: &'a App, id: &'a str, name: &'a str, selected: bool, s
         }
     })
     .into()
+}
+
+/// A board that isn't all there yet.
+fn coming_row<'a>(name: &'a str, note: &'a str, strip: bool) -> Element<'a, Message> {
+    let faded = |t: &'a str, size: f32| container(text(t).size(ts(size)).color(alpha(SOFT, 0.6)).wrapping(text::Wrapping::None)).clip(true);
+    let words = (!strip).then(|| column![faded(name, 13.0), faded(note, 11.0)].width(Fill).into());
+    container(badge_row(glyph("layout-dashboard"), tok().muted, false, words, ROW_H)).padding(Padding::ZERO.bottom(ROW_GAP)).into()
 }
 
 /// A thin bar split by the columns' colors.
@@ -167,12 +175,25 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
         list = list.push(container(area).padding(Padding::ZERO.bottom(ROW_GAP)));
     }
     list = list.push(gap(app.boards.len()));
+    if let Some(c) = app.cloud.as_ref().filter(|_| app.shows_cloud()).and_then(|c| c.coming.as_ref())
+        && !app.boards.iter().any(|b| b.0 == c.id)
+    {
+        list = list.push(coming_row(&c.name, if c.from.is_some() { "Copying…" } else { "Making it…" }, strip));
+    }
     let words = |t: &'static str| (!strip).then(|| container(text(t).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true).into());
     let press = |m: Message| (!strip).then_some(m);
     list = list.push(match &app.editing {
         _ if app.asks_for_link() => Space::new().into(),
         Editing::NewBoard { value, template } if !strip => new_box(app.edits, value, *template),
-        _ => badge_row(glyph("plus"), tok().muted, false, words("New board"), 44.0).ink(|l| mix(SOFT, tok().text, l.hover)).on_press_maybe(press(Message::AddBoard)).into(),
+        _ => {
+            let off = app.in_cloud().then(|| app.cant_bring()).flatten();
+            let ink = move |l: Look| if off.is_some() { alpha(SOFT, 0.5) } else { mix(SOFT, tok().text, l.hover) };
+            let new = badge_row(glyph("plus"), tok().muted, false, words("New board"), 44.0).ink(ink).on_press_maybe(press(Message::AddBoard).filter(|_| off.is_none()));
+            match off {
+                Some(why) => hint(new, why, Position::Right),
+                None => new.into(),
+            }
+        }
     });
     let list: Element<'_, Message> = if strip { container(list).height(Fill).clip(true).into() } else { scroll(scrollable(list).auto_scroll(true).height(Fill)) };
 

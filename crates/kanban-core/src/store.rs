@@ -284,19 +284,25 @@ impl Store {
     }
 
     fn create(&self, name: &str, settings: Settings, columns: Vec<Column>) -> Result<String, StoreError> {
+        let board = Board { id: new_id(), name: name.into(), icon: None, color: None, settings, layout: Default::default(), columns };
+        self.add(&board)?;
+        Ok(board.id)
+    }
+
+    /// Writes a new board and puts it last in the list.
+    pub(crate) fn add(&self, board: &Board) -> Result<(), StoreError> {
         if self.cloud.is_some() {
             return Err(StoreError::NeedsServer);
         }
         let _lock = Lock::acquire(&self.root_lock())?;
-        let id = new_id();
-        let board = Board { id: id.clone(), name: name.into(), icon: None, color: None, settings, layout: Default::default(), columns };
-        save_json(&self.board_dir(&id).join("board.json"), &board)?;
+        let (id, name) = (&board.id, &board.name);
+        save_json(&self.board_dir(id).join("board.json"), board)?;
         let mut index = self.load_index()?;
         index.order.push(id.clone());
         save_json(&self.index_path(), &index)?;
         let inverse = RootOp::DeleteBoard { id: id.clone(), index: index.order.len() - 1 };
         self.log_root(RootOp::CreateBoard { id: id.clone() }, Some(inverse), format!("Created board {name}"), None)?;
-        Ok(id)
+        Ok(())
     }
 
     pub fn delete_board(&self, id: &str) -> Result<RootEntry, StoreError> {

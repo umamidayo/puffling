@@ -406,4 +406,4 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
 
 #[cfg(test)]
 #[path = "team_tests.rs"]
-mod tests;
+pub mod tests;

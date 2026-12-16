@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 pub use files::free_file;
 pub use session::{End, Heard, Session, address};
-pub use share::share;
+pub use share::{blank, keep, share};
 pub use tell::{Notice, What};
 
 /// Having this file makes a data folder a cloud folder.

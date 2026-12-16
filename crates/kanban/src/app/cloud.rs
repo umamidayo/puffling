@@ -1,11 +1,13 @@
 //! What comes from the team's server: in words, and what it changes in the window.
-use super::{App, Message, Modal, docs};
+use super::{App, Editing, Message, Modal, docs};
 use iced::Task;
 use crate::cloud::line::{Handle, OFFLINE, Say, State};
 use kanban_core::activity::ActivityEntry;
-use kanban_core::cloud::{ACCOUNT, Account, Notice, What, free_file};
+use kanban_core::cloud::{ACCOUNT, Account, Notice, What, blank, free_file, keep, share};
 use kanban_core::markdown;
+use kanban_core::ops::files::list_files;
 use kanban_core::ops::{CardPatch, Op};
+use kanban_core::presets::Template;
 use kanban_core::store::Store;
 use kanban_core::sync::change::{Change, Shelved};
 use kanban_core::sync::fit::{Refusal, Thing};
@@ -22,6 +24,29 @@ pub struct Place {
     /// The running connection.
     pub line: Option<Handle>,
     pub state: State,
+    /// The board that's being copied or made.
+    pub coming: Option<Coming>,
+}
+
+/// A board on its way to the team's server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Coming {
+    pub id: String,
+    pub name: String,
+    /// The local board it's a copy of. `None`: a new one, which opens once it's there.
+    pub from: Option<String>,
+    /// So many files stay behind.
+    files: usize,
+    /// The server has all of it.
+    sent: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    ToCloud(String),
+    ToHere(String),
+    Sent(Result<Value, String>),
+    Deleted(Result<Value, String>),
 }
 
 impl Place {
@@ -29,7 +54,7 @@ impl Place {
     pub fn of(prefs_dir: &Path) -> Option<Place> {
         let folder = crate::paths::cloud_dir(prefs_dir);
         let stopped = folder.join(ACCOUNT).exists().then(|| account(&folder))?.and_then(|a| a.stopped);
-        Some(Place { aside: crate::paths::aside_dir(prefs_dir), folder, line: None, state: stopped.map_or(State::Connecting, State::Stopped) })
+        Some(Place { aside: crate::paths::aside_dir(prefs_dir), folder, line: None, state: stopped.map_or(State::Connecting, State::Stopped), coming: None })
     }
 }
 
@@ -51,6 +76,99 @@ impl App {
         match self.cloud.as_ref().and_then(|c| c.line.as_ref()).filter(|_| self.can_ask()) {
             Some(line) => Task::perform(line.ask(what), then),
             None => Task::done(then(Err(OFFLINE.into()))),
+        }
+    }
+
+    /// Why no board can be sent to the team right now.
+    pub fn cant_bring(&self) -> Option<&'static str> {
+        match &self.cloud {
+            None => Some("Join a team first"),
+            Some(_) if !self.can_ask() => Some(OFFLINE),
+            Some(c) if c.coming.is_some() => Some("Another board is on its way"),
+            Some(_) => None,
+        }
+    }
+
+    /// `asks` came from `share` or `blank`.
+    fn bring(&mut self, asks: Vec<Ask>, from: Option<String>, files: usize) -> Task<Message> {
+        if let Some(why) = self.cant_bring() {
+            self.error(why);
+            return Task::none();
+        }
+        let (Some(Ask::StartBoard { board, .. }), Some(place)) = (asks.first(), &mut self.cloud) else { return Task::none() };
+        place.coming = Some(Coming { id: board.board.id.clone(), name: board.board.name.clone(), from, files, sent: false });
+        let Some(line) = place.line.clone() else { return Task::none() };
+        Task::perform(line.ask_all(asks), |r| Message::Copies(Msg::Sent(r)))
+    }
+
+    /// A new board in Cloud.
+    pub(super) fn new_shared(&mut self, name: &str, t: Template) -> Task<Message> {
+        self.bring(blank(name, t), None, 0)
+    }
+
+    pub(super) fn copies_msg(&mut self, m: Msg) -> Task<Message> {
+        match m {
+            Msg::ToCloud(id) => {
+                if !self.leave_doc() {
+                    return Task::none();
+                }
+                let files = list_files(&self.store.board_dir(&id).join("docs")).len();
+                match share(&self.store, &id) {
+                    Ok(asks) => return self.bring(asks, Some(id), files),
+                    Err(why) => self.error(why),
+                }
+            }
+            Msg::ToHere(id) => {
+                if !self.leave_doc() {
+                    return Task::none();
+                }
+                let kept = Store::open(self.local_folder(), self.store.by()).and_then(|to| keep(&self.store, &id, &to));
+                match kept {
+                    Ok(_) => {
+                        let name = self.boards.iter().find(|b| b.0 == id).map_or("", |b| &b.1);
+                        self.toasts.push(format!("“{name}” is on this computer too now. The copy is only yours."), None, false, Instant::now());
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            Msg::Sent(r) => {
+                let Some(place) = &mut self.cloud else { return Task::none() };
+                match r {
+                    Ok(_) => {
+                        let Some(c) = &mut place.coming else { return Task::none() };
+                        c.sent = true;
+                        if c.from.is_some() {
+                            let files = match c.files {
+                                0 => String::new(),
+                                1 => " Its file stays on this computer for now.".into(),
+                                n => format!(" Its {n} files stay on this computer for now."),
+                            };
+                            self.toasts.push(format!("Your team has a copy now.{files}"), None, false, Instant::now());
+                        }
+                        self.settle_coming();
+                    }
+                    Err(why) => {
+                        if let Some(c) = place.coming.take() {
+                            self.error(format!("“{}” didn't get to your team: {why}", c.name));
+                        }
+                    }
+                }
+            }
+            Msg::Deleted(Err(why)) => self.error(why),
+            Msg::Deleted(Ok(_)) => {}
+        }
+        Task::none()
+    }
+
+    /// The board that was on its way is there.
+    pub(super) fn settle_coming(&mut self) {
+        let shown = self.shows_cloud();
+        let Some(place) = &mut self.cloud else { return };
+        let there = |c: &Coming| c.sent && (!shown || self.boards.iter().any(|b| b.0 == c.id));
+        let Some(c) = place.coming.take_if(|c| there(c)) else { return };
+        // Not over something that's being written.
+        if shown && c.from.is_none() && matches!(self.modal, Modal::None) && self.editing == Editing::None {
+            self.select_board(c.id);
         }
     }
 
