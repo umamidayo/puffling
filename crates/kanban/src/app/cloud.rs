@@ -1,6 +1,7 @@
 //! What comes from the team's server: in words, and what it changes in the window.
-use super::{App, Modal, docs};
-use crate::cloud::line::{Handle, Say, State};
+use super::{App, Message, Modal, docs};
+use iced::Task;
+use crate::cloud::line::{Handle, OFFLINE, Say, State};
 use kanban_core::activity::ActivityEntry;
 use kanban_core::cloud::{ACCOUNT, Account, Notice, What, free_file};
 use kanban_core::markdown;
@@ -8,6 +9,8 @@ use kanban_core::ops::{CardPatch, Op};
 use kanban_core::store::Store;
 use kanban_core::sync::change::{Change, Shelved};
 use kanban_core::sync::fit::{Refusal, Thing};
+use kanban_core::sync::wire::Ask;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -17,8 +20,6 @@ pub struct Place {
     /// Where files go that would otherwise be lost.
     pub aside: PathBuf,
     /// The running connection.
-    // The Team list will ask it for things.
-    #[allow(dead_code)]
     pub line: Option<Handle>,
     pub state: State,
 }
@@ -39,6 +40,18 @@ fn account(folder: &Path) -> Option<Account> {
 impl App {
     pub(super) fn shows_cloud(&self) -> bool {
         self.store.data_dir() == crate::paths::cloud_dir(&self.prefs_dir)
+    }
+
+    /// The server answers right now.
+    pub fn can_ask(&self) -> bool {
+        self.cloud.as_ref().is_some_and(|c| c.state == State::On && c.line.is_some())
+    }
+
+    pub(super) fn ask(&self, what: Ask, then: fn(Result<Value, String>) -> Message) -> Task<Message> {
+        match self.cloud.as_ref().and_then(|c| c.line.as_ref()).filter(|_| self.can_ask()) {
+            Some(line) => Task::perform(line.ask(what), then),
+            None => Task::done(then(Err(OFFLINE.into()))),
+        }
     }
 
     pub(super) fn read_account(&mut self) {
@@ -225,4 +238,4 @@ fn clashed(store: &Store, board: &str, change: &Change, thing: Option<&Thing>) -
 
 #[cfg(test)]
 #[path = "cloud_tests.rs"]
-mod tests;
+pub mod tests;

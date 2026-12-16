@@ -443,3 +443,24 @@ async fn a_link_that_doesnt_work_leaves_nothing() {
     assert!(join(dir.path(), &keys, p.port, "abc123", "Kim").await.unwrap_err().contains("Couldn't reach"));
     assert!(keys.get().is_none() && !dir.path().join("cloud").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_address_can_be_changed_by_hand() {
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let p = Program::start(old.path());
+    let (mut robin, _sam) = two(&p).await;
+    // Someone else's server doesn't know this computer, so the app goes home again.
+    let other = tempfile::tempdir().unwrap();
+    let wrong = Program::start(other.path());
+    robin.handle.go_to(at(wrong.port));
+    robin.state(|s| matches!(s, State::Waiting { .. })).await;
+    robin.handle.try_now();
+    robin.state(|s| s == State::On).await;
+    assert!(p.stop());
+    robin.state(|s| matches!(s, State::Waiting { .. })).await;
+    std::fs::copy(old.path().join("puffling.db"), new.path().join("puffling.db")).unwrap();
+    let there = Program::start(new.path());
+    robin.handle.go_to(at(there.port));
+    robin.state(|s| s == State::On).await;
+    assert_eq!(robin.store(Author::User).account().unwrap().unwrap().address, at(there.port));
+}

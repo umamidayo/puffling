@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 const OPENS: Duration = Duration::from_millis(170);
 const CLOSES: Duration = Duration::from_millis(100);
 const DIMS: u64 = 120;
+/// A drawer's way in and out.
+const SLIDES: Duration = Duration::from_millis(190);
 /// How long a closed window has to stay around.
-pub const GONE: Duration = Duration::from_millis(DIMS + 20);
+pub const GONE: Duration = Duration::from_millis(SLIDES.as_millis() as u64 + 20);
 const DIM: f32 = 0.6;
 
 pub struct Popup<'a, M> {
@@ -21,11 +23,18 @@ pub struct Popup<'a, M> {
     open: bool,
     around: f32,
     leave: M,
+    /// At the right, coming in from there, with nothing dimmed.
+    drawer: bool,
 }
 
 /// `dialog` in the middle of the app, `around` away from its edges at least. A click beside it sends `leave`.
 pub fn window<'a, M: Clone + 'a>(dialog: impl Into<Element<'a, M>>, key: u64, open: bool, around: f32, leave: M) -> Element<'a, M> {
-    Element::new(Popup { dialog: dialog.into(), key, open, around, leave })
+    Element::new(Popup { dialog: dialog.into(), key, open, around, leave, drawer: false })
+}
+
+/// `content` beside the app's right edge, as high as the app.
+pub fn drawer<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, key: u64, open: bool, leave: M) -> Element<'a, M> {
+    Element::new(Popup { dialog: content.into(), key, open, around: 10.0, leave, drawer: true })
 }
 
 struct State {
@@ -44,6 +53,15 @@ fn opening(t: f32) -> (f32, f32) {
 }
 
 impl State {
+    /// How much of a drawer is still or again out of sight.
+    fn slid(&self) -> f32 {
+        if !anim::on() {
+            return 0.0;
+        }
+        let t = |from: Option<Instant>| from.map_or(0.0, |s| (self.now.saturating_duration_since(s).as_secs_f32() / SLIDES.as_secs_f32()).min(1.0));
+        if self.closed.is_some() { t(self.closed).powi(2) } else { (1.0 - t(self.since)).powi(3) }
+    }
+
     /// `None`: nothing of the window is left.
     fn look(&self) -> Option<(f32, f32)> {
         if !anim::on() {
@@ -82,7 +100,8 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Popup<'a, M> {
         let all = limits.max();
         let room = Size::new((all.width - 2.0 * self.around).max(0.0), (all.height - 2.0 * self.around).max(0.0));
         let node = self.dialog.as_widget_mut().layout(&mut tree.children[0], renderer, &layout::Limits::new(Size::ZERO, room));
-        let at = Point::new((all.width - node.size().width) / 2.0, (all.height - node.size().height) / 2.0);
+        let left = all.width - node.size().width;
+        let at = Point::new(if self.drawer { left - self.around } else { left / 2.0 }, (all.height - node.size().height) / 2.0);
         layout::Node::with_children(all, vec![node.move_to(at)])
     }
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, op: &mut dyn Operation) {
@@ -102,7 +121,7 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Popup<'a, M> {
             }
             s.dim.go(if self.open { 1.0 } else { 0.0 }, DIMS, *now);
             let from = if self.open { s.since } else { s.closed };
-            if s.dim.is_animating(*now) || (anim::on() && from.is_some_and(|f| now.saturating_duration_since(f) < OPENS)) {
+            if s.dim.is_animating(*now) || (anim::on() && from.is_some_and(|f| now.saturating_duration_since(f) < SLIDES)) {
                 shell.request_redraw();
             }
         }
@@ -132,6 +151,15 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, Renderer> for Popup<'a, M> {
     }
     fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         let s = tree.state.downcast_ref::<State>();
+        if self.drawer {
+            if !self.open && !anim::on() {
+                return;
+            }
+            let dialog = layout.child(0);
+            let to = Transformation::translate(s.slid() * (dialog.bounds().width + 2.0 * self.around), 0.0);
+            let draw = |r: &mut Renderer| self.dialog.as_widget().draw(&tree.children[0], r, theme, style, dialog, cursor, viewport);
+            return renderer.with_layer(*viewport, |r| r.with_transformation(to, draw));
+        }
         let dim = if anim::on() { s.dim.at(s.now) } else { f32::from(u8::from(self.open)) };
         renderer.fill_quad(renderer::Quad { bounds: layout.bounds(), ..Default::default() }, alpha(Color::BLACK, DIM * dim));
         let Some((size, covered)) = s.look() else { return };
@@ -188,5 +216,11 @@ mod tests {
         assert_eq!(click(true, mid), ["in"]);
         assert_eq!(click(true, beside), ["leave"]);
         assert_eq!((click(false, mid), click(false, beside)), (vec!["under"], vec!["under"]));
+        let mut ui: Simulator<'_, &str> = simulator(drawer(button(Space::new().width(300).height(iced::Fill)).on_press("in"), 1, true, "leave"));
+        for x in [1000.0, 600.0] {
+            ui.point_at(Point::new(x, 20.0));
+            let _ = ui.simulate(iced_test::simulator::click());
+        }
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), ["in", "leave"]);
     }
 }

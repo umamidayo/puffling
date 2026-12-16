@@ -177,6 +177,8 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
     let list: Element<'_, Message> = if strip { container(list).height(Fill).clip(true).into() } else { scroll(scrollable(list).auto_scroll(true).height(Fill)) };
 
     let prefs = badge_row(glyph("sliders-horizontal"), tok().muted, false, words("Preferences"), 42.0).on_press_maybe(press(Message::OpenPrefs));
-    let body = column![list, prefs].spacing(2).padding([0.0, PAD]);
+    let team = (app.in_cloud() && !app.asks_for_link())
+        .then(|| badge_row(glyph("users"), resolve("violet"), true, words("Team"), 42.0).on_press_maybe(press(Message::Team(super::team::Msg::Open))));
+    let body = column![list, team, prefs].spacing(2).padding([0.0, PAD]);
     column![Space::new().height(6), profile::head(app, strip), Space::new().height(4), body].padding(Padding::ZERO.bottom(8)).into()
 }

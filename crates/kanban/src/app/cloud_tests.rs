@@ -18,9 +18,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 /// Robin's app on a shared board, and a server that Sam uses too.
-struct Desk {
+pub struct Desk {
     _dir: tempfile::TempDir,
-    app: App,
+    pub app: App,
     session: Session,
     server: Referee<Memory>,
     records: HashMap<String, (String, Option<Answer>)>,
@@ -41,7 +41,7 @@ fn add(id: &str, index: usize) -> Op {
 
 const PAGE: &str = "one\n\ntwo\n\nthree\n";
 
-fn desk() -> Desk {
+pub fn desk() -> Desk {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("Kanban");
     std::fs::create_dir(&prefs).unwrap();
@@ -136,7 +136,7 @@ impl Desk {
     fn page(&self, title: &str) -> &str {
         &self.server.space.shelf.pages[title]
     }
-    fn toasts(&mut self) -> Vec<String> {
+    pub fn toasts(&mut self) -> Vec<String> {
         std::mem::take(&mut self.app.toasts.items).into_iter().map(|t| t.text).collect()
     }
     fn cards(&self) -> Vec<String> {
@@ -632,6 +632,6 @@ fn the_team_is_read_again_when_it_changes() {
 }
 
 /// What the whole window looks like and answers.
-fn ui(app: &App) -> iced_test::Simulator<'_, Message> {
+pub fn ui(app: &App) -> iced_test::Simulator<'_, Message> {
     iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view())
 }

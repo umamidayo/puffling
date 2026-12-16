@@ -91,6 +91,9 @@ impl App {
     /// Its boxes are there as long as the screen is.
     pub(super) fn settle_join(&mut self) {
         if self.join.is_none() && self.asks_for_link() {
+            if matches!(self.modal, Modal::Team(_)) {
+                self.shut();
+            }
             let name = self.account.as_ref().and_then(|a| a.team.people.iter().find(|p| p.id == a.me)).map(|p| p.name.clone());
             self.join = Some(Join { name: name.unwrap_or_default(), ..Join::default() });
         }

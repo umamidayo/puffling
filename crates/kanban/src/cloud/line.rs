@@ -35,7 +35,7 @@ const MAX_MESSAGE: usize = 256 << 20;
 const AT_ONCE: usize = 200;
 /// A line that was told to end is gone by then.
 const LINGERS: Duration = Duration::from_secs(3);
-const OFFLINE: &str = "You're offline";
+pub const OFFLINE: &str = "You're offline";
 
 #[derive(Debug, Clone)]
 pub enum Say {
@@ -68,6 +68,8 @@ pub trait Keys: Send + Sync + 'static {
 pub enum Order {
     Ask(Ask, oneshot::Sender<Result<Value, String>>),
     Now,
+    /// Tries the team's server at another address, and stays there if it's the same one.
+    To(String),
 }
 
 /// Talks to a running line.
@@ -82,12 +84,16 @@ pub fn handle() -> (Handle, Orders) {
 }
 
 impl Handle {
-    // The Team list will ask for things.
-    #[allow(dead_code)]
-    pub async fn ask(&self, what: Ask) -> Result<Value, String> {
+    /// Sent at once; the answer comes later.
+    pub fn ask(&self, what: Ask) -> impl Future<Output = Result<Value, String>> + Send + use<> {
         let (to, answer) = oneshot::channel();
         let _ = self.0.send(Order::Ask(what, to));
-        answer.await.unwrap_or_else(|_| Err(OFFLINE.into()))
+        async { answer.await.unwrap_or_else(|_| Err(OFFLINE.into())) }
+    }
+
+    /// `to` went through `address`.
+    pub fn go_to(&self, to: String) {
+        let _ = self.0.send(Order::To(to));
     }
 
     /// The network is back: doesn't wait any longer.
@@ -200,6 +206,8 @@ struct Over {
     /// Since when all that was missed had come.
     ready: Option<Instant>,
     end: Option<End>,
+    /// The person wants to go to this address.
+    to: Option<String>,
 }
 
 /// Stays connected for as long as it's polled. Ends once this computer is in no team.
@@ -238,6 +246,10 @@ pub async fn run(dir: PathBuf, aside: PathBuf, keys: impl Keys, mut orders: Orde
         if over.ready.is_some_and(|t| t.elapsed() > STEADY) {
             wait = SOON;
         }
+        if over.to.is_some() {
+            elsewhere = over.to;
+            continue;
+        }
         let mut stopped = None;
         match over.end {
             Some(End::Removed(unsent)) => {
@@ -261,7 +273,7 @@ pub async fn run(dir: PathBuf, aside: PathBuf, keys: impl Keys, mut orders: Orde
         let more = RandomState::new().hash_one(0) % 1000;
         let until = Instant::now() + pause + pause / 4 * more as u32 / 1000;
         tell(stopped.map_or(State::Waiting { until }, State::Stopped));
-        rest(until, &mut orders).await;
+        elsewhere = rest(until, &mut orders).await;
         wait = (wait * 2).min(MOST);
     }
 }
@@ -283,14 +295,19 @@ async fn only_one(dir: &Path, orders: &mut Orders, tell: &impl Fn(State)) -> Opt
     }
 }
 
-async fn rest(until: Instant, orders: &mut Orders) {
+/// Gives the address the person wants to go to.
+async fn rest(until: Instant, orders: &mut Orders) -> Option<String> {
     loop {
         tokio::select! {
-            () = sleep_until(until) => return,
+            () = sleep_until(until) => return None,
             order = orders.recv() => match order {
-                Some(Order::Now) => return,
+                Some(Order::Now) => return None,
+                Some(Order::To(to)) => return Some(to),
                 Some(Order::Ask(_, back)) => drop(back.send(Err(OFFLINE.into()))),
-                None => return sleep_until(until).await,
+                None => {
+                    sleep_until(until).await;
+                    return None;
+                }
             }
         }
     }
@@ -301,7 +318,10 @@ async fn talk(at: &str, work: &mut Option<Work>, keys: &impl Keys, orders: &mut 
     // Someone who asks for something meanwhile hears that it can't be done now.
     let ws = tokio::select! {
         ws = connect(at) => ws,
-        () = async { loop { rest(Instant::now() + CONNECT, orders).await } } => return,
+        to = async { loop { if let Some(to) = rest(Instant::now() + CONNECT, orders).await { break to } } } => {
+            over.to = Some(to);
+            return;
+        }
     };
     let Ok(ws) = ws else { return };
     let (mut sink, mut from) = ws.split();
@@ -373,6 +393,10 @@ async fn talk(at: &str, work: &mut Option<Work>, keys: &impl Keys, orders: &mut 
                     send.push(ToServer::Ask { number, what });
                 }
                 Some(Order::Now) => {}
+                Some(Order::To(to)) => {
+                    over.to = Some(to);
+                    return;
+                }
                 // Nobody can ask for anything any more.
                 None => alone = true,
             },

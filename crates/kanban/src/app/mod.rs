@@ -29,6 +29,7 @@ pub mod titlebar;
 pub mod reload;
 pub mod watch;
 pub mod toasts;
+pub mod team;
 pub mod tray;
 pub mod welcome;
 
@@ -116,6 +117,7 @@ pub enum Modal {
     Picker { target: PickTarget, color: Option<color_picker::State>, icon: Option<icon_picker::State>, back: Option<Box<Modal>> },
     Settings(settings::State),
     Preferences(preferences::State),
+    Team(team::State),
 }
 
 pub struct App {
@@ -291,6 +293,7 @@ pub enum Message {
     Disk(Vec<watch::DiskEvent>),
     Cloud(crate::cloud::line::Say),
     Profile(profile::Msg),
+    Team(team::Msg),
 }
 
 /// `m`, with the window it happened in.
@@ -1414,6 +1417,10 @@ impl App {
             }
             Modal::Settings(s) => container(low(settings::view(self, s, b?))).max_height(720.0),
             Modal::Preferences(s) => container(low(preferences::view(self, s))),
+            Modal::Team(s) => {
+                let list = container(low(team::view(self, s))).width(theme::ts(350.0)).height(iced::Fill);
+                return Some(crate::widgets::window::drawer(list.style(theme::dialog).id("dialog"), 0, open, Message::CloseModal));
+            }
         };
         let key = {
             use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1647,6 +1654,7 @@ impl App {
             Message::Alerts(m) => return self.alerts_msg(m),
             Message::Cloud(say) => self.cloud_msg(say),
             Message::Profile(m) => return self.profile_msg(m),
+            Message::Team(m) => return self.team_msg(m),
             Message::SetLayout(layout) => {
                 self.run_op(Op::SetLayout { layout });
             }
