@@ -18,6 +18,8 @@ pub struct Filter {
     pub types: Vec<Option<String>>,
     pub tags: Vec<Option<String>>,
     pub due: Option<DueFilter>,
+    /// Ids of people on a shared board; the card is for one of them.
+    pub people: Vec<String>,
     pub touched_by_claude: bool,
 }
 
@@ -29,6 +31,7 @@ impl Filter {
             || !self.types.is_empty()
             || !self.tags.is_empty()
             || self.due.is_some()
+            || !self.people.is_empty()
             || self.touched_by_claude
     }
 }
@@ -107,6 +110,7 @@ pub fn matches(card: &Card, settings: &Settings, f: &Filter, today: Date) -> boo
         && one_of(&f.types, card.card_type.as_ref())
         && tags_ok
         && due_ok
+        && (f.people.is_empty() || f.people.iter().any(|p| card.people.contains(p)))
         && claude_ok
 }
 

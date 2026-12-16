@@ -14,7 +14,7 @@ use iced::widget::{Space, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Point, Shadow, Task, Vector};
 use jiff::ToSpan;
 use jiff::civil::{Date, Weekday};
-use kanban_core::model::{Board, Card, Entry, EntryKind, PALETTE, is_web};
+use kanban_core::model::{Author, Board, Card, Entry, EntryKind, PALETTE, is_web};
 use kanban_core::ops::{CardPatch, Op};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,10 +25,17 @@ pub enum Detail {
     Due,
     Color,
     Links,
+    /// Who it's for, on a shared board.
+    People,
+}
+
+/// The details a card can have.
+pub fn all(shared: bool) -> &'static [Detail] {
+    const ALL: [Detail; 7] = [Detail::People, Detail::Type, Detail::Priority, Detail::Tags, Detail::Due, Detail::Links, Detail::Color];
+    if shared { &ALL } else { &ALL[1..] }
 }
 
 impl Detail {
-    pub const ALL: [Detail; 6] = [Detail::Type, Detail::Priority, Detail::Tags, Detail::Due, Detail::Links, Detail::Color];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -38,6 +45,7 @@ impl Detail {
             Detail::Due => "Due",
             Detail::Color => "Color",
             Detail::Links => "Links",
+            Detail::People => "Who",
         }
     }
     fn icon(self) -> &'static str {
@@ -48,6 +56,7 @@ impl Detail {
             Detail::Due => "calendar",
             Detail::Color => "droplet",
             Detail::Links => "link",
+            Detail::People => "users",
         }
     }
     /// The board's list this is picked from.
@@ -71,6 +80,8 @@ pub enum Pick {
     Color(Option<String>),
     /// Adds the link, or takes it off: a page's title or a web address.
     Link(String),
+    /// Gives the card to them, or takes them off.
+    Person(String),
     /// Opens the link: a page (which leaves the card), or a web address in the browser.
     Open(String),
     /// Any color: opens the color panel.
@@ -105,6 +116,7 @@ pub fn is_set(card: &Card, d: Detail) -> bool {
         Detail::Due => card.due.is_some(),
         Detail::Color => card.color.is_some(),
         Detail::Links => !card.links.is_empty(),
+        Detail::People => !card.people.is_empty(),
     }
 }
 
@@ -130,6 +142,8 @@ fn shown(b: &Board, card: &Card, d: Detail, dir: &std::path::Path) -> Option<(Ba
         }),
         Detail::Color => card.color.as_ref().map(|c| (Badge::new(d.icon(), resolve(c)), named_color(c))),
         Detail::Links => (!card.links.is_empty()).then(|| (Badge::new(d.icon(), resolve("blue")), card.links.iter().map(|l| link_name(l)).collect::<Vec<_>>().join(", "))),
+        // Their names are the team's, not the board's.
+        Detail::People => None,
     }
 }
 
@@ -176,6 +190,15 @@ impl App {
         }
     }
 
+    /// As `shown`, also for the people.
+    pub(super) fn set_to(&self, b: &Board, card: &Card, d: Detail) -> Option<(Badge, String)> {
+        if d != Detail::People {
+            return shown(b, card, d, self.store.data_dir());
+        }
+        let all: Vec<_> = card.people.iter().map(|p| self.who(Author::User, Some(p))).collect();
+        Some((Badge::letter(all.first()?.letter.clone(), all[0].color), all.iter().map(|w| w.words()).collect::<Vec<_>>().join(", ")))
+    }
+
     /// Whether a click can open the link: a page may be gone.
     fn link_opens(&self, link: &str) -> bool {
         is_web(link) || self.page_named(link).is_some()
@@ -203,6 +226,10 @@ impl App {
             Detail::Type => v.push(none("None", Pick::Type(None))),
             Detail::Priority => v.push(none("None", Pick::Priority(None))),
             Detail::Tags => {}
+            Detail::People => v.extend(self.teammates().into_iter().map(|(id, w)| {
+                let on = card.people.contains(&id);
+                Strip::new(w.words(), Badge::letter(w.letter, w.color), pick(Pick::Person(id))).on(on)
+            })),
             Detail::Due => {
                 let today = jiff::ZonedDateTime::now().date();
                 v.extend(quick_dates(today).into_iter().map(|(n, day)| Strip::new(n, Badge::new("calendar", board_view::due_color(day, today)), pick(Pick::Due(Some(day)))).on(card.due == Some(day))));
@@ -210,7 +237,7 @@ impl App {
             }
             Detail::Color => {
                 v.extend(PALETTE.iter().map(|c| {
-                    let badge = Badge { icon: None, color: resolve(c) };
+                    let badge = Badge { icon: None, color: resolve(c), letter: None };
                     Strip::new(named_color(c), badge, pick(Pick::Color(Some(c.to_string())))).on(card.color.as_deref() == Some(c))
                 }));
                 let own = card.color.as_deref().filter(|c| c.starts_with('#'));
@@ -350,7 +377,7 @@ impl App {
         let open = self.menu_open(&id);
         let toggle = Message::Menu(menus::Msg::Toggle(id.clone()));
         if d != Detail::Links || card.links.is_empty() {
-            return self.with_menu(id, At::Below, piece(d.name(), shown(b, card, d, self.store.data_dir()), open, keyed, true).on_press(toggle));
+            return self.with_menu(id, At::Below, piece(d.name(), self.set_to(b, card, d), open, keyed, true).on_press(toggle));
         }
         // A click opens a link, so changing them has a button of its own.
         let all = card.links.iter().map(|l| {
@@ -367,7 +394,7 @@ impl App {
     /// A small round button for a detail of the blank card.
     pub(super) fn detail_dot<'a>(&'a self, b: &'a Board, d: Detail) -> Element<'a, Message> {
         let across = ts(26.0);
-        let now = shown(b, &self.blank, d, self.store.data_dir());
+        let now = self.set_to(b, &self.blank, d);
         let color = now.as_ref().map(|n| n.0.color);
         let icon = now.map_or_else(|| glyph(d.icon()), |(b, _)| b.icon);
         let id = MenuId::Detail(d);
@@ -394,7 +421,8 @@ fn piece<'a>(name: &'static str, now: Option<(Badge, String)>, open: bool, keyed
         Some((_, v)) => column![text(name).size(ts(11.0)).color(SOFT), roll(v.clone(), 13.0, MEDIUM, tok().text)].into(),
         None => text(name).size(ts(13.0)).color(SOFT).into(),
     };
-    let body = row![Space::new().width(badge).height(badge), cut(container(words).max_width(ts(250.0)).clip(true), value.clone(), ts(13.0), MEDIUM)].spacing(ts(9.0)).align_y(Alignment::Center);
+    let letter = now.as_ref().and_then(|n| n.0.letter.clone()).map(|l| text(l).size(badge * 0.43).font(MEDIUM).color(Color::WHITE));
+    let body = row![container(column![].push(letter)).center(badge), cut(container(words).max_width(ts(250.0)).clip(true), value.clone(), ts(13.0), MEDIUM)].spacing(ts(9.0)).align_y(Alignment::Center);
     let (color, icon) = now.map_or((None, glyph("plus")), |(b, _)| (Some(b.color), b.icon));
     let pen = glyph("pencil");
     live(container(body).padding([pad, ts(11.0)]).style(|_| Default::default()), move |p, l| {
@@ -469,6 +497,12 @@ fn put(c: &mut Card, p: Pick) {
             }
             None => c.links.push(l),
         },
+        Pick::Person(p) => match c.people.iter().position(|x| *x == p) {
+            Some(i) => {
+                c.people.remove(i);
+            }
+            None => c.people.push(p),
+        },
         Pick::AnyColor | Pick::New | Pick::Open(_) => {}
     }
 }
@@ -496,7 +530,8 @@ pub fn diff(from: &Card, to: &Card) -> Option<Op> {
 /// One choice: a colored circle with its name under it.
 fn circle<'a>(s: Strip<Message>, lit: bool, nth: usize) -> Element<'a, Message> {
     let (across, wide) = (ts(36.0), ts(66.0));
-    let body = column![Space::new().height(across + ts(8.0)), text(s.label).size(ts(12.0)).width(Length::Fill).align_x(Alignment::Center)].width(wide).padding(iced::Padding::ZERO.bottom(ts(4.0)));
+    let letter = s.badge.letter.clone().map(|l| text(l).size(across * 0.43).font(MEDIUM).color(theme::on(s.badge.color)));
+    let body = column![container(column![].push(letter)).center_y(across + ts(8.0)), text(s.label).size(ts(12.0)).width(Length::Fill).align_x(Alignment::Center)].width(wide).align_x(Alignment::Center).padding(iced::Padding::ZERO.bottom(ts(4.0)));
     let (on_now, b) = (s.on, s.badge);
     live(body, move |p, l| {
         let t = tok();

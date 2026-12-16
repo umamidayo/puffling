@@ -107,11 +107,44 @@ impl SoundPrefs {
     }
 }
 
+/// Which of the team's due cards are told of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudDue {
+    #[default]
+    Mine,
+    All,
+    Off,
+}
+
+impl CloudDue {
+    pub const ALL: [CloudDue; 3] = [CloudDue::Mine, CloudDue::All, CloudDue::Off];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CloudDue::Mine => "Given to me",
+            CloudDue::All => "All",
+            CloudDue::Off => "None",
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            CloudDue::Mine => "user",
+            CloudDue::All => "users",
+            CloudDue::Off => "ban",
+        }
+    }
+}
+
 /// Which Windows notifications to show, and when not to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotifyPrefs {
+    /// Cards on this computer.
     pub due: bool,
+    pub cloud_due: CloudDue,
+    /// Someone gives one a card.
+    pub given: bool,
     pub claude: bool,
     pub wip: bool,
     pub quiet: bool,
@@ -121,7 +154,7 @@ pub struct NotifyPrefs {
 
 impl Default for NotifyPrefs {
     fn default() -> Self {
-        NotifyPrefs { due: true, claude: true, wip: true, quiet: false, quiet_from: time(22, 0, 0, 0), quiet_to: time(8, 0, 0, 0) }
+        NotifyPrefs { due: true, cloud_due: CloudDue::Mine, given: true, claude: true, wip: true, quiet: false, quiet_from: time(22, 0, 0, 0), quiet_to: time(8, 0, 0, 0) }
     }
 }
 

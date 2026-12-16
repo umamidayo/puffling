@@ -318,7 +318,10 @@ impl Session {
         }
         let same = if cloud.arrived(board) {
             cloud.edit(board, &me, |l| {
+                let given = l.given(&news, &me);
                 let heard = l.hear(&news).is_ok();
+                // If some of it couldn't be taken, the whole board comes, without saying who did what.
+                given.into_iter().try_for_each(|what| cloud.tell(Some(board), what))?;
                 for (id, answer) in &answers {
                     let text = l.line(id).map(|x| x.text.clone()).unwrap_or_default();
                     if let Some(change) = l.mirror.answered(id, answer) {

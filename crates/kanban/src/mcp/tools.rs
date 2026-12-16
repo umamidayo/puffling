@@ -324,6 +324,7 @@ impl Server {
             types: ids(s, EntryKind::Type, &a.types)?,
             tags: ids(s, EntryKind::Tag, &a.tags)?,
             due,
+            people: Vec::new(),
             touched_by_claude: a.touched_by_claude,
         };
         let today = jiff::ZonedDateTime::now().date();

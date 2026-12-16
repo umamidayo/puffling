@@ -1,12 +1,15 @@
 //! One shared board in memory, with its history and the lines that its waiting changes have in Activity.
+use super::tell::What;
 use crate::activity::ActivityEntry;
+use crate::model::Author;
+use crate::ops::Op;
 use crate::sync::change::{Change, Stage};
 use crate::sync::mirror::{Lost, Mirror};
 use crate::sync::referee::Numbered;
 use crate::sync::space::Space;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// For so many days one's own changes are sent again to a server that went back to a backup.
 const AGAIN_DAYS: i64 = 30;
@@ -59,6 +62,36 @@ impl Loaded {
             self.new += 1;
         }
         heard
+    }
+
+    /// The cards someone else gives to `me` in `news`, apart from those I'm on already.
+    pub fn given(&self, news: &[Numbered], me: &str) -> Vec<What> {
+        fn all<'a>(op: &'a Op, out: &mut Vec<(&'a str, Option<&'a str>, &'a [String])>) {
+            match op {
+                Op::AddCard { card, .. } => out.push((&card.id, Some(&card.title), &card.people)),
+                Op::UpdateCard { card_id, patch } => out.extend(patch.people.as_ref().map(|p| (card_id.as_str(), patch.title.as_deref(), &p[..]))),
+                Op::Batch { ops } => ops.iter().for_each(|o| all(o, out)),
+                _ => {}
+            }
+        }
+        let ctx = &self.mirror.confirmed.ctx;
+        let cards = ctx.board.columns.iter().flat_map(|c| &c.cards).chain(ctx.archive.iter().map(|a| &a.card));
+        let mine = |p: &[String]| p.iter().any(|p| p == me);
+        let mut had: HashSet<&str> = cards.filter(|c| mine(&c.people)).map(|c| c.id.as_str()).collect();
+        let mut out = Vec::new();
+        for n in news.iter().filter(|n| n.seq > self.mirror.seq) {
+            let (e, mut set) = (&n.entry, Vec::new());
+            all(&e.op, &mut set);
+            for (id, title, people) in set {
+                if !mine(people) {
+                    had.remove(id);
+                } else if had.insert(id) && e.who.as_deref() != Some(me) && e.undoes.is_none() {
+                    let title = title.map(String::from).or_else(|| self.mirror.confirmed.card_title(id)).unwrap_or_default();
+                    out.push(What::Given { card: id.into(), title, by: e.who.clone(), ai: e.by == Author::Claude });
+                }
+            }
+        }
+        out
     }
 
     /// The whole board as the server has it. `parted`: it has forgotten changes that this computer knows.

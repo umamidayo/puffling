@@ -2,7 +2,7 @@
 use super::alerts::{self, event_name};
 use super::menus::{self, MenuId};
 use super::{App, Message, Modal, PickTarget, blocking, connect};
-use crate::prefs::{SoundEvent, ThemeName};
+use crate::prefs::{CloudDue, SoundEvent, ThemeName};
 use crate::theme::{self, PALETTE, SEMIBOLD, SOFT, THEMES, tok, ts};
 use crate::winnotify::{self, Note, Target};
 use crate::sound;
@@ -58,6 +58,8 @@ pub enum Msg {
     Tab(Tab),
     NotifyDue(bool),
     NotifyClaude(bool),
+    NotifyGiven(bool),
+    CloudDue(CloudDue),
     NotifyWip(bool),
     Quiet(bool),
     QuietFrom(Time),
@@ -116,6 +118,8 @@ impl App {
                 return Task::none();
             }
             Msg::NotifyDue(on) => self.prefs.notify.due = on,
+            Msg::NotifyGiven(on) => self.prefs.notify.given = on,
+            Msg::CloudDue(c) => self.prefs.notify.cloud_due = c,
             Msg::NotifyClaude(on) => self.prefs.notify.claude = on,
             Msg::NotifyWip(on) => self.prefs.notify.wip = on,
             Msg::Quiet(on) => self.prefs.notify.quiet = on,
@@ -315,16 +319,25 @@ pub fn clock(t: Time) -> String {
 fn notifications<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     const AWAY: &str = "when Puffling isn't in front";
     let n = &app.prefs.notify;
-    let tiles = vec![
-        tile("calendar", "Due cards", "the day before, the day and once overdue", n.due, theme::resolve("yellow"), msg(Msg::NotifyDue(!n.due))),
+    let team = app.cloud.is_some();
+    let mut tiles = vec![
+        tile("calendar", if team { "Due cards on this computer" } else { "Due cards" }, "the day before, the day and once overdue", n.due, theme::resolve("yellow"), msg(Msg::NotifyDue(!n.due))),
         tile("sparkles", "AI changed something", AWAY, n.claude, theme::resolve("violet"), msg(Msg::NotifyClaude(!n.claude))),
         tile("gauge", "Column over its limit", AWAY, n.wip, theme::resolve("red"), msg(Msg::NotifyWip(!n.wip))),
         tile("moon", "Quiet hours", "silent, apart from your own moves", n.quiet, theme::resolve("blue"), msg(Msg::Quiet(!n.quiet))),
     ];
+    if team {
+        tiles.insert(1, tile("user-plus", "When someone gives me a card", AWAY, n.given, theme::resolve("green"), msg(Msg::NotifyGiven(!n.given))));
+    }
+    let cloud = team.then(|| {
+        let which = menus::dropdown(app, MenuId::CloudDue, n.cloud_due.name().into(), n.cloud_due.icon(), theme::resolve("cyan"), ts(170.0));
+        row![text("Due cards in Cloud").size(ts(13.0)), which].spacing(10).align_y(Alignment::Center)
+    });
     let at = |t: Time, id| menus::dropdown(app, id, clock(t), "clock", theme::resolve("blue"), ts(130.0));
     let quiet = n.quiet.then(|| row![text("From").size(ts(13.0)), at(n.quiet_from, MenuId::QuietFrom), text("to").size(ts(13.0)), at(n.quiet_to, MenuId::QuietTo)].spacing(10).align_y(Alignment::Center));
     let sent = s.tested.then(|| text("Sent. If you didn't see it, check Focus assist in Windows.").size(ts(12.0)).color(SOFT));
     column![grid(tiles, per_row(app), 10.0)]
+        .push(cloud)
         .push(quiet)
         .push(row![action("bell-ring", "Send a test").on_press(msg(Msg::TestNotification))].push(sent).spacing(10).align_y(Alignment::Center))
         .spacing(14)
@@ -450,7 +463,7 @@ mod tests {
     use super::{Msg, Tab, problem};
     use crate::app::tests::test_app;
     use crate::app::{App, Message, Modal, PickTarget};
-    use crate::prefs::{NotifyPrefs, Prefs, SoundEvent, ThemeName};
+    use crate::prefs::{CloudDue, NotifyPrefs, Prefs, SoundEvent, ThemeName};
     use crate::theme::{self, MIDNIGHT, THEMES};
     use kanban_core::model::Author;
     use kanban_core::presets::Preset;
@@ -639,10 +652,10 @@ mod tests {
     fn notification_choices_save() {
         let (_g, d, mut app) = opened();
         let (from, to) = (time(21, 30, 0, 0), time(7, 0, 0, 0));
-        for m in [Msg::NotifyDue(false), Msg::NotifyClaude(false), Msg::NotifyWip(false), Msg::Quiet(true), Msg::QuietFrom(from), Msg::QuietTo(to)] {
+        for m in [Msg::NotifyDue(false), Msg::NotifyClaude(false), Msg::NotifyGiven(false), Msg::CloudDue(CloudDue::All), Msg::NotifyWip(false), Msg::Quiet(true), Msg::QuietFrom(from), Msg::QuietTo(to)] {
             send(&mut app, m);
         }
-        let want = NotifyPrefs { due: false, claude: false, wip: false, quiet: true, quiet_from: from, quiet_to: to };
+        let want = NotifyPrefs { due: false, cloud_due: CloudDue::All, given: false, claude: false, wip: false, quiet: true, quiet_from: from, quiet_to: to };
         assert_eq!(Prefs::load(d.path()).notify, want);
         send(&mut app, Msg::SoundsOn(false));
         send(&mut app, Msg::SoundOn(SoundEvent::Done, false));

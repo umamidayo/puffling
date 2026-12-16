@@ -12,6 +12,8 @@ pub enum Msg {
     Tag(Option<String>),
     /// Picks a due filter; picking the active one clears it.
     Due(DueFilter),
+    /// Shows cards for them too, or no longer.
+    Person(String),
     Claude,
     Clear,
     /// The search too.
@@ -29,11 +31,13 @@ fn toggle(list: &mut Vec<Option<String>>, v: Option<String>) {
 
 /// How many panel filters are set (search text not counted).
 pub fn active_count(f: &Filter) -> usize {
-    f.priorities.len() + f.types.len() + f.tags.len() + usize::from(f.due.is_some()) + usize::from(f.touched_by_claude)
+    f.priorities.len() + f.types.len() + f.tags.len() + f.people.len() + usize::from(f.due.is_some()) + usize::from(f.touched_by_claude)
 }
 
 /// Drop filter values whose entry no longer exists, so no filter is left without a chip to clear it.
-pub fn prune(f: &mut Filter, settings: &Settings) {
+/// `people`: who is in the team.
+pub fn prune(f: &mut Filter, settings: &Settings, people: &[String]) {
+    f.people.retain(|p| people.contains(p));
     let keep = |list: &mut Vec<Option<String>>, entries: &[Entry]| list.retain(|v| v.as_ref().is_none_or(|id| entries.iter().any(|e| e.id == *id)));
     keep(&mut f.priorities, &settings.priorities);
     keep(&mut f.types, &settings.types);
@@ -53,6 +57,12 @@ impl App {
             Msg::Type(v) => toggle(&mut f.types, v),
             Msg::Tag(v) => toggle(&mut f.tags, v),
             Msg::Due(d) => f.due = (f.due != Some(d)).then_some(d),
+            Msg::Person(p) => match f.people.iter().position(|x| *x == p) {
+                Some(i) => {
+                    f.people.remove(i);
+                }
+                None => f.people.push(p),
+            },
             Msg::Claude => f.touched_by_claude = !f.touched_by_claude,
             Msg::Clear => *f = Filter { text: f.text.take(), ..Default::default() },
             Msg::ClearAll => {

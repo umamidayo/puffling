@@ -67,6 +67,18 @@ impl App {
         self.store.data_dir() == crate::paths::cloud_dir(&self.prefs_dir)
     }
 
+    /// The boards of the profile that isn't shown.
+    pub(super) fn other_store(&self) -> Option<Store> {
+        let place = self.cloud.as_ref()?;
+        if self.shows_cloud() {
+            return Store::open(self.local_folder(), self.store.by()).ok();
+        }
+        if self.in_cloud() {
+            return Some(self.store.clone());
+        }
+        Store::open_cloud(place.folder.clone(), self.store.by(), place.aside.clone()).ok()
+    }
+
     /// The server answers right now.
     pub fn can_ask(&self) -> bool {
         self.cloud.as_ref().is_some_and(|c| c.state == State::On && c.line.is_some())
@@ -201,7 +213,13 @@ impl App {
                 let store = if self.shows_cloud() { Ok(self.store.clone()) } else { Store::open_cloud(place.folder.clone(), self.store.by(), place.aside.clone()) };
                 let Ok(store) = store else { return };
                 for n in new {
-                    self.toasts.push(words(&n, &store), None, true, now);
+                    let text = words(&n, &store);
+                    let given = matches!(n.what, What::Given { .. });
+                    if let (What::Given { card, .. }, Some(board)) = (&n.what, &n.board) {
+                        let name = store.load_board(board).map(|c| c.board.name).unwrap_or_default();
+                        self.given_note(board, card, text.clone(), name);
+                    }
+                    self.toasts.push(text, None, !given, now);
                 }
             }
             Say::Gone(unsent) => {
@@ -323,6 +341,7 @@ fn words(n: &Notice, store: &Store) -> String {
             let what = what.map_or_else(|| "something".into(), |t| format!("“{t}”"));
             format!("{} changed the same part of {what}. Your version is kept.", name(who.as_deref()))
         }
+        What::Given { title, by, ai, .. } => format!("{}{} gave you “{title}”", name(by.as_deref()), if *ai { "'s AI" } else { "" }),
         What::Renamed { from, to } => format!("“{from}” is now called “{to}”, as there was one already."),
         What::MovedAside { name, .. } => format!("“{name}” was changed outside Puffling. That version is now in Documents."),
         What::Unsent { name, .. } => format!("“{name}” was deleted a month ago. What you hadn't sent is in Documents."),

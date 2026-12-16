@@ -35,6 +35,8 @@ pub enum What {
     Removed { unsent: Option<PathBuf> },
     /// What waited for a deleted board is in this file now.
     Unsent { name: String, to: PathBuf },
+    /// Someone else put this person on a card. `ai`: their AI did.
+    Given { card: String, title: String, by: Option<String>, ai: bool },
     /// The server doesn't have this board any more.
     NotShared { name: String },
 }

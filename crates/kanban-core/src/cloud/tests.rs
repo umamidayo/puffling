@@ -370,6 +370,49 @@ fn a_copy_on_this_computer_is_my_own() {
 }
 
 #[test]
+fn i_am_told_when_i_get_a_card() {
+    let mut d = desk();
+    let mut s = Session::open(d.dir.path().join("cloud"), d.dir.path().join("aside")).unwrap().unwrap();
+    let gives = |id: &str, people: &[&str]| Op::UpdateCard { card_id: id.into(), patch: CardPatch { people: Some(people.iter().map(|p| p.to_string()).collect()), ..Default::default() } };
+    let mine = |id: &str| Op::AddCard { column_id: String::new(), index: 0, card: Card { id: id.into(), people: vec!["robin".into()], ..Card::new(id, now()) } };
+    let told = |d: &Desk| -> Vec<(String, String, Option<String>)> {
+        let all = d.cloud().notices().unwrap().into_iter();
+        all.map(|n| match n.what {
+            What::Given { card, title, by, .. } => (card, title, by),
+            w => panic!("{w:?}"),
+        })
+        .collect()
+    };
+    let mut hear = |d: &Desk, n: Numbered| drop(s.hear(vec![FromServer::News { board: d.board.clone(), numbered: Box::new(n) }]).unwrap());
+    let sam = Some("sam".to_string());
+    let column = d.server.space.ctx.board.columns[0].id.clone();
+    let there = |op| if let Op::AddCard { index, card, .. } = op { Op::AddCard { column_id: column.clone(), index, card } } else { panic!() };
+    let title = d.server.space.card_title("a").unwrap();
+
+    let first = d.sam(gives("a", &["sam", "robin"]));
+    hear(&d, first.clone());
+    assert_eq!(told(&d), [("a".to_string(), title, sam.clone())]);
+    hear(&d, first);
+    // I had it already.
+    let n = d.sam(gives("a", &["robin"]));
+    hear(&d, n);
+    assert_eq!(told(&d).len(), 1);
+    let n = d.sam(there(mine("n")));
+    hear(&d, n);
+    let n = d.sam(Op::Batch { ops: vec![there(mine("m")), gives("a", &[])] });
+    hear(&d, n);
+    assert_eq!(told(&d)[1..], [("n".to_string(), "n".to_string(), sam.clone()), ("m".into(), "m".into(), sam)]);
+    // What I and my AI do isn't news.
+    for by in [Author::User, Author::Claude] {
+        let mut me = crate::sync::mirror::Mirror::open("robin", d.server.space.clone(), d.server.seq, vec![]);
+        let c = me.make(gives("a", if by == Author::User { &["robin"] } else { &["robin", "sam"] }), by, now()).unwrap();
+        let Answer::Done { numbered, .. } = d.take(c, "robin") else { panic!() };
+        hear(&d, *numbered);
+    }
+    assert_eq!(told(&d).len(), 3);
+}
+
+#[test]
 fn nothing_changes_while_stopped() {
     let d = desk();
     let e = d.store.execute(&d.board, title("x")).unwrap();

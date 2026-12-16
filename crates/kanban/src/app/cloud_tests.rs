@@ -359,6 +359,116 @@ fn copying_says_what_stays() {
     }
 }
 
+fn given(id: &str, people: &[&str]) -> Op {
+    Op::UpdateCard { card_id: id.into(), patch: CardPatch { people: Some(people.iter().map(|p| p.to_string()).collect()), ..Default::default() } }
+}
+
+#[test]
+fn a_card_is_given_to_people() {
+    use crate::app::details::{Detail, Pick, all};
+    let mut d = desk();
+    d.app.open_card("a".into());
+    let names = |d: &Desk| d.app.detail_strips(Detail::People).into_iter().map(|s| (s.label, s.on)).collect::<Vec<_>>();
+    assert_eq!(names(&d), [("You".to_string(), false), ("Sam".into(), false)]);
+    let pick = |d: &mut Desk, p: &str| drop(d.app.update(Message::Detail(Pick::Person(p.into()))));
+    let people = |d: &Desk| d.app.card("a").unwrap().people.clone();
+    pick(&mut d, "sam");
+    pick(&mut d, "robin");
+    assert_eq!(people(&d), ["sam", "robin"]);
+    let shown = d.app.set_to(&d.app.ctx.as_ref().unwrap().board, d.app.card("a").unwrap(), Detail::People).unwrap();
+    assert_eq!((shown.1.as_str(), shown.0.letter.as_deref()), ("Sam, You", Some("S")));
+    pick(&mut d, "sam");
+    assert_eq!((people(&d), names(&d)[0].1), (vec!["robin".to_string()], true));
+    d.app.account.as_mut().unwrap().team.people[1].gone = true;
+    assert_eq!(names(&d).len(), 1);
+    assert!(!all(false).contains(&Detail::People) && all(true).contains(&Detail::People));
+}
+
+#[test]
+fn mine_finds_my_cards() {
+    use crate::app::filter_bar::{Msg as F, active_count};
+    let mut d = desk();
+    d.app.run_op(given("a", &["robin"])).unwrap();
+    d.app.run_op(given("b", &["sam"])).unwrap();
+    let groups = d.app.menu_groups(&crate::app::menus::MenuId::Filter);
+    assert_eq!((groups[0].title, groups[0].strips.iter().map(|s| s.label.as_str()).collect::<Vec<_>>()), ("Who", vec!["Mine", "Sam"]));
+    let shown = |d: &Desk| d.app.ctx.as_ref().unwrap().board.columns[0].cards.iter().filter(|c| d.app.is_visible(c)).map(|c| c.id.clone()).collect::<Vec<_>>();
+    let filter = |d: &mut Desk, p: &str| drop(d.app.update(Message::Filter(F::Person(p.into()))));
+    filter(&mut d, "robin");
+    assert_eq!((shown(&d), active_count(&d.app.filter)), (vec!["a".to_string()], 1));
+    filter(&mut d, "sam");
+    assert_eq!((shown(&d), active_count(&d.app.filter)), (vec!["a".to_string(), "b".into()], 2));
+    // Sam leaves the team.
+    let account = d.app.cloud.as_ref().unwrap().folder.join(ACCOUNT);
+    let mut a: Account = kanban_core::storage::load_json(&account).unwrap();
+    a.team.people[1].gone = true;
+    kanban_core::storage::save_json(&account, &a).unwrap();
+    let _ = d.app.update(Message::Disk(vec![DiskEvent::Team]));
+    assert_eq!((shown(&d), d.app.filter.people.clone()), (vec!["a".to_string()], vec!["robin".to_string()]));
+}
+
+#[test]
+fn reminders_come_from_both() {
+    use crate::app::alerts;
+    use crate::prefs::CloudDue;
+    let mut d = desk();
+    let day = jiff::civil::date(2026, 12, 1);
+    let due = |id: &str| Op::UpdateCard { card_id: id.into(), patch: CardPatch { due: Some(Some(day)), ..Default::default() } };
+    for op in [due("a"), given("a", &["robin"]), due("b"), given("b", &["sam"])] {
+        d.app.run_op(op).unwrap();
+    }
+    let _ = d.app.update(Message::Profile(crate::app::profile::Msg::Show(false)));
+    d.app.make_board("Home", Template::Simple).unwrap();
+    let column = d.app.ctx.as_ref().unwrap().board.columns[0].id.clone();
+    d.app.run_op(Op::AddCard { column_id: column, index: 0, card: Card { id: "h".into(), due: Some(day), ..Card::new("Rent", Timestamp::now()) } }).unwrap();
+    let noon = jiff::civil::date(2026, 12, 12).at(12, 0, 0, 0);
+    let says = |d: &mut Desk, which, local: bool| {
+        (d.app.prefs.notify.cloud_due, d.app.prefs.notify.due) = (which, local);
+        let _ = std::fs::remove_file(d.app.prefs_dir.join("due-announced.json"));
+        d.app.start_alerts();
+        d.app.alerts.notes.clear();
+        d.app.check_due(noon);
+        std::mem::take(&mut d.app.alerts.notes)
+    };
+    let body = |n: &[crate::winnotify::Note]| n.iter().flat_map(|n| format!("{}\n{}", n.title, n.body).lines().map(String::from).collect::<Vec<_>>()).filter(|l| l.contains("overdue")).count();
+    assert_eq!([(CloudDue::Mine, true), (CloudDue::All, true), (CloudDue::Off, true), (CloudDue::Mine, false), (CloudDue::Off, false)].map(|(c, l)| body(&says(&mut d, c, l))), [2, 3, 1, 1, 0]);
+    let note = says(&mut d, CloudDue::Mine, false).remove(0);
+    assert!(!d.app.shows_cloud());
+    let _ = d.app.update(Message::Alerts(alerts::Msg::Clicked(note.target.unwrap())));
+    assert!(d.app.shows_cloud() && d.app.current.as_deref() == Some("b"));
+    assert!(matches!(&d.app.modal, Modal::CardEditor(s) if s.card.id == "a"));
+    // The same from the other side.
+    d.app.modal = Modal::None;
+    assert_eq!(body(&says(&mut d, CloudDue::Mine, true)), 2);
+}
+
+#[test]
+fn someone_gives_me_a_card() {
+    let mut d = desk();
+    d.app.alerts.focused = false;
+    d.sam(given("a", &["robin"]));
+    let _ = d.app.update(Message::Disk(vec![DiskEvent::Board("b".into())]));
+    let new = d.session.notices().unwrap();
+    d.app.cloud_msg(Say::Notices(new.clone()));
+    assert_eq!(d.toasts(), ["Sam gave you “a”"]);
+    let n = std::mem::take(&mut d.app.alerts.notes).remove(0);
+    assert_eq!((n.title.as_str(), n.body.as_str(), n.target.unwrap().card.as_deref()), ("Sam gave you “a”", "Team", Some("a")));
+    assert!(n.tag.len() <= 64);
+    d.app.prefs.notify.given = false;
+    d.app.cloud_msg(Say::Notices(new));
+    assert!(d.app.alerts.notes.is_empty() && d.toasts().len() == 1);
+}
+
+#[test]
+fn faces_are_on_the_card() {
+    let mut d = desk();
+    let _ = d.app.update(Message::SetLayout(kanban_core::model::Layout { card_height: kanban_core::model::CardHeight::Compact, ..Default::default() }));
+    let faces = |d: &Desk| ui(&d.app).find(iced_test::selector::id("card-people")).is_ok();
+    assert!(!faces(&d));
+    d.app.run_op(given("a", &["robin", "sam"])).unwrap();
+    assert!(faces(&d));
+}
+
 #[test]
 fn ctrl_z_leaves_others_alone() {
     let mut d = desk();

@@ -616,7 +616,10 @@ impl App {
                         self.board_gone();
                     }
                 }
-                DiskEvent::Team => self.read_account(),
+                DiskEvent::Team => {
+                    self.read_account();
+                    self.prune_filter();
+                }
                 DiskEvent::Status => self.mcp_status = crate::mcp::status::load(self.store.data_dir()),
                 // Only Claude's access settings; UI prefs aren't overwritten mid-session.
                 // An unreadable file keeps what's in memory, so the next save doesn't write defaults over it.
@@ -1474,8 +1477,9 @@ impl App {
     }
 
     fn prune_filter(&mut self) {
+        let people: Vec<String> = self.teammates().into_iter().map(|p| p.0).collect();
         if let Some(ctx) = &self.ctx {
-            filter_bar::prune(&mut self.filter, &ctx.board.settings);
+            filter_bar::prune(&mut self.filter, &ctx.board.settings, &people);
         }
     }
 

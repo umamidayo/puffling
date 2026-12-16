@@ -392,8 +392,9 @@ impl App {
                 if !self.finish_typing() {
                     return Task::none();
                 }
+                let shared = self.shows_cloud();
                 let Modal::CardEditor(s) = &mut self.modal else { return Task::none() };
-                let all = stops(&s.card);
+                let all = stops(&s.card, shared);
                 let n = all.len();
                 let at = match from.and_then(|f| all.iter().position(|a| *a == f)) {
                     Some(i) => (i + if back { n - 1 } else { 1 }) % n,
@@ -531,15 +532,15 @@ impl App {
 }
 
 /// The details as they lie in the window: what is set comes first.
-fn details_in_order(card: &Card) -> impl Iterator<Item = Detail> {
-    let (set, empty): (Vec<_>, Vec<_>) = Detail::ALL.into_iter().partition(|d| details::is_set(card, *d));
+fn details_in_order(card: &Card, shared: bool) -> impl Iterator<Item = Detail> {
+    let (set, empty): (Vec<_>, Vec<_>) = details::all(shared).iter().copied().partition(|d| details::is_set(card, *d));
     set.into_iter().chain(empty)
 }
 
-fn stops(card: &Card) -> Vec<Stop> {
+fn stops(card: &Card, shared: bool) -> Vec<Stop> {
     let items = (0..card.checklist.len()).map(Piece::Item);
     std::iter::once(Stop::Piece(Piece::Title))
-        .chain(details_in_order(card).map(Stop::Detail))
+        .chain(details_in_order(card, shared).map(Stop::Detail))
         .chain([Piece::Description].into_iter().chain(items).chain([Piece::NewItem, Piece::Comment]).map(Stop::Piece))
         .collect()
 }
@@ -794,7 +795,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     let top = row![container(title).width(Fill), round_in("x", ("Close", "Esc"), tok().text, 32.0, Some(if s.gone { card_msg(Msg::Discard) } else { Message::CloseModal }))].spacing(6);
 
     // What is set comes first.
-    let facts = row(details_in_order(card).map(|d| {
+    let facts = row(details_in_order(card, app.shows_cloud()).map(|d| {
         let lit = s.lit == Some(Stop::Detail(d));
         stop(app.detail(b, card, d, lit), lit).into()
     }))

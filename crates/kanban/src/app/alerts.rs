@@ -1,7 +1,7 @@
 //! What deserves a sound or a Windows notification. Handling a message only queues them;
 //! `flush_alerts` then plays at most one sound and shows the notifications.
 use super::{App, BoardTab, Editing, Message, Modal, blocking};
-use crate::prefs::{Prefs, SoundEvent};
+use crate::prefs::{CloudDue, Prefs, SoundEvent};
 use crate::sound;
 use crate::winnotify::{self, Note, Target};
 use iced::Task;
@@ -203,16 +203,22 @@ impl App {
 
     /// Announces cards that became due tomorrow, due today or overdue, on every board.
     pub(super) fn check_due(&mut self, now: DateTime) {
-        if !self.prefs.notify.due || self.prefs.notify.is_quiet(now.time()) {
+        let n = &self.prefs.notify;
+        if n.is_quiet(now.time()) {
             return;
         }
-        let Ok((boards, _)) = self.store.list_boards_lenient() else { return };
         let (mut found, mut read) = (Vec::new(), HashSet::new());
-        for b in boards {
+        let shown = Some(self.store.clone());
+        let (local, cloud) = if self.shows_cloud() { (self.other_store(), shown) } else { (shown, self.other_store()) };
+        let me = cloud.as_ref().and_then(|s| s.me().ok().flatten());
+        let local = local.filter(|_| n.due).map(|s| (s, false));
+        let cloud = cloud.filter(|_| n.cloud_due != CloudDue::Off).map(|s| (s, n.cloud_due == CloudDue::Mine));
+        let boards = local.into_iter().chain(cloud).flat_map(|(s, mine)| s.list_boards_lenient().unwrap_or_default().0.into_iter().map(move |b| (b, mine)));
+        for (b, mine) in boards {
             read.insert(b.id.clone());
             // The last column means done.
             let open = if b.columns.len() > 1 { &b.columns[..b.columns.len() - 1] } else { &b.columns[..] };
-            for card in open.iter().flat_map(|c| &c.cards) {
+            for card in open.iter().flat_map(|c| &c.cards).filter(|c| !mine || c.people.iter().any(|p| Some(p) == me.as_ref())) {
                 if let Some(due) = card.due
                     && let Some(stage) = stage(due, now.date())
                 {
@@ -273,6 +279,14 @@ impl App {
                 target: Some(Target { board: board.into(), card: None }),
                 quietly: running.is_some(),
             });
+        }
+    }
+
+    /// `text` says who gave the card.
+    pub(super) fn given_note(&mut self, board: &str, card: &str, text: String, body: String) {
+        if self.prefs.notify.given && !self.alerts.focused {
+            // Cards' ids are too long to stand in the tag beside the board's.
+            self.alerts.notes.push(Note { tag: format!("given-{card}"), title: text, body, target: Some(Target { board: board.into(), card: Some(card.into()) }), quietly: false });
         }
     }
 
@@ -353,30 +367,38 @@ impl App {
             }
             Msg::Focus(on) => self.alerts.focused = on,
             Msg::Clicked(target) => {
-                self.open_target(target);
-                return self.show();
+                let there = self.open_target(target);
+                return Task::batch([there, self.show()]);
             }
         }
         Task::none()
     }
 
     /// Goes to what a notification was about, unless something is being edited.
-    fn open_target(&mut self, t: Target) {
+    fn open_target(&mut self, t: Target) -> Task<Message> {
         if !matches!(self.modal, Modal::None) || self.editing != Editing::None || self.docs.rename.is_some() || !self.drag.is_idle() || !self.leave_doc() {
-            return;
+            return Task::none();
         }
-        if self.asks_for_link() {
-            let _ = self.show_profile(false);
-        }
-        if self.current.as_ref() != Some(&t.board) {
-            self.select_board(t.board.clone());
-        }
+        let there = self.show_board(&t.board);
         if self.current.as_ref() == Some(&t.board) {
             self.tab = BoardTab::Board;
             if let Some(card) = t.card {
                 self.open_card(card);
             }
         }
+        there
+    }
+
+    /// Shows this board, also when it's in the other profile.
+    pub fn show_board(&mut self, id: &str) -> Task<Message> {
+        let mut there = Task::none();
+        if !self.boards.iter().any(|b| b.0 == id) && self.other_store().is_some_and(|s| s.load_board(id).is_ok()) {
+            there = self.show_profile(!self.in_cloud());
+        }
+        if self.current.as_deref() != Some(id) {
+            self.select_board(id.into());
+        }
+        there
     }
 }
 

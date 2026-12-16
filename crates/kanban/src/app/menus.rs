@@ -1,6 +1,7 @@
 //! Every menu of the app: at most one is open, shown as floating strips (right-click menus, the column
 //! menu, View, Filter, Settings and all dropdowns).
 use super::details::Detail;
+use crate::prefs::CloudDue;
 use super::{App, Editing, Message, cloud, docs, filter_bar, preferences};
 use crate::code::Lang;
 use crate::theme::{self, SEMIBOLD, SOFT, resolve, tok, ts};
@@ -55,6 +56,8 @@ pub enum MenuId {
     Detail(Detail),
     QuietFrom,
     QuietTo,
+    /// Which of the team's due cards are told of.
+    CloudDue,
     /// The kinds a line of a page can become.
     Doc(docs::toolbar::Menu),
     /// The language of this code block.
@@ -116,7 +119,7 @@ fn one(strips: Vec<Strip<Message>>) -> Vec<Group> {
 impl MenuId {
     /// Settings you go through, so the menu stays open while you pick.
     fn stays(&self) -> bool {
-        matches!(self, MenuId::View | MenuId::Filter | MenuId::Detail(Detail::Tags | Detail::Links))
+        matches!(self, MenuId::View | MenuId::Filter | MenuId::Detail(Detail::Tags | Detail::Links | Detail::People))
     }
     /// Shown as circles instead of strips.
     fn circles(&self) -> Option<Detail> {
@@ -168,6 +171,7 @@ impl App {
             MenuId::Detail(d) => one(self.detail_strips(*d)),
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
             MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),
+            MenuId::CloudDue => one(CloudDue::ALL.map(|c| item(c.name(), c.icon(), Message::Prefs(preferences::Msg::CloudDue(c))).on(c == self.prefs.notify.cloud_due)).into()),
             MenuId::Doc(m) => one(self.docs.open.as_ref().map_or_else(Vec::new, |e| docs::toolbar::strips(e, *m))),
             MenuId::Mention(i) => one(self.mention_strips(*i)),
             MenuId::Lang(block) => one(self.docs.open.as_ref().and_then(|e| e.language(*block)).map_or_else(Vec::new, |now| {
@@ -370,13 +374,21 @@ impl App {
             clear.press = None;
         }
         more.push(clear);
-        vec![
+        let who: Vec<_> = (self.teammates().into_iter())
+            .map(|(id, w)| {
+                let on = f.people.contains(&id);
+                Strip::new(if w.me { "Mine".into() } else { w.name }, Badge::letter(w.letter, w.color), p(F::Person(id))).on(on)
+            })
+            .collect();
+        let who = (!who.is_empty()).then_some(Group { title: "Who", strips: who });
+        who.into_iter().chain([
             group("Priority", &s.priorities, "No priority", &f.priorities, F::Priority),
             group("Type", &s.types, "No type", &f.types, F::Type),
             group("Tag", &s.tags, "No tag", &f.tags, F::Tag),
             Group { title: "Due", strips: due.into() },
             Group { title: "More", strips: more },
-        ]
+        ])
+        .collect()
     }
 
     /// The open menu's strips that match what was typed.

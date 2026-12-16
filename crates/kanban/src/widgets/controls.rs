@@ -93,15 +93,20 @@ impl<'a, M: Clone + 'a> From<Action<M>> for Element<'a, M> {
 pub struct Badge {
     pub icon: Option<IconHandle>,
     pub color: Color,
+    /// In place of an icon: a person's.
+    pub letter: Option<String>,
 }
 
 impl Badge {
     pub fn new(icon: &str, color: Color) -> Badge {
-        Badge { icon: glyph(icon), color }
+        Badge { icon: glyph(icon), color, letter: None }
+    }
+    pub fn letter(letter: String, color: Color) -> Badge {
+        Badge { icon: None, color, letter: Some(letter) }
     }
     /// A type's, priority's or tag's own icon, or just its color.
     pub fn entry(e: &kanban_core::model::Entry, dir: &Path) -> Badge {
-        Badge { icon: e.icon.as_deref().and_then(|i| icons::handle(i, dir)), color: resolve(&e.color) }
+        Badge { icon: e.icon.as_deref().and_then(|i| icons::handle(i, dir)), color: resolve(&e.color), letter: None }
     }
 
     /// Draws the badge, `lit` from 0 (quiet) to 1 (in its color).
@@ -110,6 +115,7 @@ impl Badge {
         p.circle(at, across * (1.0 + 0.08 * lit), alpha(mix(t.badge, self.color, lit), a));
         match &self.icon {
             Some(_) => p.icon(&self.icon, at, across * 0.56 * (1.0 + 0.08 * lit), alpha(mix(mix(self.color, t.text, 0.35), on(self.color), lit), a), 0.16 * lit),
+            None if self.letter.is_some() => {}
             None => p.circle(at, across * 0.36, alpha(mix(self.color, on(self.color), lit), a)),
         }
     }
@@ -159,8 +165,10 @@ pub fn strip<'a, M: Clone + 'a>(s: Strip<M>, lit: bool, nth: usize) -> Element<'
     let has_steps = s.steps.is_some();
     let line = |t: String, size: f32| cut(container(text(t.clone()).size(ts(size)).wrapping(text::Wrapping::None)).width(Fill).clip(true), t, ts(size), Font::with_name("Segoe UI"));
     let note = (!s.note.is_empty()).then(|| line(s.note, 11.0));
+    let ink = if s.on { on(s.badge.color) } else { mix(s.badge.color, tok().text, 0.35) };
+    let letter = s.badge.letter.clone().map(|l| text(l).size(badge * 0.43).font(MEDIUM).color(ink));
     let mut body = row![
-        Space::new().width(badge + pad * 2.0),
+        container(column![].push(letter)).center_x(badge + pad * 2.0),
         column![line(s.label, 13.0), note].width(Fill),
     ]
     .align_y(Alignment::Center)

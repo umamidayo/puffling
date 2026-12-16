@@ -31,6 +31,14 @@ impl App {
         self.account.as_ref().filter(|_| self.shows_cloud()).map(|a| a.me.as_str())
     }
 
+    /// Everyone in the shown boards' team, oneself first.
+    pub fn teammates(&self) -> Vec<(String, Who)> {
+        let Some(a) = self.account.as_ref().filter(|_| self.shows_cloud()) else { return Vec::new() };
+        let mut all: Vec<_> = a.team.people.iter().filter(|p| !p.gone).map(|p| (p.id.clone(), self.who(Author::User, Some(&p.id)))).collect();
+        all.sort_by_key(|p| !p.1.me);
+        all
+    }
+
     pub fn who(&self, by: Author, who: Option<&str>) -> Who {
         let (me, ai) = (!self.shows_cloud() || who.is_some() && who == self.me(), by == Author::Claude);
         if me && ai {
@@ -53,8 +61,6 @@ pub fn face<'a, M: 'a>(w: &Who, across: f32) -> Element<'a, M> {
 }
 
 /// Several, each over a quarter of the one before.
-// Cards will show them.
-#[allow(dead_code)]
 pub fn faces<'a, M: 'a>(list: &[Who], across: f32) -> Element<'a, M> {
     let rim = |w: &Who| container(face(w, across - 2.0)).padding(1).style(dot(tok().card));
     let each = list.iter().enumerate().map(|(i, w)| row![Space::new().width(across * 0.75 * i as f32), rim(w)].into());

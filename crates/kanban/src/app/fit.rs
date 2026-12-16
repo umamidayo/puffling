@@ -521,7 +521,7 @@ mod tests {
         shot(&mut app, "full-board");
         app.open_card(first);
         shot(&mut app, "card");
-        for d in crate::app::details::Detail::ALL {
+        for &d in crate::app::details::all(false) {
             let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Detail(d))));
             shot(&mut app, &format!("detail-{d:?}"));
             app.menu = None;

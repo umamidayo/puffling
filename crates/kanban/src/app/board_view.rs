@@ -758,7 +758,14 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
             .style(theme::fill(tok().bg, 2.0));
         right = right.push(row![roll(format!("{done}/{total}"), 10.0, iced::Font::with_name("Segoe UI"), SOFT), bar].spacing(4).align_y(Alignment::Center));
     }
-    if !compact || pri.is_some() || !card.tags.is_empty() || card.due.is_some() {
+    if !card.people.is_empty() {
+        let across = ts(20.0);
+        let all: Vec<_> = card.people.iter().map(|p| app.who(Author::User, Some(p))).collect();
+        rest += across * (1.0 + 0.75 * (all.len() - 1) as f32) + 8.0;
+        let names = all.iter().map(|w| w.words()).collect::<Vec<_>>().join(", ");
+        right = right.push(hint(container(super::people::faces(&all, across)).id("card-people"), names, Position::Top));
+    }
+    if !compact || !card.people.is_empty() || pri.is_some() || !card.tags.is_empty() || card.due.is_some() {
         // Where they don't fit, the names get lines of their own, so that nothing is squeezed.
         let inside = width - if compact { 24.0 } else { 28.0 };
         body = if names > 0.0 && rest > 0.0 && names + rest - 11.0 > inside {
