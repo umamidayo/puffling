@@ -100,7 +100,7 @@ impl App {
             Msg::Test => {
                 s.testing = true;
                 s.test = None;
-                let dir = self.store.data_dir().to_path_buf();
+                let dir = self.local_folder();
                 return Task::perform(test_connection(exe(), dir), |r| msg(Msg::Tested(r)));
             }
             Msg::Tested(r) => {
@@ -196,13 +196,15 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let tiles = app
         .boards
         .iter()
+        .filter(|_| !app.in_cloud())
         .map(|(id, name)| tile("kanban", name, "", !app.prefs.mcp.hidden_boards.contains(id), resolve("violet"), msg(Msg::ToggleBoard(id.clone()))))
         .collect();
+    let seen = if app.in_cloud() { "It only sees the boards on this computer for now" } else { "Boards it can see" };
     let boards = grid(tiles, if app.size.width < 560.0 * ts(1.0) { 1 } else { 2 }, 10.0);
     let access = column![
         text("What the AI may do").size(ts(14.0)).font(SEMIBOLD),
         levels,
-        text("Boards it can see").size(ts(12.0)).color(SOFT),
+        text(seen).size(ts(12.0)).color(SOFT),
         boards,
     ]
     .spacing(8);

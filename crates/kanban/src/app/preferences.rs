@@ -140,7 +140,7 @@ impl App {
             }
             Msg::SoundPicked(_, None) => return Task::none(),
             Msg::SoundPicked(e, Some(path)) => {
-                let dir = self.store.data_dir().to_path_buf();
+                let dir = self.local_folder();
                 let work = move || sound::import(&path, &dir).map(|file| (file, path.file_name().unwrap_or_default().to_string_lossy().into_owned()));
                 return Task::perform(blocking(work), move |r| msg(Msg::SoundImported(e, r.unwrap_or_else(|| Err("Couldn't read that file".into())))));
             }
@@ -218,11 +218,11 @@ impl App {
         let choice = prefs.sounds.choice_mut(e);
         choice.name = name;
         let old = std::mem::replace(&mut choice.file, file);
-        let dir = self.store.data_dir();
+        let dir = self.local_folder();
         let saved = prefs.save(&self.prefs_dir).map_err(|e| format!("Couldn't save the choice: {e}"));
         // After a failed save, the new copy is the one nothing uses.
         let unused = if saved.is_ok() { old } else { prefs.sounds.choice(e).file.clone() };
-        if let Some(f) = unused.and_then(|f| sound::file(dir, &f)) {
+        if let Some(f) = unused.and_then(|f| sound::file(&dir, &f)) {
             let _ = std::fs::remove_file(f);
         }
         if saved.is_ok() {
@@ -413,7 +413,7 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
 }
 
 fn folder_section<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
-    let path = text(app.store.data_dir().display().to_string()).size(ts(12.0)).font(theme::MONO).color(SOFT).wrapping(text::Wrapping::WordOrGlyph);
+    let path = text(app.local_folder().display().to_string()).size(ts(12.0)).font(theme::MONO).color(SOFT).wrapping(text::Wrapping::WordOrGlyph);
     let mut buttons = row![action("folder-open", "Change").on_press(msg(Msg::ChangeFolder))].spacing(6);
     if app.prefs.data_folder.is_some() {
         buttons = buttons.push(action("rotate-ccw", "Use default").on_press(msg(Msg::ResetFolder)));

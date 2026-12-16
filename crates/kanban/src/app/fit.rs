@@ -189,11 +189,11 @@ mod tests {
         let (_d, mut app) = test_app();
         crate::app::anim::set_on(false);
         let _ = app.update(Message::Tab(BoardTab::Board));
-        assert!(ui(&app).find("Boards").is_ok());
+        assert!(ui(&app).find("This computer").is_ok());
         resize(&mut app, 620.0, 520.0);
-        assert!(ui(&app).find("Boards").is_err());
+        assert!(ui(&app).find("This computer").is_err());
         let _ = app.update(Message::Panel(Msg::Open(Which::Boards)));
-        assert!(ui(&app).find("Boards").is_ok());
+        assert!(ui(&app).find("This computer").is_ok());
         // Picking a board leaves it open, for a look at the next one.
         let id = app.current.clone().unwrap();
         app.select_board(id);

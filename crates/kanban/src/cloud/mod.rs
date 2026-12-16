@@ -4,9 +4,6 @@ pub mod line;
 
 use iced::Subscription;
 use iced::futures::SinkExt;
-use kanban_core::cloud::share;
-use kanban_core::model::Author;
-use kanban_core::store::Store;
 use line::{Handle, Say};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -20,6 +17,7 @@ pub fn subscription(folder: PathBuf, aside: PathBuf) -> Subscription<Say> {
         let (folder, aside) = (folder.clone(), aside.clone());
         iced::stream::channel(16, async move |mut out| {
             let (handle, orders) = line::handle();
+            let _ = out.send(Say::Line(handle.clone())).await;
             let _network = Network::watch(handle);
             let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
             let keys = key::Kept::of(&folder);
@@ -30,35 +28,6 @@ pub fn subscription(folder: PathBuf, aside: PathBuf) -> Subscription<Say> {
             });
         })
     })
-}
-
-/// `kanban cloud join <link> <name>`, `kanban cloud share <board>` and `kanban cloud ask <json>`.
-/// shortcut: for trying it out; both go, and `cloud open` too, once the app has screens for this.
-pub fn command(args: &[String]) -> Result<String, String> {
-    let prefs = crate::paths::prefs_dir();
-    let (folder, aside) = (crate::paths::cloud_dir(&prefs), crate::paths::aside_dir(&prefs));
-    let keys = key::Kept::of(&folder);
-    let wait = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    match args {
-        [what, link, name] if what == "join" => {
-            let computer = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Computer".into());
-            wait.block_on(line::join(folder, aside, link, name, &computer, &keys))?;
-            Ok("You're in. `kanban cloud open` shows your team's boards".into())
-        }
-        [what, board] if what == "share" => {
-            let store = Store::open(crate::paths::data_dir(), Author::User).map_err(|e| e.to_string())?;
-            let boards = store.list_boards().map_err(|e| e.to_string())?;
-            let (id, _) = boards.iter().find(|(id, name)| id == board || name == board).ok_or("There's no board with that name")?;
-            wait.block_on(line::ask_all(folder, aside, share(&store, id)?, &keys))?;
-            Ok("Your team has a copy of it now".into())
-        }
-        // Such as inviting or removing someone.
-        [what, ask] if what == "ask" => {
-            let ask = serde_json::from_str(ask).map_err(|e| e.to_string())?;
-            wait.block_on(line::ask_all(folder, aside, vec![ask], &keys)).map(|said| said.to_string())
-        }
-        _ => Err("usage: kanban cloud join <link> <name>, kanban cloud share <board>, kanban cloud ask <json>, kanban cloud open".into()),
-    }
 }
 
 /// Tells a line once, and then whenever Windows says that the network changed, until it's dropped.

@@ -33,12 +33,15 @@ const MOVES: Duration = Duration::from_secs(3600);
 const MAX_MESSAGE: usize = 256 << 20;
 /// So many messages are taken together.
 const AT_ONCE: usize = 200;
+/// A line that was told to end is gone by then.
+const LINGERS: Duration = Duration::from_secs(3);
 const OFFLINE: &str = "You're offline";
 
 #[derive(Debug, Clone)]
 pub enum Say {
-    /// For the window's screens, which come later.
-    State(#[allow(dead_code)] State),
+    /// How to ask it for things. This comes first.
+    Line(Handle),
+    State(State),
     /// New ones.
     Notices(Vec<Notice>),
     /// This computer isn't in the team any more, and the folder is gone. What wasn't sent is in this file.
@@ -63,7 +66,6 @@ pub trait Keys: Send + Sync + 'static {
 }
 
 pub enum Order {
-    #[allow(dead_code)]
     Ask(Ask, oneshot::Sender<Result<Value, String>>),
     Now,
 }
@@ -79,9 +81,9 @@ pub fn handle() -> (Handle, Orders) {
     (Handle(to), from)
 }
 
-// The window's screens will ask for things.
-#[allow(dead_code)]
 impl Handle {
+    // The Team list will ask for things.
+    #[allow(dead_code)]
     pub async fn ask(&self, what: Ask) -> Result<Value, String> {
         let (to, answer) = oneshot::channel();
         let _ = self.0.send(Order::Ask(what, to));
@@ -111,7 +113,7 @@ fn text(m: &ToServer) -> Message {
     Message::text(serde_json::to_string(m).expect("messages are plain data"))
 }
 
-/// Uses an invite. From then on `run` does the rest. Never run beside a line on the same folder.
+/// Uses an invite. From then on `run` does the rest. A line on the same folder has to be ending.
 pub async fn join(dir: PathBuf, aside: PathBuf, link: &str, name: &str, computer: &str, keys: &impl Keys) -> Result<(), String> {
     let (address, first) = Session::join(link, name, computer)?;
     let was_there = dir.exists();
@@ -124,8 +126,14 @@ pub async fn join(dir: PathBuf, aside: PathBuf, link: &str, name: &str, computer
 }
 
 async fn join_at(dir: &Path, aside: PathBuf, address: &str, first: ToServer, keys: &impl Keys) -> Result<(), String> {
-    let busy = || "Puffling is connected already. Close it, then try again".to_string();
-    let _lock = Lock::try_acquire(&dir.join("line.lock")).map_err(|e| e.to_string())?.ok_or_else(busy)?;
+    let begun = Instant::now();
+    let _lock = loop {
+        match Lock::try_acquire(&dir.join("line.lock")).map_err(|e| e.to_string())? {
+            Some(lock) => break lock,
+            None if begun.elapsed() > LINGERS => return Err("Puffling is connected already. Close it, then try again".into()),
+            None => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    };
     let mut ws = connect(address).await.map_err(|e| format!("Couldn't reach your team's server: {e}"))?;
     ws.send(text(&first)).await.map_err(|e| e.to_string())?;
     let first = loop {
@@ -149,32 +157,6 @@ async fn join_at(dir: &Path, aside: PathBuf, address: &str, first: ToServer, key
         Some(End::Stopped(s)) => Err(s.words().into()),
         _ => Err("That server answered with something odd".into()),
     }
-}
-
-/// Does what `asks` say, in order, and gives the last answer. It writes nothing, so it can run beside a line on the same folder.
-pub async fn ask_all(dir: PathBuf, aside: PathBuf, asks: Vec<Ask>, keys: &impl Keys) -> Result<Value, String> {
-    let mut last = Value::Null;
-    let mut session = Session::open(dir, aside).map_err(|e| e.to_string())?.ok_or("This computer is in no team yet")?;
-    let at = session.account().map_err(|e| e.to_string())?.address;
-    let hello = session.hello(&keys.get().unwrap_or_default(), &at).map_err(|e| e.to_string())?;
-    let mut ws = connect(&at).await.map_err(|e| format!("Couldn't reach your team's server: {e}"))?;
-    ws.send(text(&hello)).await.map_err(|e| e.to_string())?;
-    for (n, what) in asks.into_iter().enumerate() {
-        let number = n as u64;
-        ws.send(text(&ToServer::Ask { number, what })).await.map_err(|e| e.to_string())?;
-        loop {
-            let Ok(Some(Ok(m))) = timeout(SILENT, ws.next()).await else { return Err("The connection was lost. Try again".into()) };
-            if let Message::Text(t) = m
-                && let Ok(FromServer::Reply { number: to, said }) = serde_json::from_str(&t)
-                && to == number
-            {
-                last = said?;
-                break;
-            }
-        }
-    }
-    let _ = ws.close(None).await;
-    Ok(last)
 }
 
 /// Tells whenever a change waits or there's something to say, whichever program wrote it.

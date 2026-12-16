@@ -119,6 +119,8 @@ impl Badge {
 /// One choice in a menu: a separate floating strip.
 pub struct Strip<M> {
     pub label: String,
+    /// A second, smaller line.
+    pub note: String,
     pub badge: Badge,
     /// The current choice: lit, with a tick.
     pub on: bool,
@@ -131,10 +133,14 @@ pub struct Strip<M> {
 
 impl<M> Strip<M> {
     pub fn new(label: impl Into<String>, badge: Badge, press: Option<M>) -> Strip<M> {
-        Strip { label: label.into(), badge, on: false, danger: false, press, steps: None }
+        Strip { label: label.into(), note: String::new(), badge, on: false, danger: false, press, steps: None }
     }
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+    pub fn note(mut self, note: String) -> Self {
+        self.note = note;
         self
     }
     pub fn danger(mut self) -> Self {
@@ -152,9 +158,11 @@ pub fn strip_height() -> f32 {
 pub fn strip<'a, M: Clone + 'a>(s: Strip<M>, lit: bool, nth: usize) -> Element<'a, M> {
     let (h, badge, pad) = (strip_height(), ts(26.0), ts(8.0));
     let has_steps = s.steps.is_some();
+    let line = |t: String, size: f32| cut(container(text(t.clone()).size(ts(size)).wrapping(text::Wrapping::None)).width(Fill).clip(true), t, ts(size), Font::with_name("Segoe UI"));
+    let note = (!s.note.is_empty()).then(|| line(s.note, 11.0));
     let mut body = row![
         Space::new().width(badge + pad * 2.0),
-        cut(container(text(s.label.clone()).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true), s.label, ts(13.0), Font::with_name("Segoe UI")),
+        column![line(s.label, 13.0), note].width(Fill),
     ]
     .align_y(Alignment::Center)
     .height(h);

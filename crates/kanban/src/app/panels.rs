@@ -1,7 +1,7 @@
 //! The floating panels beside the board: where the boards list and Activity are, how wide, folded into a
 //! strip or open, and the mouse work that changes that.
 use super::anim::Glide;
-use super::{App, BoardTab, Editing, Message, activity_panel, sidebar, titlebar};
+use super::{App, BoardTab, Editing, Message, activity_panel, menus, sidebar, titlebar};
 use crate::prefs::PanelPrefs;
 use crate::theme::{self, MEDIUM, SOFT, alpha, tok, ts};
 use crate::widgets::controls::round_in;
@@ -272,6 +272,7 @@ impl App {
                         self.panel_mut(which).right = right;
                         self.save_prefs();
                     }
+                    Some(Hand::Header { which: Which::Boards, lifted: false, .. }) => return self.menu_msg(menus::Msg::Toggle(menus::MenuId::Profile)),
                     _ => {}
                 }
             }
@@ -457,6 +458,17 @@ impl App {
     }
 }
 
+/// `content` moves the panel when it's dragged. A click on the boards list's opens the choice of profiles.
+pub fn grip<'a>(which: Which, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    mouse_area(content).on_press(msg(Msg::GrabHeader(which))).on_release(msg(Msg::Release)).interaction(mouse::Interaction::Grab).into()
+}
+
+/// Folds or unfolds a panel, if there's room for that.
+pub fn fold_button(app: &App, which: Which) -> Option<Element<'_, Message>> {
+    let (icon, hint) = if app.wants_fold(which) { ("pin", "Keep it open") } else { ("pin-off", "Fold it into a strip") };
+    (!app.must_fold(which)).then(|| round_in(icon, hint, SOFT, 26.0, Some(msg(Msg::Pin(which)))))
+}
+
 /// A panel's header, which is also its handle: its icon and name, then its buttons.
 pub fn head<'a>(app: &'a App, which: Which, icon: &str, name: &'a str, strip: bool, more: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let g = glyph(icon);
@@ -464,10 +476,8 @@ pub fn head<'a>(app: &'a App, which: Which, icon: &str, name: &'a str, strip: bo
     if strip {
         return spot.into();
     }
-    let (icon, hint) = if app.wants_fold(which) { ("pin", "Keep it open") } else { ("pin-off", "Fold it into a strip") };
-    let pin = (!app.must_fold(which)).then(|| round_in(icon, hint, SOFT, 26.0, Some(msg(Msg::Pin(which)))));
-    let line = row![spot, container(text(name).size(ts(14.0)).font(MEDIUM)).width(Fill), pin, more].spacing(2).align_y(Alignment::Center);
-    mouse_area(container(line).padding(Padding::ZERO.right(8))).on_press(msg(Msg::GrabHeader(which))).on_release(msg(Msg::Release)).interaction(mouse::Interaction::Grab).into()
+    let line = row![spot, container(text(name).size(ts(14.0)).font(MEDIUM)).width(Fill), fold_button(app, which), more].spacing(2).align_y(Alignment::Center);
+    grip(which, container(line).padding(Padding::ZERO.right(8)))
 }
 
 #[cfg(test)]

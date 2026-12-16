@@ -1,7 +1,7 @@
 //! The boards list: a row per board with its badge and counts, and the way to a new one.
 use super::drag::{Event as DragEvent, Item, Target};
-use super::panels::{STRIP, Which, head};
-use super::{App, Editing, Message, board_view, start};
+use super::panels::STRIP;
+use super::{App, Editing, Message, board_view, profile, start};
 use crate::icons::{self, IconHandle};
 use crate::theme::{self, MEDIUM, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::away::away;
@@ -170,6 +170,7 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
     let words = |t: &'static str| (!strip).then(|| container(text(t).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true).into());
     let press = |m: Message| (!strip).then_some(m);
     list = list.push(match &app.editing {
+        _ if app.asks_for_link() => Space::new().into(),
         Editing::NewBoard { value, template } if !strip => new_box(app.edits, value, *template),
         _ => badge_row(glyph("plus"), tok().muted, false, words("New board"), 44.0).ink(|l| mix(SOFT, tok().text, l.hover)).on_press_maybe(press(Message::AddBoard)).into(),
     });
@@ -177,5 +178,5 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
 
     let prefs = badge_row(glyph("sliders-horizontal"), tok().muted, false, words("Preferences"), 42.0).on_press_maybe(press(Message::OpenPrefs));
     let body = column![list, prefs].spacing(2).padding([0.0, PAD]);
-    column![Space::new().height(6), head(app, Which::Boards, "layout-grid", "Boards", strip, None), Space::new().height(4), body].padding(Padding::ZERO.bottom(8)).into()
+    column![Space::new().height(6), profile::head(app, strip), Space::new().height(4), body].padding(Padding::ZERO.bottom(8)).into()
 }

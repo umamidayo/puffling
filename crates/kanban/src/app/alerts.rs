@@ -194,7 +194,7 @@ impl App {
     /// The uploaded file for `e`. A name that isn't a plain file name gives a path that can't be opened.
     pub(super) fn custom_sound(&self, e: SoundEvent) -> Option<PathBuf> {
         let name = self.prefs.sounds.choice(e).file.as_deref()?;
-        Some(sound::file(self.store.data_dir(), name).unwrap_or_default())
+        Some(sound::file(&self.local_folder(), name).unwrap_or_default())
     }
 
     pub(super) fn start_alerts(&mut self) {
@@ -364,6 +364,9 @@ impl App {
     fn open_target(&mut self, t: Target) {
         if !matches!(self.modal, Modal::None) || self.editing != Editing::None || self.docs.rename.is_some() || !self.drag.is_idle() || !self.leave_doc() {
             return;
+        }
+        if self.asks_for_link() {
+            let _ = self.show_profile(false);
         }
         if self.current.as_ref() != Some(&t.board) {
             self.select_board(t.board.clone());

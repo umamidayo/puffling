@@ -1,14 +1,14 @@
 //! What comes from the team's server: in words, and what it changes in the window.
 use super::{App, Modal, docs};
-use crate::cloud::line::Say;
+use crate::cloud::line::{Handle, Say, State};
 use kanban_core::activity::ActivityEntry;
-use kanban_core::cloud::{Notice, What, free_file};
+use kanban_core::cloud::{ACCOUNT, Account, Notice, What, free_file};
 use kanban_core::markdown;
 use kanban_core::ops::{CardPatch, Op};
 use kanban_core::store::Store;
 use kanban_core::sync::change::{Change, Shelved};
 use kanban_core::sync::fit::{Refusal, Thing};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// The boards of one's team on this computer.
@@ -16,18 +16,53 @@ pub struct Place {
     pub folder: PathBuf,
     /// Where files go that would otherwise be lost.
     pub aside: PathBuf,
+    /// The running connection.
+    // The Team list will ask it for things.
+    #[allow(dead_code)]
+    pub line: Option<Handle>,
+    pub state: State,
+}
+
+impl Place {
+    /// `None`: this computer is in no team.
+    pub fn of(prefs_dir: &Path) -> Option<Place> {
+        let folder = crate::paths::cloud_dir(prefs_dir);
+        let stopped = folder.join(ACCOUNT).exists().then(|| account(&folder))?.and_then(|a| a.stopped);
+        Some(Place { aside: crate::paths::aside_dir(prefs_dir), folder, line: None, state: stopped.map_or(State::Connecting, State::Stopped) })
+    }
+}
+
+fn account(folder: &Path) -> Option<Account> {
+    kanban_core::storage::load_json(&folder.join(ACCOUNT)).ok()
 }
 
 impl App {
     pub(super) fn shows_cloud(&self) -> bool {
-        self.cloud.as_ref().is_some_and(|c| c.folder == self.store.data_dir())
+        self.store.data_dir() == crate::paths::cloud_dir(&self.prefs_dir)
+    }
+
+    pub(super) fn read_account(&mut self) {
+        self.account = account(&crate::paths::cloud_dir(&self.prefs_dir));
     }
 
     pub(super) fn cloud_msg(&mut self, say: Say) {
         let now = Instant::now();
         match say {
-            // The window has no place for it yet.
-            Say::State(_) => {}
+            Say::Line(line) => {
+                if let Some(place) = &mut self.cloud {
+                    place.line = Some(line);
+                }
+            }
+            Say::State(new) => {
+                self.read_account();
+                let Some(place) = &mut self.cloud else { return };
+                // Trying again doesn't mean that the reason is gone.
+                let still = matches!(place.state, State::Stopped(_)) && matches!(new, State::Connecting | State::Waiting { .. });
+                if !still {
+                    place.state = new;
+                }
+                self.settle_join();
+            }
             Say::Notices(new) => {
                 let Some(place) = &self.cloud else { return };
                 let store = if self.shows_cloud() { Ok(self.store.clone()) } else { Store::open_cloud(place.folder.clone(), self.store.by(), place.aside.clone()) };
@@ -39,12 +74,12 @@ impl App {
             Say::Gone(unsent) => {
                 let shown = self.shows_cloud();
                 let typed = shown && self.put_typing_aside();
+                (self.cloud, self.account) = (None, None);
                 if shown {
-                    let home = crate::paths::resolve_data_dir(None, &self.prefs_dir).0;
                     self.modal = Modal::None;
-                    self.show_folder(home);
+                    self.show_local();
+                    self.save_prefs();
                 }
-                self.cloud = None;
                 let rest = if typed || unsent.is_some() { " What wasn't sent is in Documents." } else { "" };
                 self.toasts.push(format!("You're no longer in this team.{rest}"), None, true, now);
             }

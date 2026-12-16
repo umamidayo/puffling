@@ -49,6 +49,8 @@ pub enum MenuId {
     View,
     Filter,
     Settings,
+    /// Whose boards are shown.
+    Profile,
     /// The choices for one of a card's details.
     Detail(Detail),
     QuietFrom,
@@ -160,6 +162,7 @@ impl App {
                 }
                 one(s)
             }
+            MenuId::Profile => one(self.profile_strips()),
             MenuId::Detail(d) => one(self.detail_strips(*d)),
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
             MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),

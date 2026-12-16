@@ -164,6 +164,8 @@ pub struct Prefs {
     pub tray: bool,
     /// The welcome was seen.
     pub welcomed: bool,
+    /// Cloud was showing last.
+    pub cloud: bool,
 }
 
 impl Default for Prefs {
@@ -183,6 +185,7 @@ impl Default for Prefs {
             boards_open_in_docs: false,
             tray: false,
             welcomed: false,
+            cloud: false,
         }
     }
 }

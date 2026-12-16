@@ -483,3 +483,83 @@ fn no_cloud_folder_no_line() {
     assert!(!names(&app.store.board_dir(&board)).contains(&"sync".to_string()));
     assert!(!names(app.store.data_dir()).iter().any(|n| n.contains("cloud") || n.contains("line") || n.contains("notices")));
 }
+
+#[test]
+fn switching_keeps_the_connection() {
+    let mut d = desk();
+    d.app.prefs.tray = true;
+    d.app.tray.menu = Some(iced::window::Id::unique());
+    let (line, mut orders) = crate::cloud::line::handle();
+    for say in [Say::Line(line), Say::State(State::On), Say::Notices(vec![])] {
+        let _ = d.app.update(Message::Cloud(say));
+    }
+    d.app.drafts.insert("a".into(), "begun".into());
+    for cloud in [false, true, false] {
+        let _ = d.app.show_profile(cloud);
+        assert_eq!((d.app.in_cloud(), d.app.shows_cloud()), (cloud, cloud));
+        let place = d.app.cloud.as_ref().unwrap();
+        assert_eq!(place.state, State::On);
+        place.line.as_ref().unwrap().try_now();
+        assert!(orders.try_recv().is_ok());
+        assert!(d.app.tray.menu.is_some() && d.app.drafts.len() == 1);
+    }
+}
+
+#[test]
+fn the_last_profile_opens_first() {
+    let mut d = desk();
+    let home = d.app.prefs_dir.clone();
+    let start = || App::start(None, home.clone()).0;
+    assert!(!start().in_cloud());
+    let _ = d.app.show_profile(false);
+    let _ = d.app.show_profile(true);
+    let app = start();
+    assert!(app.shows_cloud() && app.boards.len() == 1);
+    std::fs::remove_file(crate::paths::cloud_dir(&home).join("cloud.json")).unwrap();
+    let app = start();
+    assert_eq!((app.store.data_dir(), app.in_cloud()), (home.as_path(), false));
+    assert!(app.toasts.items.is_empty());
+}
+
+#[test]
+fn typing_comes_along_or_holds_the_switch() {
+    let mut d = desk();
+    d.open("Guide");
+    d.types(0, "!");
+    let _ = d.app.show_profile(false);
+    assert!(!d.app.in_cloud());
+    d.send();
+    assert_eq!(d.page("Guide"), PAGE.replacen("one", "one!", 1));
+    let _ = d.app.show_profile(true);
+    d.open("Guide");
+    d.types(0, "?");
+    d.app.docs.open.as_mut().unwrap().page.blocks[0].text = "x".repeat(5 << 20);
+    d.toasts();
+    let _ = d.app.show_profile(false);
+    assert!(d.app.in_cloud() && typed(&d).title == "Guide" && !d.toasts().is_empty());
+}
+
+#[test]
+fn the_data_folder_choice_stays_local() {
+    let mut d = desk();
+    let (home, other) = (d.app.prefs_dir.clone(), tempfile::tempdir().unwrap());
+    d.app.switch_data_folder(Some(other.path().into())).unwrap();
+    assert!(d.app.shows_cloud() && d.app.local_folder() == other.path());
+    assert!(d.app.switch_data_folder(Some(crate::paths::cloud_dir(&home))).is_err());
+    let _ = d.app.show_profile(false);
+    assert_eq!(d.app.store.data_dir(), other.path());
+}
+
+#[test]
+fn a_forgotten_computer_asks_for_a_link() {
+    let mut d = desk();
+    d.session.hear(vec![FromServer::UnknownKey]).unwrap();
+    for s in [State::Stopped(Stopped::UnknownKey), State::Connecting, State::Waiting { until: tokio::time::Instant::now() }] {
+        let _ = d.app.update(Message::Cloud(Say::State(s)));
+        assert!(d.app.asks_for_link() && d.app.boards.len() == 1);
+        assert_eq!(d.app.join.as_ref().unwrap().name, "Robin");
+    }
+    assert!(App::start(None, d.app.prefs_dir.clone()).0.prefs_dir.exists());
+    let _ = d.app.update(Message::Cloud(Say::State(State::On)));
+    assert!(!d.app.asks_for_link());
+}

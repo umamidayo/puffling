@@ -20,6 +20,7 @@ pub mod drag;
 pub mod keys;
 pub mod lift;
 pub mod preferences;
+pub mod profile;
 pub mod settings;
 pub mod sidebar;
 pub mod start;
@@ -171,8 +172,12 @@ pub struct App {
     pub bar: top_bar::Bar,
     /// The current board's activity entries that were seen.
     pub known: HashSet<String>,
-    /// `None`: this computer is in no team.
+    /// `None`: this computer is in no team, or is just joining one.
     pub cloud: Option<cloud::Place>,
+    /// Who's in the team.
+    pub account: Option<kanban_core::cloud::Account>,
+    /// The joining screen's boxes.
+    pub join: Option<profile::Join>,
     /// A disk change arrived mid-drag or mid-edit; apply it once that ends.
     pub reload_pending: bool,
     /// Cards Claude moved are fading out; the changed board shows from then on.
@@ -284,6 +289,7 @@ pub enum Message {
     /// Files changed in the data folder.
     Disk(Vec<watch::DiskEvent>),
     Cloud(crate::cloud::line::Say),
+    Profile(profile::Msg),
 }
 
 /// `m`, with the window it happened in.
@@ -297,10 +303,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 }
 
 impl App {
-    /// `hidden`: without its window, which the tray icon opens. `folder`: instead of the one it usually shows.
-    pub fn boot(hidden: bool, folder: Option<PathBuf>) -> (App, Task<Message>) {
-        let env = folder.map(PathBuf::into_os_string).or_else(|| std::env::var_os("KANBAN_DATA_DIR"));
-        let (mut app, task) = App::start(env, crate::paths::prefs_dir());
+    /// `hidden`: without its window, which the tray icon opens.
+    pub fn boot(hidden: bool) -> (App, Task<Message>) {
+        let (mut app, task) = App::start(std::env::var_os("KANBAN_DATA_DIR"), crate::paths::prefs_dir());
         app.apply_look();
         let hello = app.greet();
         app.check_due(jiff::ZonedDateTime::now().datetime());
@@ -323,25 +328,47 @@ impl App {
 
     /// Welcomes someone new.
     fn greet(&mut self) -> Task<Message> {
-        if self.prefs.welcomed || !self.boards.is_empty() {
+        if self.prefs.welcomed || self.in_cloud() || !self.boards.is_empty() {
             return Task::none();
         }
         self.welcome_msg(welcome::Msg::Open)
     }
 
-    /// Opens the data folder the prefs name (or `env`'s); a saved folder that's gone falls back to the default, with a notice.
+    /// Opens what was showing last: the team's boards, or the data folder the prefs name (or `env`'s). A saved folder
+    /// that's gone falls back to the default, with a notice.
     pub fn start(env: Option<std::ffi::OsString>, prefs_dir: PathBuf) -> (App, Task<Message>) {
+        if Prefs::load(&prefs_dir).cloud && cloud::Place::of(&prefs_dir).is_some() {
+            let (mut app, task) = App::open(crate::paths::cloud_dir(&prefs_dir), prefs_dir);
+            app.settle_join();
+            return (app, task);
+        }
         let (dir, missing) = crate::paths::resolve_data_dir(env, &prefs_dir);
         let (mut app, task) = App::open(dir, prefs_dir);
-        if let Some(m) = missing {
-            app.error(format!("Data folder {} wasn't found or can't be written; showing the default folder.", m.display()));
-        }
+        app.not_found(missing);
         (app, task)
+    }
+
+    fn not_found(&mut self, folder: Option<PathBuf>) {
+        if let Some(m) = folder {
+            self.error(format!("Data folder {} wasn't found or can't be written; showing the default folder.", m.display()));
+        }
+    }
+
+    /// The boards that are only on this computer.
+    fn show_local(&mut self) {
+        let (dir, missing) = crate::paths::resolve_data_dir(None, &self.prefs_dir);
+        self.show_folder(dir);
+        self.not_found(missing);
+    }
+
+    /// Where this computer's own boards and sounds are, also while Cloud shows.
+    pub fn local_folder(&self) -> PathBuf {
+        if self.shows_cloud() { crate::paths::resolve_data_dir(None, &self.prefs_dir).0 } else { self.store.data_dir().to_path_buf() }
     }
 
     /// Shows the boards in `folder` (`None`: the default) and remembers the choice. Boards aren't moved.
     pub fn switch_data_folder(&mut self, folder: Option<PathBuf>) -> Result<(), String> {
-        if !self.leave_doc() {
+        if !self.in_cloud() && !self.leave_doc() {
             return Err("The open page has unsaved typing".into());
         }
         let dir = folder.clone().unwrap_or_else(|| self.prefs_dir.clone());
@@ -350,12 +377,16 @@ impl App {
         if same_folder && self.prefs.data_folder == choice {
             return Ok(());
         }
+        if dir == crate::paths::cloud_dir(&self.prefs_dir) {
+            return Err("Your team's boards are in that folder. Pick another one".into());
+        }
         crate::paths::writable(&dir).map_err(|e| format!("Puffling can't use {}: {e}", dir.display()))?;
         let mut prefs = self.prefs.clone();
         prefs.data_folder = choice;
         prefs.save(&self.prefs_dir).map_err(|e| format!("Couldn't save the choice: {e}"))?;
         // Already showing it (e.g. after falling back from a missing folder): only the choice changes.
-        if same_folder {
+        // Cloud stays, and the folder shows on the way back.
+        if same_folder || self.in_cloud() {
             self.prefs = prefs;
             return Ok(());
         }
@@ -365,8 +396,25 @@ impl App {
 
     fn show_folder(&mut self, dir: PathBuf) {
         let (mut app, _) = App::open(dir, self.prefs_dir.clone());
-        app.modal = std::mem::take(&mut self.modal);
+        if matches!(self.modal, Modal::Preferences(_)) {
+            app.modal = std::mem::take(&mut self.modal);
+        }
         (app.size, app.maximized) = (self.size, self.maximized);
+        // The connection goes on, whichever folder shows.
+        (app.cloud, app.account, app.join) = (self.cloud.take(), self.account.take(), self.join.take());
+        // An undo belongs to the folder it happened in.
+        self.toasts.items.retain(|t| t.undo.is_none());
+        std::mem::swap(&mut app.toasts, &mut self.toasts);
+        app.toasts.items.append(&mut self.toasts.items);
+        std::mem::swap(&mut app.alerts, &mut self.alerts);
+        std::mem::swap(&mut app.tray, &mut self.tray);
+        std::mem::swap(&mut app.bar, &mut self.bar);
+        std::mem::swap(&mut app.panels, &mut self.panels);
+        std::mem::swap(&mut app.drafts, &mut self.drafts);
+        std::mem::swap(&mut app.collapsed, &mut self.collapsed);
+        std::mem::swap(&mut app.ai_dirs, &mut self.ai_dirs);
+        std::mem::swap(&mut app.registry, &mut self.registry);
+        (app.edits, app.typings, app.activity_open) = (self.edits, self.typings, self.activity_open);
         app.settle_panels(true);
         *self = app;
         self.check_due(jiff::ZonedDateTime::now().datetime());
@@ -380,9 +428,9 @@ impl App {
     }
 
     pub fn open(dir: PathBuf, prefs_dir: PathBuf) -> (App, Task<Message>) {
-        let prefs = Prefs::load(&prefs_dir);
-        let folder = crate::paths::cloud_dir(&prefs_dir);
-        let cloud = folder.join(kanban_core::cloud::ACCOUNT).exists().then(|| cloud::Place { aside: crate::paths::aside_dir(&prefs_dir), folder });
+        let mut prefs = Prefs::load(&prefs_dir);
+        let cloud = cloud::Place::of(&prefs_dir);
+        prefs.cloud = cloud.as_ref().is_some_and(|c| c.folder == dir);
         let store = match &cloud {
             Some(c) if c.folder == dir => Store::open_cloud(dir, Author::User, c.aside.clone()),
             _ => Store::open(dir, Author::User),
@@ -425,6 +473,8 @@ impl App {
             bar: Default::default(),
             known: Default::default(),
             cloud,
+            account: None,
+            join: None,
             reload_pending: false,
             leaving: None,
             mcp_status: crate::mcp::status::McpStatus::default(),
@@ -441,6 +491,7 @@ impl App {
             collapsed: Default::default(),
         };
         app.mcp_status = crate::mcp::status::load(app.store.data_dir());
+        app.read_account();
         app.refresh_boards();
         for (id, _) in &app.boards {
             let _ = app.store.trim_activity(id);
@@ -454,6 +505,11 @@ impl App {
     /// Reload the sidebar list. Returns the ids of boards that couldn't be read,
     /// or `None` when the list itself couldn't be read.
     fn refresh_boards(&mut self) -> Option<Vec<String>> {
+        if self.in_cloud() && !self.shows_cloud() {
+            // This computer's own boards are behind the joining screen.
+            (self.glances, self.boards) = Default::default();
+            return Some(Vec::new());
+        }
         match self.store.list_boards_lenient() {
             Ok((b, bad)) => {
                 self.glances = b.iter().map(|b| (b.id.clone(), sidebar::Glance::of(b))).collect();
@@ -1583,6 +1639,7 @@ impl App {
             Message::Activity(m) => self.activity_msg(m),
             Message::Alerts(m) => return self.alerts_msg(m),
             Message::Cloud(say) => self.cloud_msg(say),
+            Message::Profile(m) => return self.profile_msg(m),
             Message::SetLayout(layout) => {
                 self.run_op(Op::SetLayout { layout });
             }
@@ -1696,6 +1753,9 @@ impl App {
                         keyboard::Key::Named(k) => self.welcome_key(step, k),
                         _ => Task::none(),
                     };
+                }
+                if self.asks_for_link() && matches!(self.modal, Modal::None) && self.menu.is_none() {
+                    return Task::none();
                 }
                 if self.ctx.is_none()
                     && matches!(self.modal, Modal::None)
@@ -1896,7 +1956,7 @@ impl App {
         let left = self.anims.hop(Instant::now()).1;
         let (aside, shade) = self.covered(Instant::now());
         let veil = if shade > 0.0 { theme::alpha(Color::BLACK, 0.4 * shade) } else { theme::alpha(theme::tok().bg, left.abs()) };
-        let board = crate::widgets::live::live(board_view::view(self), |_, _| {}).push(28.0 * aside).shift(move |_| Vector::new(0.0, 26.0 * left)).veil(veil);
+        let board = crate::widgets::live::live(if self.asks_for_link() { profile::view(self) } else { board_view::view(self) }, |_, _| {}).push(28.0 * aside).shift(move |_| Vector::new(0.0, 26.0 * left)).veil(veil);
         let mut layers = stack![column![titlebar::view(self.maximized), self.beside(board.into())]];
         // Always there, like the menu's layer below.
         layers = layers.push(self.floating_panel().unwrap_or_else(|| Space::new().into()));

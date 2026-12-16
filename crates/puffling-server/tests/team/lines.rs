@@ -141,8 +141,9 @@ async fn changes_travel_both_ways() {
     let mine = tempfile::tempdir().unwrap();
     let local = Store::open(mine.path().into(), Author::User).unwrap();
     let b = local.create_board("Garden", Preset::Simple).unwrap();
-    let (cloud, aside) = (sam.dir.path().join("cloud"), sam.dir.path().join("aside"));
-    line::ask_all(cloud, aside, share(&local, &b).unwrap(), &sam.keys).await.unwrap();
+    for ask in share(&local, &b).unwrap() {
+        sam.handle.ask(ask).await.unwrap();
+    }
     sleep(Duration::from_millis(500)).await;
     assert_eq!(robin.store(Author::User).list_boards().unwrap().len(), 2);
 }
@@ -397,6 +398,39 @@ async fn a_lost_key_stops_it() {
     sam.state(|s| s == State::On).await;
     sam.store(Author::User).execute("b", card("x")).unwrap();
     robin.has(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_link_brings_a_forgotten_computer_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Program::start(d.path());
+    let (robin, mut sam) = two(&p).await;
+    p.kill();
+    sam.state(|s| matches!(s, State::Waiting { .. })).await;
+    sam.store(Author::User).execute("b", card("made while nobody knew")).unwrap();
+    sam.keys.put(None).unwrap();
+    let p = Program::start_on(d.path(), p.port);
+    sam.handle.try_now();
+    sam.state(|s| s == State::Stopped(Stopped::UnknownKey)).await;
+    let me = sam.store(Author::User).me().unwrap().unwrap();
+    robin.handle.try_now();
+    sleep(Duration::from_secs(1)).await;
+    let code = robin.handle.ask(Ask::InviteFor { person: me }).await.unwrap()["code"].as_str().unwrap().to_string();
+    // The old line ends while the link is being used.
+    let ((dir, keys), joined) = tokio::join!(
+        async {
+            sleep(Duration::from_millis(500)).await;
+            sam.task.abort();
+            let _ = (&mut sam.task).await;
+            (&sam.dir, &sam.keys)
+        },
+        join(sam.dir.path(), &sam.keys, p.port, &code, "Sam")
+    );
+    joined.unwrap();
+    assert_eq!(dir.path(), sam.dir.path());
+    let sam = Side::start(sam.dir, keys.clone());
+    robin.has(1).await;
+    assert_eq!(sam.cards(), Some(1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
