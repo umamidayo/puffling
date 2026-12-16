@@ -31,6 +31,16 @@ fn do_flags<O>(entries: &[ActivityEntry<O>]) -> HashMap<String, bool> {
     flags
 }
 
+/// The same for going back with Ctrl+Z: taking back what someone else did is a change of one's own.
+fn own_flags<O>(entries: &[ActivityEntry<O>]) -> HashMap<String, bool> {
+    let mut flags: HashMap<String, (bool, &Option<String>)> = HashMap::new();
+    for e in entries {
+        let is_do = e.undoes.as_ref().is_none_or(|t| flags.get(t).is_some_and(|(is_do, who)| !is_do || *who != &e.who));
+        flags.insert(e.id.clone(), (is_do, &e.who));
+    }
+    flags.into_iter().map(|(id, f)| (id, f.0)).collect()
+}
+
 pub(crate) fn base_text(text: &str) -> &str {
     text.strip_prefix("Undid: ").or_else(|| text.strip_prefix("Redid: ")).unwrap_or(text)
 }
@@ -91,16 +101,19 @@ pub fn can_undo<O>(entries: &[ActivityEntry<O>], entry_id: &str) -> bool {
 }
 
 fn last_undoable_in<O: Clone>(entries: &[ActivityEntry<O>], mine: impl Fn(&ActivityEntry<O>) -> bool) -> Option<ActivityEntry<O>> {
-    let (undone, flags) = (undone_ids(entries), do_flags(entries));
+    let (undone, flags) = (undone_ids(entries), own_flags(entries));
     entries.iter().rev()
         .find(|e| mine(e) && e.inverse.is_some() && flags[&e.id] && !undone.contains(&e.id))
         .cloned()
 }
 
 fn last_redoable_in<O: Clone>(entries: &[ActivityEntry<O>], mine: impl Fn(&ActivityEntry<O>) -> bool) -> Option<ActivityEntry<O>> {
-    let (undone, flags) = (undone_ids(entries), do_flags(entries));
+    let (undone, flags) = (undone_ids(entries), own_flags(entries));
     for e in entries.iter().rev().filter(|e| mine(e)) {
-        e.undoes.as_ref()?; // a fresh change since the last undo clears redo
+        // A fresh change since the last undo clears redo.
+        if e.undoes.is_none() || entries.iter().any(|t| Some(&t.id) == e.undoes.as_ref() && t.who != e.who) {
+            return None;
+        }
         if !flags[&e.id] && !undone.contains(&e.id) {
             return Some(e.clone());
         }

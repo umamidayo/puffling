@@ -397,7 +397,13 @@ impl App {
     pub(super) fn menu_msg(&mut self, m: Msg) -> Task<Message> {
         match m {
             Msg::Toggle(id) if self.menu_open(&id) => self.menu = None,
-            Msg::Toggle(id) => return self.open_menu(id),
+            Msg::Toggle(id) => {
+                if id == MenuId::Profile {
+                    // Nothing tells of the team while this computer's boards show.
+                    self.read_account();
+                }
+                return self.open_menu(id);
+            }
             Msg::Close => return self.close_menu(),
             Msg::Query(q) => {
                 if let Some(o) = &mut self.menu {

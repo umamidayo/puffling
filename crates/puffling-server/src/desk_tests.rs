@@ -195,6 +195,33 @@ fn someone_removed_is_out_at_once_and_off_their_cards() {
 }
 
 #[test]
+fn a_look_can_be_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let (_desk, mut robin, mut sam) = two(d.path());
+    let look = |name: &str, color: &str| Ask::Look { name: name.into(), color: color.into() };
+    for bad in [look(" ", "green"), look("Sam", "#ff0000"), look(&"x".repeat(41), "green")] {
+        assert!(sam.ask(bad).is_err());
+    }
+    sam.ask(look("Samantha", "orange")).unwrap();
+    robin.read();
+    let p = &robin.app.team.people[1];
+    assert_eq!((p.name.as_str(), p.color.as_str()), ("Samantha", "orange"));
+}
+
+#[test]
+fn a_shared_boards_comments_are_its_makers() {
+    let d = tempfile::tempdir().unwrap();
+    let (_desk, mut robin, mut sam) = two(d.path());
+    let mut made = board("mine");
+    let comment = kanban_core::model::Comment { id: "c".into(), author: Author::User, text: "hi".into(), at: Timestamp::now(), who: Some("made up".into()) };
+    made.board.columns[0].cards[0].comments.push(comment);
+    sam.share(made);
+    robin.read();
+    let card = &robin.app.boards["mine"].mirror.shown.ctx.board.columns[0].cards[0];
+    assert_eq!((card.comments[0].who.as_ref(), card.last_moved_who.as_ref()), (Some(&sam.app.me), Some(&sam.app.me)));
+}
+
+#[test]
 fn a_member_is_refused_what_only_the_owner_may() {
     let d = tempfile::tempdir().unwrap();
     let (desk, mut robin, mut sam) = two(d.path());
@@ -622,8 +649,10 @@ fn a_shared_copy_is_the_same_board() {
     asks.into_iter().for_each(|a| drop(robin.ask(a).unwrap()));
     sam.read();
     let there = sam.app.store(Author::User);
-    let (a, b2) = (local.load_board(&b).unwrap(), there.load_board(&id).unwrap());
+    let (mut a, b2) = (local.load_board(&b).unwrap(), there.load_board(&id).unwrap());
     assert_ne!(id, b);
+    let maker = Some(robin.app.me.clone());
+    (a.board.columns[0].cards[0].last_moved_who, a.archive[0].card.last_moved_who) = (maker.clone(), maker);
     assert_eq!((&a.board.columns, &a.archive, &a.board.settings, &a.board.name), (&b2.board.columns, &b2.archive, &b2.board.settings, &b2.board.name));
     for page in ["Plan", "Other"] {
         let read = |s: &Store, id: &str| std::fs::read_to_string(s.board_dir(id).join(format!("docs/{page}.md"))).unwrap();

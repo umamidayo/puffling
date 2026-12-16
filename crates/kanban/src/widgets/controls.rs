@@ -5,10 +5,9 @@ use super::fx::Burst;
 use super::live::{Paint, glyph, live, poured};
 use crate::app::anim::pop;
 use crate::icons::{self, IconHandle};
-use crate::theme::{MEDIUM, SEMIBOLD, SOFT, accent_light, accent_soft, alpha, mix, on, resolve, ticked, tok, ts};
+use crate::theme::{MEDIUM, SOFT, accent_light, accent_soft, alpha, mix, on, resolve, ticked, tok, ts};
 use iced::widget::tooltip::Position;
-use iced::widget::{Container, Space, column, container, row, text, tooltip};
-use kanban_core::model::Author;
+use iced::widget::{Space, column, container, row, text, tooltip};
 use iced::{Alignment, Border, Color, Element, Fill, Font, Length, Padding, Point, Rectangle, Shadow, Size, Vector};
 use std::borrow::Cow;
 use std::path::Path;
@@ -458,15 +457,6 @@ pub fn hint<'a, M: 'a>(content: impl Into<Element<'a, M>>, says: impl Into<Hint<
     let keys = (!keys.is_empty()).then(|| text(keys).size(ts(12.0)).color(SOFT));
     let says = container(row![text(words).size(ts(12.0))].push(keys).spacing(8)).padding([4, 8]).max_width(360).style(crate::theme::toast(false));
     tooltip(content, says, at).delay(HINT_AFTER).into()
-}
-
-/// Who did something: "Y" for you, "C" in violet for Claude.
-pub fn author_badge<'a, M: 'a>(who: Author) -> Container<'a, M> {
-    let (letter, color) = match who {
-        Author::User => ("Y", crate::theme::resolve("slate")),
-        Author::Claude => ("C", crate::theme::CLAUDE),
-    };
-    container(text(letter).size(ts(13.0)).font(SEMIBOLD).color(on(color))).center(ts(30.0)).style(crate::theme::dot(color))
 }
 
 /// A place with nothing in it yet: two faint cards, a short line, and the one button that helps.

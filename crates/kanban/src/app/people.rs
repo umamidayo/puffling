@@ -1,0 +1,62 @@
+//! Names and faces: who did something, on one's own boards and the team's.
+use super::App;
+use crate::theme::{CLAUDE, SEMIBOLD, dot, on, resolve, tok};
+use iced::widget::{Space, container, row, stack, text};
+use iced::{Color, Element};
+use kanban_core::model::Author;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Who {
+    pub name: String,
+    pub letter: String,
+    pub color: Color,
+    pub me: bool,
+    pub ai: bool,
+}
+
+impl Who {
+    pub fn words(&self) -> String {
+        match (self.me, self.ai) {
+            (true, false) => "You".into(),
+            (true, true) => "AI".into(),
+            (false, false) => self.name.clone(),
+            (false, true) => format!("{}'s AI", self.name),
+        }
+    }
+}
+
+impl App {
+    /// Who one is on the shown boards, if those are the team's.
+    pub fn me(&self) -> Option<&str> {
+        self.account.as_ref().filter(|_| self.shows_cloud()).map(|a| a.me.as_str())
+    }
+
+    pub fn who(&self, by: Author, who: Option<&str>) -> Who {
+        let (me, ai) = (!self.shows_cloud() || who.is_some() && who == self.me(), by == Author::Claude);
+        if me && ai {
+            return Who { name: "AI".into(), letter: "C".into(), color: CLAUDE, me, ai };
+        }
+        let person = self.account.as_ref().filter(|_| self.shows_cloud()).and_then(|a| a.team.people.iter().find(|p| Some(p.id.as_str()) == who));
+        let (name, color) = person.map_or((if me { "You" } else { "Someone" }, "slate"), |p| (&p.name, &p.color));
+        Who { name: name.into(), letter: name.chars().take(1).flat_map(char::to_uppercase).collect(), color: resolve(color), me, ai }
+    }
+}
+
+/// A circle with their letter. Someone else's AI has a violet dot beside it.
+pub fn face<'a, M: 'a>(w: &Who, across: f32) -> Element<'a, M> {
+    let circle = container(text(w.letter.clone()).size(across * 0.43).font(SEMIBOLD).color(on(w.color))).center(across).style(dot(w.color));
+    let ai = (w.ai && !w.me).then(|| {
+        let small = container(Space::new().width(across * 0.34).height(across * 0.34)).style(dot(CLAUDE));
+        container(small).align_right(across).align_bottom(across)
+    });
+    stack![circle].push(ai).into()
+}
+
+/// Several, each over a quarter of the one before.
+// Cards will show them.
+#[allow(dead_code)]
+pub fn faces<'a, M: 'a>(list: &[Who], across: f32) -> Element<'a, M> {
+    let rim = |w: &Who| container(face(w, across - 2.0)).padding(1).style(dot(tok().card));
+    let each = list.iter().enumerate().map(|(i, w)| row![Space::new().width(across * 0.75 * i as f32), rim(w)].into());
+    stack(each).into()
+}

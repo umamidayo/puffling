@@ -46,7 +46,7 @@ fn desk() -> Desk {
     let prefs = dir.path().join("Kanban");
     std::fs::create_dir(&prefs).unwrap();
     let (folder, aside) = (crate::paths::cloud_dir(&prefs), crate::paths::aside_dir(&prefs));
-    let person = |id: &str, name: &str| Person { id: id.into(), name: name.into(), owner: id == "sam", gone: false };
+    let person = |id: &str, name: &str| Person { id: id.into(), name: name.into(), color: if id == "sam" { "green" } else { "pink" }.into(), owner: id == "sam", gone: false };
     let team = Team { people: vec![person("robin", "Robin"), person("sam", "Sam")], ..Default::default() };
     let hello = FromServer::Welcome { me: "robin".into(), key: None, team };
     let session = Session::welcomed(folder.clone(), aside, "http://127.0.0.1:1", hello).unwrap().0.unwrap();
@@ -562,4 +562,76 @@ fn a_forgotten_computer_asks_for_a_link() {
     assert!(App::start(None, d.app.prefs_dir.clone()).0.prefs_dir.exists());
     let _ = d.app.update(Message::Cloud(Say::State(State::On)));
     assert!(!d.app.asks_for_link());
+}
+
+#[test]
+fn names_say_who_did_it() {
+    let d = desk();
+    let words = |app: &App, by, who| app.who(by, who).words();
+    use Author::{Claude as Ai, User};
+    let all = [(User, Some("robin")), (Ai, Some("robin")), (User, Some("sam")), (Ai, Some("sam")), (User, Some("x")), (User, None)];
+    assert_eq!(all.map(|(by, who)| words(&d.app, by, who)), ["You", "AI", "Sam", "Sam's AI", "Someone", "Someone"]);
+    assert_eq!((d.app.who(User, Some("robin")).letter, d.app.who(User, Some("sam")).color), ("R".into(), crate::theme::resolve("green")));
+    let (_d, local) = crate::app::tests::test_app();
+    assert_eq!([User, Ai].map(|by| words(&local, by, None)), ["You", "AI"]);
+}
+
+#[test]
+fn the_big_undo_is_my_own() {
+    use crate::app::activity_panel::{self, Msg};
+    let mut d = desk();
+    let mine = d.app.run_op(named("a", "mine")).unwrap();
+    d.sam(named("b", "Sam's"));
+    d.see();
+    assert!(activity_panel::rows(&d.app)[0].text.contains("Sam's") || activity_panel::rows(&d.app)[1].text.contains("Sam's"));
+    assert_eq!(activity_panel::last_undoable(&d.app).unwrap().id, mine.id);
+    let _ = d.app.update(Message::Activity(Msg::UndoLast));
+    assert_eq!(d.cards(), ["a", "Sam's", "c"]);
+    assert!(activity_panel::last_undoable(&d.app).is_none_or(|e| e.who.as_deref() == Some("robin")));
+}
+
+#[test]
+fn others_changes_can_be_put_back() {
+    use crate::app::activity_panel::{self, Msg};
+    let mut d = desk();
+    crate::app::anim::set_on(false);
+    d.sam(named("a", "Sam's"));
+    d.see();
+    let _ = d.app.update(Message::Activity(Msg::Toggle));
+    d.app.size = iced::Size::new(1300.0, 800.0);
+    let theirs = activity_panel::rows(&d.app)[0].id.clone();
+    {
+        let mut ui = ui(&d.app);
+        assert_eq!(["Put back", "Sam", "Undo"].map(|w| ui.find(w).is_ok()), [true, true, false]);
+    }
+    let _ = d.app.update(Message::Activity(Msg::Undo(theirs)));
+    d.send();
+    d.see();
+    assert_eq!(d.cards(), ["a", "b", "c"]);
+    assert_eq!(activity_panel::rows(&d.app)[0].who.as_deref(), Some("robin"));
+    let _ = d.app.update(Message::Key(keys::Action::Undo));
+    d.send();
+    assert_eq!(d.cards(), ["Sam's", "b", "c"]);
+    let _ = d.app.update(Message::Key(keys::Action::Undo));
+    assert_eq!(d.cards(), ["Sam's", "b", "c"], "there's nothing else of mine");
+    let _ = d.app.update(Message::Key(keys::Action::Redo));
+    assert_eq!(d.cards(), ["a", "b", "c"]);
+    crate::app::anim::set_on(true);
+}
+
+#[test]
+fn the_team_is_read_again_when_it_changes() {
+    let mut d = desk();
+    let mut team = d.app.account.as_ref().unwrap().team.clone();
+    team.people[1].name = "Samantha".into();
+    d.session.hear(vec![FromServer::Team { team }]).unwrap();
+    let file = d.app.store.data_dir().join("cloud.json");
+    let event = crate::app::watch::classify_path(d.app.store.data_dir(), &file).unwrap();
+    let _ = d.app.update(Message::Disk(vec![event]));
+    assert_eq!(d.app.who(Author::User, Some("sam")).words(), "Samantha");
+}
+
+/// What the whole window looks like and answers.
+fn ui(app: &App) -> iced_test::Simulator<'_, Message> {
+    iced_test::Simulator::with_size(iced::Settings { default_font: iced::Font::with_name("Segoe UI"), ..Default::default() }, app.size, app.view())
 }

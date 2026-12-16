@@ -244,7 +244,12 @@ impl Boards {
             let Some(text) = text else { return no(&format!("the page “{}” hasn't arrived", p.name)) };
             texts.push((p, text));
         }
-        let space = serde_json::to_string(&Space::received(ctx, texts, files).map_err(refused)?)?;
+        let mut space = Space::received(ctx, texts, files).map_err(refused)?;
+        for card in space.ctx.board.columns.iter_mut().flat_map(|c| &mut c.cards).chain(space.ctx.archive.iter_mut().map(|a| &mut a.card)) {
+            card.comments.iter_mut().for_each(|c| c.who = Some(who.into()));
+            card.last_moved_who = Some(who.into());
+        }
+        let space = serde_json::to_string(&space)?;
         let tx = db.transaction()?;
         tx.execute("UPDATE boards SET space = ?2, ready = 1 WHERE id = ?1", [board, &space])?;
         tx.execute("DELETE FROM board_pages WHERE board = ?1", [board])?;

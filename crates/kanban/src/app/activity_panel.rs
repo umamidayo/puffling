@@ -1,8 +1,9 @@
 //! The Activity panel: every change by you or Claude, newest first, each with Undo.
 use super::panels::{Which, head};
+use super::people::face;
 use super::{App, BoardTab, Message};
 use crate::theme::{self, tok, SEMIBOLD, ts};
-use crate::widgets::controls::{author_badge, round};
+use crate::widgets::controls::round;
 use crate::widgets::scroll::scroll;
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Padding, mouse};
@@ -30,9 +31,9 @@ pub fn rows(app: &App) -> Vec<&ActivityEntry> {
     app.log.iter().rev().take(SHOWN).collect()
 }
 
-/// The newest entry anyone can undo now.
+/// The newest entry that can be undone now: one's own or one's AI's.
 pub fn last_undoable(app: &App) -> Option<&ActivityEntry> {
-    rows(app).into_iter().find(|e| app.log_undoable.contains(&e.id))
+    rows(app).into_iter().find(|e| app.log_undoable.contains(&e.id) && e.who.as_deref() == app.me())
 }
 
 /// Ids among the shown entries that can be undone (computed once per reload, not per frame).
@@ -74,7 +75,7 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
     let close = round("x", "Close", Some(msg(Msg::Toggle)));
     let head = column![Space::new().height(6), head(app, Which::Activity, "activity", "Activity", strip, Some(close))];
     if strip {
-        let latest = rows(app).into_iter().take(24).map(|e| author_badge(e.by).into());
+        let latest = rows(app).into_iter().take(24).map(|e| face(&app.who(e.by, e.who.as_deref()), ts(30.0)));
         return head.push(container(column(latest).spacing(8)).center_x(Fill).padding([8, 0]).height(Fill).clip(true)).into();
     }
     let undo_label = last_undoable(app).map(|e| format!("Undo: {}", e.text));
@@ -85,19 +86,18 @@ pub fn view(app: &App, strip: bool) -> Element<'_, Message> {
 
     let mut list = column![].spacing(4);
     for e in rows(app) {
-        let (name, color) = match e.by {
-            Author::User => ("You", tok().text),
-            Author::Claude => ("AI", tok().accent),
-        };
+        let who = app.who(e.by, e.who.as_deref());
+        let color = if e.by == Author::Claude { tok().accent } else { tok().text };
+        let back = if e.who.as_deref() == app.me() { "Undo" } else { "Put back" };
         let line = column![
-            row![text(name).size(ts(11.0)).font(SEMIBOLD).color(color), text(super::card_editor::ago(e.at)).size(ts(11.0)).color(tok().muted)].spacing(8),
+            row![text(who.words()).size(ts(11.0)).font(SEMIBOLD).color(color), text(super::card_editor::ago(e.at)).size(ts(11.0)).color(tok().muted)].spacing(8),
             text(&e.text).size(ts(12.0)),
         ]
         .spacing(2)
         .width(Fill);
-        let mut r = row![author_badge(e.by), line].spacing(10).align_y(Alignment::Center);
+        let mut r = row![face(&who, ts(30.0)), line].spacing(10).align_y(Alignment::Center);
         if app.log_undoable.contains(&e.id) {
-            r = r.push(button(text("Undo").size(ts(11.0))).padding([2, 8]).style(theme::button_ghost).on_press(msg(Msg::Undo(e.id.clone()))));
+            r = r.push(button(text(back).size(ts(11.0))).padding([2, 8]).style(theme::button_ghost).on_press(msg(Msg::Undo(e.id.clone()))));
         }
         let mut area = mouse_area(container(r).padding([6, 8]).width(Fill));
         if let Some(card) = &e.card_id {

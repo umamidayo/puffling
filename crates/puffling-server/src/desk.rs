@@ -440,7 +440,7 @@ impl Room {
                 self.hang_up(|m| m.computer == id);
             }
             Ask::HandOver { to } => people::hand_over(&mut self.db, me, &to)?,
-            Ask::Rename { name } => people::rename(&self.db, me, &name)?,
+            Ask::Look { name, color } => people::look(&self.db, me, &name, &color)?,
         }
         self.tell_team(now)?;
         Ok(Value::Null)

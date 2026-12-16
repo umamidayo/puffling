@@ -42,7 +42,9 @@ impl App {
     }
 
     pub(super) fn read_account(&mut self) {
-        self.account = account(&crate::paths::cloud_dir(&self.prefs_dir));
+        if let Some(a) = account(&crate::paths::cloud_dir(&self.prefs_dir)) {
+            self.account = Some(a);
+        }
     }
 
     pub(super) fn cloud_msg(&mut self, say: Say) {

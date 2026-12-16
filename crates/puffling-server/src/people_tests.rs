@@ -76,9 +76,28 @@ fn a_member_decides_only_about_themself() {
     assert_eq!((seen.people.len(), seen.computers.len(), seen.invites.len()), (2, 1, 0));
     let seen = team(&db, &boss, now()).unwrap();
     assert_eq!((seen.people.len(), seen.computers.len(), seen.invites.len()), (2, 2, 1));
-    rename(&db, &me, "Samantha").unwrap();
-    assert!(refused(rename(&db, &me, &"x".repeat(41))));
-    assert_eq!(team(&db, &boss, now()).unwrap().people[1].name, "Samantha");
+}
+
+#[test]
+fn everyone_gets_a_color_of_their_own() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut db, robin, sam) = two(d.path());
+    let colors = |db: &Connection| team(db, &robin.0, now()).unwrap().people.into_iter().map(|p| p.color).collect::<Vec<_>>();
+    let more = |db: &mut Connection| {
+        let (_, code) = invite(db, &robin.0, None, now()).unwrap();
+        join(db, &code, "Kim", "PC", now()).unwrap();
+    };
+    (0..7).for_each(|_| more(&mut db));
+    let mut all = colors(&db);
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 9);
+    more(&mut db);
+    assert_eq!(colors(&db)[9], PALETTE[0], "there are no more");
+    // Someone who's gone needs none.
+    remove_person(&mut db, &robin.0, &sam.0.person, now()).unwrap();
+    more(&mut db);
+    assert_eq!(colors(&db)[10], colors(&db)[1]);
 }
 
 #[test]

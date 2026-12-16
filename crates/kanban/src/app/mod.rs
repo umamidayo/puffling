@@ -15,6 +15,7 @@ mod film;
 pub mod fit;
 pub mod menus;
 pub mod panels;
+pub mod people;
 pub mod top_bar;
 pub mod drag;
 pub mod keys;
@@ -401,7 +402,7 @@ impl App {
         }
         (app.size, app.maximized) = (self.size, self.maximized);
         // The connection goes on, whichever folder shows.
-        (app.cloud, app.account, app.join) = (self.cloud.take(), self.account.take(), self.join.take());
+        (app.cloud, app.join) = (self.cloud.take(), self.join.take());
         // An undo belongs to the folder it happened in.
         self.toasts.items.retain(|t| t.undo.is_none());
         std::mem::swap(&mut app.toasts, &mut self.toasts);
@@ -595,7 +596,7 @@ impl App {
                     for (id, _) in self.boards.clone() {
                         self.claude_changed(&id, Instant::now());
                     }
-                    let mut all = vec![DiskEvent::Boards, DiskEvent::Status, DiskEvent::Prefs];
+                    let mut all = vec![DiskEvent::Team, DiskEvent::Boards, DiskEvent::Status, DiskEvent::Prefs];
                     all.extend(self.current.clone().map(DiskEvent::Board));
                     self.on_disk(all);
                 }
@@ -609,6 +610,7 @@ impl App {
                         self.board_gone();
                     }
                 }
+                DiskEvent::Team => self.read_account(),
                 DiskEvent::Status => self.mcp_status = crate::mcp::status::load(self.store.data_dir()),
                 // Only Claude's access settings; UI prefs aren't overwritten mid-session.
                 // An unreadable file keeps what's in memory, so the next save doesn't write defaults over it.
@@ -1076,7 +1078,12 @@ impl App {
     /// The newest 20 activity lines about a card.
     fn card_history(&self, card_id: &str) -> Vec<(String, String)> {
         let Some(board) = &self.current else { return Vec::new() };
-        self.activity(board).into_iter().rev().filter(|e| e.card_id.as_deref() == Some(card_id)).take(20).map(|e| (e.text, card_editor::ago(e.at))).collect()
+        self.activity(board).into_iter().rev().filter(|e| e.card_id.as_deref() == Some(card_id)).take(20)
+            .map(|e| {
+                let who = self.who(e.by, e.who.as_deref());
+                let text = if self.shows_cloud() && who.words() != "You" { format!("{}: {}", who.words(), e.text) } else { e.text };
+                (text, card_editor::ago(e.at))
+            }).collect()
     }
 
     pub(crate) fn open_card(&mut self, id: String) {

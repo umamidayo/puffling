@@ -2,6 +2,7 @@
 use crate::db::{Error, no, time};
 use jiff::{SignedDuration, Timestamp};
 use kanban_core::ids::new_id;
+use kanban_core::model::PALETTE;
 use kanban_core::sync::wire::{Computer, Invite, Person, Team};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
@@ -72,6 +73,13 @@ pub fn owner(db: &Connection) -> Result<Option<String>, Error> {
     Ok(db.query_row("SELECT id FROM people WHERE owner AND gone_at IS NULL", [], |r| r.get(0)).optional()?)
 }
 
+/// The one that the fewest people here have.
+fn color(db: &Connection) -> Result<&'static str, Error> {
+    let mut q = db.prepare("SELECT color FROM people WHERE gone_at IS NULL")?;
+    let taken = q.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(PALETTE.into_iter().min_by_key(|c| taken.iter().filter(|t| t == c).count()).expect("there are colors"))
+}
+
 /// Uses up the link. Gives who they are now and their new key, which only they have from now on.
 pub fn join(db: &mut Connection, code: &str, name: &str, computer: &str, now: Timestamp) -> Result<(Me, String), Error> {
     let tx = db.transaction()?;
@@ -87,7 +95,7 @@ pub fn join(db: &mut Connection, code: &str, name: &str, computer: &str, now: Ti
         Some(p) => p,
         None => {
             let id = new_id();
-            tx.execute("INSERT INTO people VALUES (?1, ?2, ?3, ?4, NULL)", params![id, clean(name)?, makes_owner, now.as_second()])?;
+            tx.execute("INSERT INTO people VALUES (?1, ?2, ?3, ?4, NULL, ?5)", params![id, clean(name)?, makes_owner, now.as_second(), color(&tx)?])?;
             id
         }
     };
@@ -172,15 +180,18 @@ pub fn hand_over(db: &mut Connection, me: &Me, to: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn rename(db: &Connection, me: &Me, name: &str) -> Result<(), Error> {
-    db.execute("UPDATE people SET name = ?2 WHERE id = ?1", [&me.person, &clean(name)?])?;
+pub fn look(db: &Connection, me: &Me, name: &str, color: &str) -> Result<(), Error> {
+    if !PALETTE.contains(&color) {
+        return no("there's no such color");
+    }
+    db.execute("UPDATE people SET name = ?2, color = ?3 WHERE id = ?1", [&me.person, &clean(name)?, color])?;
     Ok(())
 }
 
 /// The team as `me` may see it, without the deleted boards.
 pub fn team(db: &Connection, me: &Me, now: Timestamp) -> Result<Team, Error> {
-    let mut q = db.prepare("SELECT id, name, owner, gone_at IS NOT NULL FROM people ORDER BY rowid")?;
-    let people = q.query_map([], |r| Ok(Person { id: r.get(0)?, name: r.get(1)?, owner: r.get(2)?, gone: r.get(3)? }))?.collect::<Result<_, _>>()?;
+    let mut q = db.prepare("SELECT id, name, owner, gone_at IS NOT NULL, color FROM people ORDER BY rowid")?;
+    let people = q.query_map([], |r| Ok(Person { id: r.get(0)?, name: r.get(1)?, owner: r.get(2)?, gone: r.get(3)?, color: r.get(4)? }))?.collect::<Result<_, _>>()?;
     let mut q = db.prepare("SELECT id, person, name, seen_at FROM computers WHERE gone_at IS NULL AND (?1 OR person = ?2) ORDER BY rowid")?;
     let computers = q
         .query_map(params![me.owner, me.person], |r| {

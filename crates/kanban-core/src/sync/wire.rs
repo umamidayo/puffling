@@ -29,6 +29,8 @@ pub struct Have {
 pub struct Person {
     pub id: String,
     pub name: String,
+    /// One of `model::PALETTE`.
+    pub color: String,
     pub owner: bool,
     /// Removed or left; kept for their name in the history.
     pub gone: bool,
@@ -97,7 +99,8 @@ pub enum Ask {
     RemovePerson { id: String },
     RemoveComputer { id: String },
     HandOver { to: String },
-    Rename { name: String },
+    /// One's own name and color.
+    Look { name: String, color: String },
     Leave,
 }
 

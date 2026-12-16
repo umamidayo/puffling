@@ -58,7 +58,7 @@ pub fn judge(link: &str) -> Option<Result<String, String>> {
     Some(Session::join(link, "", "").map(host).map_err(|e| format!("{e}.")))
 }
 
-fn cloud_color() -> Color {
+pub fn cloud_color() -> Color {
     Color::from_rgb8(0x34, 0x70, 0xc4)
 }
 

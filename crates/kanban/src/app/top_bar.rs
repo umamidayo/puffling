@@ -119,6 +119,10 @@ pub fn view<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
     let mut left = row![].spacing(8).align_y(Alignment::Center).height(d);
     let icon = icons::view(b.icon.as_deref(), dir, 20.0, tok().text).unwrap_or_else(|| icons::ui("image-plus", 18.0, tok().muted));
     left = left.push(hint(button(icon).padding(4).style(theme::button_ghost).on_press(Message::OpenPicker(PickTarget::Board(b.id.clone()))), "Board color and icon", Position::Bottom));
+    let shared = app.shows_cloud();
+    if shared {
+        left = left.push(hint(icons::ui("cloud", 17.0, super::profile::cloud_color()), "Your team sees this", Position::Bottom));
+    }
     let place = |t: BoardTab, icon, name: &str, n: usize| Place { icon, name: if n > 0 { format!("{name} {n}") } else { name.into() }, on: app.tab == t, press: Message::Tab(t) };
     let places = switcher(vec![
         place(BoardTab::Board, "kanban", "Board", 0),
@@ -126,7 +130,7 @@ pub fn view<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
         place(BoardTab::Docs, "file-text", "Docs", app.docs.pages.len()),
     ]);
     // A long name gives way before the switcher does.
-    let room = (app.main_width() - ts(300.0)).max(60.0);
+    let room = (app.main_width() - ts(if shared { 325.0 } else { 300.0 })).max(60.0);
     left = left.push(cut(container(text(&b.name).size(ts(19.0)).font(SEMIBOLD).wrapping(text::Wrapping::None)).max_width(room).clip(true), &b.name, ts(19.0), SEMIBOLD)).push(container(places).id("tabs"));
     if app.tab == BoardTab::Board && app.filter.is_active() {
         let (shown, total) = super::board_view::shown_counts(app);

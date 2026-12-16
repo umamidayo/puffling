@@ -11,6 +11,8 @@ pub enum DiskEvent {
     Boards,
     Status,
     Prefs,
+    /// Who's in the team.
+    Team,
     /// The watcher missed events: treat everything as changed.
     All,
 }
@@ -30,6 +32,7 @@ pub fn classify_path(data_dir: &Path, path: &Path) -> Option<DiskEvent> {
         ["boards.json"] => Some(DiskEvent::Boards),
         ["mcp-status.json"] => Some(DiskEvent::Status),
         ["prefs.json"] => Some(DiskEvent::Prefs),
+        ["cloud.json"] => Some(DiskEvent::Team),
         // Fetched thumbnails change nothing on a page.
         ["boards", _, "attachments", ".thumbs", ..] => None,
         // What's behind a shared board; what people see of it is beside that.

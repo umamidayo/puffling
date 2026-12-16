@@ -28,7 +28,8 @@ pub fn no<T>(why: &str) -> Result<T, Error> {
 /// Number n brings data of format n to format n + 1. The last one's result is `wire::FORMAT`.
 const UPGRADES: &[&str] = &["
     CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE people(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL, joined_at INTEGER NOT NULL, gone_at INTEGER);
+    CREATE TABLE people(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL, joined_at INTEGER NOT NULL, gone_at INTEGER,
+        color TEXT NOT NULL);
     CREATE TABLE computers(id TEXT PRIMARY KEY, person TEXT NOT NULL, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
         seen_at INTEGER, gone_at INTEGER);
     CREATE TABLE invites(id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, by TEXT, person TEXT, makes_owner INTEGER NOT NULL,

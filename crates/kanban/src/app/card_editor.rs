@@ -5,7 +5,7 @@ use super::{App, Message, Modal};
 use crate::code;
 use crate::theme::{self, MEDIUM, MONO, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::away::away;
-use crate::widgets::controls::{author_badge, dot, heading, hint, round_in, small, tick_row, well};
+use crate::widgets::controls::{dot, heading, hint, round_in, small, tick_row, well};
 use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::widget::text_editor::{self, Action, Binding, Content, Cursor, Edit, Motion};
@@ -846,14 +846,14 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
 
     let mut comments = column![(!card.comments.is_empty()).then(|| container(heading("Comments")).padding(inset))].spacing(8);
     for c in &card.comments {
-        let who = if c.author == Author::User { "You" } else { "AI" };
-        let words = column![text(format!("{who}, {}", ago(c.at))).size(ts(11.0)).color(SOFT), comment_view(s, &c.id, &c.text)].spacing(2);
+        let who = app.who(c.author, c.who.as_deref());
+        let words = column![text(format!("{}, {}", who.words(), ago(c.at))).size(ts(11.0)).color(SOFT), comment_view(s, &c.id, &c.text)].spacing(2);
         let bubble = container(words).padding([ts(7.0), ts(12.0)]).style(|_| container::Style {
             background: Some(mix(tok().dialog, tok().strip, 0.6).into()),
             border: iced::border::rounded(iced::border::radius(15).top_left(5)),
             ..Default::default()
         });
-        comments = comments.push(container(row![author_badge(c.author), bubble].spacing(10)).padding(inset));
+        comments = comments.push(container(row![super::people::face(&who, ts(30.0)), bubble].spacing(10)).padding(inset));
     }
     comments = comments.push(match typing(Piece::Comment) {
         Some(t) => typing_box(app, t, "Write a comment, then Enter", 13.0),

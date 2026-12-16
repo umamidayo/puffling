@@ -723,8 +723,9 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         chips = chips.push(named(tag.name.clone(), MEDIUM, resolve(&tag.color)));
     }
     if card.last_moved_by == Author::Claude {
-        names += about("AI", 11.0) + 20.0;
-        chips = chips.push(named("AI".into(), MEDIUM, tok().accent));
+        let ai = app.who(card.last_moved_by, card.last_moved_who.as_deref()).words();
+        names += about(&ai, 11.0) + 20.0;
+        chips = chips.push(named(ai, MEDIUM, tok().accent));
     }
 
     let mut right = row![].spacing(8).align_y(Alignment::Center);
