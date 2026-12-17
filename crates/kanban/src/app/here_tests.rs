@@ -250,3 +250,50 @@ fn team_pictures() {
     let _ = d.app.update(Message::Team(crate::app::team::Msg::Open));
     shot(&mut d.app, "team");
 }
+
+#[test]
+#[ignore = "measures; run by hand in release"]
+fn how_long_it_takes() {
+    let (mut d, _orders) = lined();
+    let long = "Some words that make up a paragraph of the usual length, so that it wraps once or twice.";
+    let page = |typed: &str| Op::WriteDoc { title: "Guide".into(), text: Some((0..80).map(|i| format!("{long} {i}{}\n\n", if i == 40 { typed } else { "" })).collect()) };
+    d.sam(page(""));
+    d.see();
+    let id = guide(&mut d);
+    let mut typed = String::new();
+    let mut all = Vec::new();
+    for i in 0..60 {
+        typed.push('x');
+        d.sam(page(&typed));
+        let near: String = format!("{long} 40{typed}").chars().rev().take(NEAR).collect::<Vec<_>>().into_iter().rev().collect();
+        let at = long.len() + 3 + i + 1;
+        let spot = Spot { board: "b".into(), on: On::Page { id: id.clone(), caret: Some(Caret { block: 40, at, near, typing: true }) } };
+        let t = Instant::now();
+        let _ = d.app.update(Message::Disk(vec![crate::app::watch::DiskEvent::Board("b".into())]));
+        let disk = t.elapsed();
+        let t = Instant::now();
+        let _ = d.app.update(Message::Cloud(Say::Here(vec![("sam".into(), spot)])));
+        drop(d.app.view());
+        all.push((disk, t.elapsed()));
+    }
+    let worst = |f: fn(&(Duration, Duration)) -> Duration| { let mut v: Vec<_> = all.iter().map(f).collect(); v.sort(); (v[30], v[59]) };
+    println!("new words (median, worst): {:?}; a cursor and the view: {:?}", worst(|a| a.0), worst(|a| a.1));
+
+    let show = |d: &mut Desk, cloud| {
+        let t = Instant::now();
+        let _ = d.app.update(Message::Profile(crate::app::profile::Msg::Show(cloud)));
+        drop(d.app.view());
+        t.elapsed()
+    };
+    show(&mut d, false);
+    for i in 0..10 {
+        let id = d.app.store.create_board(&format!("Board {i}"), kanban_core::presets::Preset::Simple).unwrap();
+        let column = d.app.store.load_board(&id).unwrap().board.columns[0].id.clone();
+        for c in 0..60 {
+            d.app.store.execute(&id, Op::AddCard { column_id: column.clone(), index: 0, card: kanban_core::model::Card::new(&format!("Card {c}"), jiff::Timestamp::now()) }).unwrap();
+        }
+    }
+    show(&mut d, true);
+    let times: Vec<_> = (0..10).map(|i| show(&mut d, i % 2 == 1)).collect();
+    println!("switching, to 10 boards of 60 cards and back: {times:?}");
+}
