@@ -2,7 +2,7 @@
 
 `puffling-server` keeps your team's shared boards and passes everyone's changes on. One server is for one team. You can run it on a rented server or on a computer of your own, and move it later.
 
-> **Not ready yet:** Puffling itself can't connect to a server until a later version.
+> **New:** this works, but hasn't been tried with a whole team on a rented server yet. Shared boards can't hold files, and an AI can't reach them yet.
 
 **You need**
 

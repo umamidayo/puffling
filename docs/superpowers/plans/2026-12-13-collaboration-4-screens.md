@@ -13,7 +13,7 @@
 | 5. Files, and AI access in Cloud | No plan yet |
 | 6. Trial with the team on a real host | No plan yet |
 
-Everything is on the local branch `redesign`. It isn't merged into `main` and isn't pushed; both need the owner's yes.
+Everything is merged into `main`.
 
 **Goal:** Everything a team needs can be done by clicking: switch to Cloud, join, invite, give cards to people, answer messages, and see who's here and where they type.
 

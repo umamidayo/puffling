@@ -7,7 +7,7 @@ Tell us what you did, what happened, and which version you have. Only the newest
 ## How Puffling keeps things safe
 
 - It runs as a normal app, without administrator rights.
-- Boards are plain files on your computer. There is no server and no account.
-- An AI app can only connect by starting Puffling on your computer. Puffling never listens on the network.
+- Boards are plain files on your computer. Only if you join a team does Puffling connect to a server: the one your team runs. Whoever runs it can read the team's boards, but not your own.
+- An AI app can only connect by starting Puffling on your computer. The app never listens on the network; only the separate team server does.
 - You choose what an AI may do: read only, edit but never delete (the default), or full access. Hidden boards stay hidden from it.
 - Files you add to boards and docs are checked and copied in under safe names.
