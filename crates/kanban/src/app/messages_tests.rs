@@ -103,6 +103,18 @@ fn a_message_goes_once_it_is_dealt_with() {
 }
 
 #[test]
+fn versions_dealt_with_elsewhere_close() {
+    let mut d = four();
+    let id = d.app.said().iter().find(|s| s.page.is_some()).unwrap().notice.id.clone();
+    let _ = d.app.update(Message::Messages(Msg::Both(id.clone())));
+    d.app.read_messages();
+    assert!(matches!(d.app.modal, Modal::Versions(_)));
+    d.app.store.settle(&id, Settle::Both).unwrap();
+    d.app.read_messages();
+    assert!(matches!(d.app.modal, Modal::None));
+}
+
+#[test]
 fn the_last_one_closes_the_list() {
     let mut d = four();
     toggle(&mut d);

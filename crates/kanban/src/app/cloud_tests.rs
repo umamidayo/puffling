@@ -463,10 +463,12 @@ fn someone_gives_me_a_card() {
 fn faces_are_on_the_card() {
     let mut d = desk();
     let _ = d.app.update(Message::SetLayout(kanban_core::model::Layout { card_height: kanban_core::model::CardHeight::Compact, ..Default::default() }));
-    let faces = |d: &Desk| ui(&d.app).find(iced_test::selector::id("card-people")).is_ok();
-    assert!(!faces(&d));
+    let faces = |d: &Desk| ui(&d.app).find(iced_test::selector::id("card-people")).ok().map(|f| f.bounds().width);
+    assert_eq!(faces(&d), None);
+    d.app.run_op(given("a", &["robin"])).unwrap();
+    let one = faces(&d).unwrap();
     d.app.run_op(given("a", &["robin", "sam"])).unwrap();
-    assert!(faces(&d));
+    assert!(faces(&d).unwrap() > one * 1.5, "the second one isn't cut off");
 }
 
 #[test]

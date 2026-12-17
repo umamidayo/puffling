@@ -64,5 +64,7 @@ pub fn face<'a, M: 'a>(w: &Who, across: f32) -> Element<'a, M> {
 pub fn faces<'a, M: 'a>(list: &[Who], across: f32) -> Element<'a, M> {
     let rim = |w: &Who| container(face(w, across - 2.0)).padding(1).style(dot(tok().card));
     let each = list.iter().enumerate().map(|(i, w)| row![Space::new().width(across * 0.75 * i as f32), rim(w)].into());
-    stack(each).into()
+    // A stack is as wide as its first part.
+    let wide = Space::new().width(across * (1.0 + 0.75 * list.len().saturating_sub(1) as f32)).height(across);
+    stack(std::iter::once(wide.into()).chain(each)).into()
 }

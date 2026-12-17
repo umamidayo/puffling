@@ -158,9 +158,6 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
         vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
-        let s = tree.state.downcast_mut::<State>();
-        s.now = Instant::now();
-        self.settle_flags(s, s.now);
         tree.diff_children(std::slice::from_ref(&self.content));
     }
     fn size(&self) -> Size<Length> {
@@ -168,7 +165,10 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
     }
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         let node = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        // Here and not in `diff`, which a new block never gets.
         let s = tree.state.downcast_mut::<State>();
+        s.now = Instant::now();
+        self.settle_flags(s, s.now);
         s.places = self.places(s, node.size().width);
         node
     }
@@ -233,12 +233,10 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
                         if shown > 0.0 {
                             let (pad, high, dots) = (ts(7.0), ts(19.0), if *typing { ts(21.0) } else { 0.0 });
                             let wide = wide + pad * 2.0 + dots;
-                            let above = at.y - high >= viewport.y;
-                            let y = if above { at.y - high + 1.0 } else { at.y + line - 1.0 };
-                            let x = (at.x - 1.0).min(viewport.x + viewport.width - wide).max(viewport.x);
-                            let (r, sharp) = (ts(9.0), if x < at.x - 2.0 { ts(9.0) } else { 0.0 });
-                            let radius = iced::border::Radius { top_left: if above { r } else { sharp }, top_right: r, bottom_right: r, bottom_left: if above { sharp } else { r } };
-                            let flag = Rectangle::new(Point::new(x, y), Size::new(wide, high));
+                            let (flag, side) = flag_at(at, line, Size::new(wide, high), viewport);
+                            let (x, r) = (flag.x, ts(9.0));
+                            let sharp = if x < at.x - 2.0 { r } else { 0.0 };
+                            let radius = iced::border::Radius { top_left: if side == Side::Below { sharp } else { r }, top_right: r, bottom_right: r, bottom_left: if side == Side::Above { sharp } else { r } };
                             p.quad(flag, Border { radius, ..Border::default() }, Shadow::default(), alpha(*color, shown).into());
                             let ink = alpha(on(*color), shown);
                             p.label(name, Point::new(x + pad, flag.center_y()), ts(FLAG), SEMIBOLD, ink, iced::widget::text::Alignment::Left);
@@ -260,6 +258,26 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum Side {
+    Above,
+    Below,
+    Beside,
+}
+
+/// Where a name goes so that all of it is in `view`: beside the cursor if there's only room for one line, as in short code.
+fn flag_at(at: Point, line: f32, size: Size, view: &Rectangle) -> (Rectangle, Side) {
+    let (y, side) = if at.y - size.height >= view.y {
+        (at.y - size.height + 1.0, Side::Above)
+    } else if at.y + line + size.height - 1.0 <= view.y + view.height {
+        (at.y + line - 1.0, Side::Below)
+    } else {
+        (at.y + (line - size.height) / 2.0, Side::Beside)
+    };
+    let x = if side == Side::Beside { at.x + 6.0 } else { at.x - 1.0 };
+    (Rectangle::new(Point::new(x.min(view.x + view.width - size.width).max(view.x), y), size), side)
 }
 
 /// How high a dot is, 0 to 1, after `t` seconds of hopping.
@@ -292,7 +310,22 @@ mod tests {
         let renderer = iced_test::futures::futures::executor::block_on(<Renderer as iced::advanced::renderer::Headless>::new(body, 14.0.into(), None)).unwrap();
         let limits = layout::Limits::new(Size::ZERO, Size::new(300.0, 1000.0));
         let node = c.layout(&mut tree, &renderer, &limits);
-        (std::mem::take(&mut tree.state.downcast_mut::<State>().places), node.size().height)
+        let s = tree.state.downcast_mut::<State>();
+        assert_eq!(s.flags.len(), c.marks.iter().filter(|m| matches!(m, Mark::Caret { .. })).count(), "a new block has its names too");
+        (std::mem::take(&mut s.places), node.size().height)
+    }
+
+    #[test]
+    fn a_name_is_never_cut_off() {
+        let size = Size::new(60.0, 19.0);
+        let view = |h: f32| Rectangle::new(Point::new(10.0, 100.0), Size::new(300.0, h));
+        for (y, high, side) in [(140.0, 200.0, Side::Above), (102.0, 200.0, Side::Below), (102.0, 26.0, Side::Beside)] {
+            for x in [10.0, 150.0, 309.0] {
+                let (flag, s) = flag_at(Point::new(x, y), 18.0, size, &view(high));
+                assert_eq!(s, side);
+                assert!(flag.is_within(&view(high)), "{flag:?} at {x}, {y}");
+            }
+        }
     }
 
     fn caret(p: &Place) -> Point {

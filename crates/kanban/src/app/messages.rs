@@ -152,6 +152,11 @@ impl App {
                 s.page = store.page_called(board, id).ok().flatten();
             }
         }
+        if let Modal::Versions(v) = &self.modal
+            && !self.said().iter().any(|s| s.notice.id == v.notice)
+        {
+            self.shut();
+        }
         if self.said().is_empty() && self.menu_open(&MenuId::Messages) {
             self.menu = None;
         }

@@ -172,3 +172,81 @@ fn new_words_shine_in_their_writers_color() {
     assert_eq!(d.app.docs.open.as_ref().unwrap().page.blocks[1].text, "MINE");
     assert_eq!(shining(&d), []);
 }
+
+/// Pictures of what a team sees, in `FIT_DIR`.
+#[test]
+#[ignore = "writes pictures for a person to look at"]
+fn team_pictures() {
+    use kanban_core::model::Card;
+    let dir = std::path::PathBuf::from(std::env::var_os("FIT_DIR").expect("set FIT_DIR"));
+    let mut d = desk();
+    let named = |id: &str, title: &str| Op::UpdateCard { card_id: id.into(), patch: kanban_core::ops::CardPatch { title: Some(title.into()), people: Some(vec!["sam".into(), "robin".into()]), ..Default::default() } };
+    let add = |id: &str, t: &str| Op::AddCard { column_id: "todo".into(), index: 0, card: Card { id: id.into(), ..Card::new(t, jiff::Timestamp::now()) } };
+    for op in [named("a", "Pick a host"), named("b", "Write the guide"), add("x", "Feed the birds"), add("y", "Book the room")] {
+        d.sam(op);
+    }
+    let page = "# The plan\n\nThe server puts everyone's changes in order. Each computer keeps a **full copy**, so a click never waits, and what you do offline is sent later.\n\nPeople join with a link that works once.\n\n> [!tip] Good to know\n> Nothing is lost when two people write at once.\n\n```powershell\nGet-Date\n```\n";
+    d.sam(Op::WriteDoc { title: "Guide".into(), text: Some(page.into()) });
+    d.see();
+    d.app.prefs.animations = false;
+    d.app.anims.enabled = false;
+    d.app.apply_look();
+    d.app.size = iced::Size::new(1100.0, 700.0);
+    let shot = |app: &mut App, name: &str| {
+        app.toasts.items.clear();
+        let mut ui = ui(app);
+        for _ in 0..4 {
+            let _ = ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(Instant::now()))]);
+        }
+        assert!(ui.snapshot(&crate::theme::app_theme()).unwrap().matches_image(dir.join(format!("{name}.png"))).unwrap());
+    };
+    sam_is(&mut d, On::Card { id: "a".into() });
+    shot(&mut d.app, "board");
+    let _ = d.app.update(Message::Menu(MenuMsg::Toggle(MenuId::Here)));
+    shot(&mut d.app, "here");
+    d.app.menu = None;
+    let id = guide(&mut d);
+    let at = |block, before: &str, typing| On::Page { id: id.clone(), caret: Some(Caret { typing, ..caret(block, before) }) };
+    let text = d.app.docs.open.as_ref().unwrap().page.blocks[1].text.clone();
+    for (name, on) in [("typing", at(1, &text[..90], true)), ("resting", at(1, &text, false)), ("first", at(0, "The p", true)), ("callout", at(3, "Nothing is", true)), ("code", at(4, "Get-D", true))] {
+        sam_is(&mut d, on);
+        shot(&mut d.app, name);
+    }
+    doc(&mut d, D::List(true));
+    shot(&mut d.app, "pages");
+    doc(&mut d, D::List(false));
+    d.app.prefs.animations = true;
+    d.app.apply_look();
+    d.sam(Op::WriteDoc { title: "Guide".into(), text: Some(page.replace("full copy", "whole copy").replace("works once", "works once, for seven days")) });
+    d.see();
+    shot(&mut d.app, "shine");
+    d.app.prefs.animations = false;
+    d.app.apply_look();
+    // Messages, with one of each kind.
+    let _ = d.app.update(Message::Tab(BoardTab::Board));
+    let write = |t: &str| Op::WriteDoc { title: "Plan".into(), text: Some(t.into()) };
+    let of = |id: &str, t: &str| Op::UpdateCard { card_id: id.into(), patch: kanban_core::ops::CardPatch { title: Some(t.into()), ..Default::default() } };
+    for (mine, theirs) in [(write("Plant it in May, when it's warm.\n"), write("Plant it in October, when it's warm.\n")), (of("b", "Finish the guide"), of("b", "Write the whole guide")), (of("x", "Feed all birds"), Op::RemoveCard { card_id: "x".into() })] {
+        d.app.store.execute("b", mine).unwrap();
+        d.sam(theirs);
+        d.send();
+    }
+    d.sam(Op::UpdateCard { card_id: "y".into(), patch: kanban_core::ops::CardPatch { people: Some(vec!["robin".into()]), ..Default::default() } });
+    d.see();
+    shot(&mut d.app, "number");
+    let _ = d.app.update(Message::Menu(MenuMsg::Toggle(MenuId::Messages)));
+    shot(&mut d.app, "messages");
+    let clash = d.app.said().iter().find(|s| matches!(s.notice.what, kanban_core::cloud::What::Clash { .. })).unwrap().notice.id.clone();
+    let _ = d.app.update(Message::Messages(crate::app::messages::Msg::Both(clash)));
+    shot(&mut d.app, "versions");
+    d.app.modal = Modal::None;
+    let _ = d.app.update(Message::Cloud(Say::State(crate::cloud::line::State::Waiting { until: Instant::now().into() })));
+    let _ = d.app.run_op(of("a", "Pick the host"));
+    let _ = d.app.update(Message::Menu(MenuMsg::Toggle(MenuId::Waits)));
+    shot(&mut d.app, "waits");
+    d.app.menu = None;
+    let _ = crate::app::team::tests::online(&mut d.app);
+    crate::app::team::tests::make_owner(&mut d.app, "robin");
+    let _ = d.app.update(Message::Team(crate::app::team::Msg::Open));
+    shot(&mut d.app, "team");
+}
