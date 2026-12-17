@@ -173,6 +173,21 @@ fn new_words_shine_in_their_writers_color() {
     assert_eq!(shining(&d), []);
 }
 
+#[test]
+fn a_lost_connection_stops_typing() {
+    let mut d = desk();
+    let id = guide(&mut d);
+    let typing = On::Page { id, caret: Some(Caret { typing: true, ..caret(0, "o") }) };
+    sam_is(&mut d, typing.clone());
+    assert!(d.app.here.others_type());
+    let later = Instant::now() + STILL;
+    let _ = d.app.update(Message::Tick(later));
+    assert!(!d.app.here.others_type() && d.app.others().count() == 1);
+    // Somebody else moving says theirs again, too.
+    sam_is(&mut d, typing);
+    assert!(!d.app.here.others_type());
+}
+
 /// Pictures of what a team sees, in `FIT_DIR`.
 #[test]
 #[ignore = "writes pictures for a person to look at"]

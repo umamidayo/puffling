@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 pub enum UndoTarget {
     Board { board_id: String, entry_id: String },
     Root(String),
+    /// A choice between two versions.
+    Choice(Box<kanban_core::cloud::Notice>),
 }
 
 #[derive(Debug, Clone)]

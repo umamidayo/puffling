@@ -133,6 +133,9 @@ impl Desk {
         let _ = self.app.update(Message::Tick(Instant::now() + Duration::from_millis(600)));
     }
     /// What the server has.
+    pub fn session_hears(&mut self, m: FromServer) {
+        self.session.hear(vec![m]).unwrap();
+    }
     pub fn page(&self, title: &str) -> &str {
         &self.server.space.shelf.pages[title]
     }
@@ -669,6 +672,15 @@ fn losing_the_team_shows_the_local_boards() {
 }
 
 #[test]
+fn a_new_cards_title_is_kept_too() {
+    let mut d = desk();
+    let _ = d.app.update(Message::StartEdit(crate::app::Editing::NewCard { column_id: "todo".into(), value: "Buy seeds".into(), lane: None }));
+    let aside = d.app.cloud.as_ref().unwrap().aside.clone();
+    let _ = d.app.update(Message::Cloud(Say::Gone(None)));
+    assert_eq!(std::fs::read_to_string(aside.join("New card.md")).unwrap(), "Buy seeds");
+}
+
+#[test]
 fn a_board_deleted_under_typing_leaves_the_typing() {
     let mut d = desk();
     d.open("Guide");
@@ -816,7 +828,18 @@ fn a_forgotten_computer_asks_for_a_link() {
         assert!(d.app.asks_for_link() && d.app.boards.len() == 1);
         assert_eq!(d.app.join.as_ref().unwrap().name, "Robin");
     }
-    assert!(App::start(None, d.app.prefs_dir.clone()).0.prefs_dir.exists());
+    // The boards stay readable, and it isn't asked again at every try.
+    d.app.select_board("b".into());
+    let _ = d.app.update(Message::Cloud(Say::State(State::Stopped(Stopped::UnknownKey))));
+    assert!(!d.app.asks_for_link() && ui(&d.app).find("a").is_ok());
+    let _ = d.app.update(Message::Menu(crate::app::menus::Msg::Toggle(crate::app::menus::MenuId::Waits)));
+    let mut window = ui(&d.app);
+    window.click("Use a new link").unwrap();
+    let all: Vec<_> = window.into_messages().collect();
+    all.into_iter().for_each(|m| drop(d.app.update(m)));
+    assert!(d.app.asks_for_link());
+    d.app.save_prefs();
+    assert!(App::start(None, d.app.prefs_dir.clone()).0.asks_for_link());
     let _ = d.app.update(Message::Cloud(Say::State(State::On)));
     assert!(!d.app.asks_for_link());
 }

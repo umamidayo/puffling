@@ -10,7 +10,6 @@ use crate::sync::change::{Change, Named, Stage};
 use crate::sync::referee::{Answer, Numbered, Referee};
 use crate::sync::space::Space;
 use crate::sync::wire::{FromServer, Person, ToServer};
-use std::path::Path;
 use tempfile::TempDir;
 
 type Records = HashMap<String, (String, Option<Answer>)>;
@@ -177,6 +176,23 @@ fn many_changes_are_loaded_again() {
         assert_eq!(l.last.as_ref(), Some(&news[249].entry.id));
     }).unwrap();
     d.files_fit();
+}
+
+#[test]
+fn one_program_reads_a_board_once() {
+    let mut d = desk();
+    let cloud = || Cloud { loaded: shared(&d.dir.path().join("cloud")), ..Cloud::new(d.dir.path().join("cloud"), d.dir.path().join("aside")) };
+    let (window, line) = (cloud(), cloud());
+    let first = window.activity(&d.board).unwrap().len();
+    let heard = d.folder().join("sync/heard.jsonl");
+    let n = d.sam(title("from Sam"));
+    line.edit(&d.board, "robin", |l| Ok(l.hear(&[n]).unwrap())).unwrap();
+    // Not read from here again, or it would miss something.
+    std::fs::write(&heard, "").unwrap();
+    assert_eq!(window.activity(&d.board).unwrap().len(), first + 1);
+    // Nobody uses it any more: it's read afresh.
+    drop((window, line));
+    assert_eq!(shared(&d.dir.path().join("cloud")).lock().unwrap().len(), 0);
 }
 
 #[test]
@@ -471,6 +487,46 @@ fn bringing_back_keeps_my_change() {
         assert!(log.iter().rev().take(theirs.len() + 1).all(|e| e.who.as_deref() == Some("robin")));
         d.both_same();
     }
+}
+
+#[test]
+fn bringing_back_says_what_it_replaces() {
+    let mut d = desk();
+    d.store.execute(&d.board, title("mine")).unwrap();
+    for op in [title("Sam's"), Op::RemoveCard { card_id: "a".into() }] {
+        let n = d.sam(op);
+        d.hear(&[n]);
+    }
+    d.asks();
+    d.store.settle(&d.only().id, Settle::BringBack).unwrap();
+    let n = d.only();
+    assert!(matches!(&n.what, What::Replaced { replaced, .. } if replaced.value.title.as_deref() == Some("Sam's")), "{n:?}");
+    d.store.settle(&n.id, Settle::Theirs).unwrap();
+    assert_eq!(d.store.load_board(&d.board).unwrap().board.columns[0].cards[0].title, "Sam's");
+    d.both_same();
+}
+
+#[test]
+fn a_message_can_be_put_back() {
+    let mut d = desk();
+    d.store.execute(&d.board, write("Guide", "one\n\nMINE\n\nthree\n")).unwrap();
+    let n = d.sam(write("Guide", "one\n\nSAM\n\nthree\n"));
+    d.hear(&[n]);
+    d.asks();
+    let n = d.only();
+    d.store.settle(&n.id, Settle::Theirs).unwrap();
+    d.store.ask_again(&n).unwrap();
+    assert_eq!(d.only(), n);
+    d.store.settle(&n.id, Settle::Mine).unwrap();
+    assert_eq!(d.page("Guide"), "one\n\nMINE\n\nthree\n");
+}
+
+#[test]
+fn places_with_odd_boards_are_dropped() {
+    let d = desk();
+    let here = |board: &str| FromServer::Here { computer: "c".into(), person: "sam".into(), spot: Some(crate::sync::wire::Spot { board: board.into(), on: crate::sync::wire::On::Board }) };
+    let heard = session(&d).hear(vec![here("../x"), here(&d.board)]).unwrap();
+    assert_eq!(heard.places.len(), 1);
 }
 
 #[test]

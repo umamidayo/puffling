@@ -239,7 +239,7 @@ impl Session {
                 }
                 FromServer::UnknownBoard { board } if is_safe(&board) => self.unknown(&board)?,
                 FromServer::Reply { number, said } => out.replies.push((number, said)),
-                FromServer::Here { computer, person, spot } => out.places.push((computer, person, spot)),
+                FromServer::Here { computer, person, spot } if spot.as_ref().is_none_or(|s| is_safe(&s.board)) => out.places.push((computer, person, spot)),
                 FromServer::Ready => {
                     self.after_join()?;
                     self.ready = true;

@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Someone types until so long after their last key.
 const TYPES: Duration = Duration::from_secs(2);
+/// Someone whose cursor stays in its place for so long isn't typing: their connection is gone.
+const STILL: Duration = Duration::from_secs(5);
 /// So many faces at the top; the rest is a number.
 const FACES: usize = 4;
 /// A cursor isn't looked for further away than so many blocks.
@@ -38,6 +40,14 @@ pub struct Other {
     pub spot: Spot,
     /// The name of the page they're in.
     pub page: Option<String>,
+    since: Instant,
+    still: bool,
+}
+
+impl Other {
+    fn types(&self) -> bool {
+        !self.still && matches!(self.spot.on, On::Page { caret: Some(Caret { typing: true, .. }), .. })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +65,10 @@ impl Here {
     }
     pub fn tick(&mut self, now: Instant) {
         self.typed = self.typed.filter(|t| now.saturating_duration_since(*t) < TYPES);
+        self.others.iter_mut().for_each(|o| o.still = now.saturating_duration_since(o.since) >= STILL);
+    }
+    pub fn others_type(&self) -> bool {
+        self.others.iter().any(Other::types)
     }
     /// A new connection hasn't heard anything.
     pub fn untold(&mut self) {
@@ -118,7 +132,12 @@ impl App {
 
     pub(super) fn they_are(&mut self, all: Vec<(String, Spot)>) {
         let me = self.account.as_ref().map(|a| a.me.as_str());
-        self.here.others = all.into_iter().filter(|p| Some(p.0.as_str()) != me).map(|(person, spot)| Other { person, spot, page: None }).collect();
+        let old = std::mem::take(&mut self.here.others);
+        let other = |(person, spot)| {
+            let (since, still) = old.iter().find(|o| o.person == person && o.spot == spot).map_or((Instant::now(), false), |o| (o.since, o.still));
+            Other { person, spot, page: None, since, still }
+        };
+        self.here.others = all.into_iter().filter(|p| Some(p.0.as_str()) != me).map(other).collect();
         self.name_places();
         if self.others().next().is_none() && self.menu_open(&MenuId::Here) {
             self.menu = None;
@@ -155,7 +174,7 @@ impl App {
             return format!("Looking at {}", name.unwrap_or_else(|| "another board".into()));
         }
         match (&o.spot.on, &o.page) {
-            (On::Page { caret: Some(Caret { typing: true, .. }), .. }, Some(page)) => format!("Typing in {page}"),
+            (On::Page { .. }, Some(page)) if o.types() => format!("Typing in {page}"),
             (On::Page { .. }, Some(page)) => format!("Reading {page}"),
             (On::Card { id }, _) if let Some(c) = self.card(id) => format!("Has “{}” open", c.title),
             _ => "Looking at the board".into(),
@@ -234,7 +253,7 @@ impl App {
                 && e.id.as_ref() == Some(id)
                 && let Some((i, at)) = find(c, &e.page.blocks)
             {
-                all.entry(i).or_default().push(Mark::Caret { at, name: who.name, color: who.color, typing: c.typing });
+                all.entry(i).or_default().push(Mark::Caret { at, name: who.name, color: who.color, typing: o.types() });
             }
         }
         all

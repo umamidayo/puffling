@@ -144,6 +144,10 @@ impl Store {
     pub fn settle(&self, notice: &str, how: Settle) -> Result<(), StoreError> {
         self.cloud.as_ref().map_or(Ok(()), |c| c.settle(notice, how, &self.write_id))
     }
+    /// Puts a message back that was dealt with.
+    pub fn ask_again(&self, notice: &Notice) -> Result<(), StoreError> {
+        self.cloud.as_ref().map_or(Ok(()), |c| c.note(notice))
+    }
     /// Changes the server hasn't taken yet, oldest first.
     pub fn waiting(&self) -> Result<Vec<Waits>, StoreError> {
         self.cloud.as_ref().map_or(Ok(Vec::new()), |c| c.waiting())

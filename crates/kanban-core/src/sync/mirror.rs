@@ -1,6 +1,6 @@
 //! The app's side: the board as the server has it, and one's own changes that wait for its answer.
 use super::change::{Change, Named, Shelved, Stage, neighbours};
-use super::fit::{Refusal, Thing, Undone};
+use super::fit::{Refusal, Replaced, Thing, Undone};
 use super::referee::{Answer, Numbered};
 use super::space::Space;
 use super::text::Clash;
@@ -127,6 +127,11 @@ impl Mirror {
         self.pending.extend(new);
         self.log = log;
         result
+    }
+
+    /// Others' single values that `old` replaces and its maker hadn't seen.
+    pub fn replaces(&self, old: &Change) -> Vec<Replaced> {
+        self.shown.fit(old, &self.who, None).map_or_else(|_| Vec::new(), |f| f.replaced)
     }
 
     /// Makes a change again that was refused, to the board as it is now.

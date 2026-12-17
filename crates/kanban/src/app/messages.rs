@@ -180,7 +180,8 @@ impl App {
         if !self.leave_doc() {
             return;
         }
-        let Some(clash) = self.said().iter().find(|s| s.notice.id == id).map(|s| matches!(s.notice.what, What::Clash { .. })) else { return };
+        let Some(s) = self.said().iter().find(|s| s.notice.id == id) else { return };
+        let (notice, theirs, clash) = (s.notice.clone(), self.whose(s), matches!(s.notice.what, What::Clash { .. }));
         if let Err(e) = self.store.settle(id, how) {
             self.error(e);
             return;
@@ -194,6 +195,12 @@ impl App {
             Settle::BringBack => "It's back, with your change",
             Settle::Mine if clash => "Your version is there now",
             Settle::Both => "Both are there now",
+            Settle::Theirs if clash => {
+                // One's own words are only in the message.
+                let said = if theirs == "theirs" { "Theirs stays".into() } else { format!("{theirs} stays") };
+                self.toasts.push(said, Some(super::UndoTarget::Choice(Box::new(notice))), false, std::time::Instant::now());
+                return;
+            }
             _ => return,
         };
         self.toasts.push(done.into(), None, false, std::time::Instant::now());
@@ -281,8 +288,13 @@ impl App {
     }
 }
 
-pub(super) fn waits_groups() -> Vec<Group> {
-    vec![Group { title: "", strips: vec![Strip::new("Try now", Badge::new("refresh-cw", tok().accent), menus::pick(msg(Msg::TryNow)))] }]
+pub(super) fn waits_groups(app: &App) -> Vec<Group> {
+    let strip = if app.forgotten() {
+        Strip::new("Use a new link", Badge::new("log-in", tok().accent), menus::pick(Message::Profile(super::profile::Msg::NewLink)))
+    } else {
+        Strip::new("Try now", Badge::new("refresh-cw", tok().accent), menus::pick(msg(Msg::TryNow)))
+    };
+    vec![Group { title: "", strips: vec![strip] }]
 }
 
 /// How many words of `a` and `b` are the same at the start and at the end.

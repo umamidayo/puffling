@@ -59,12 +59,16 @@ impl Account {
 
 impl Cloud {
     pub fn tell(&self, board: Option<&str>, what: What) -> Result<(), StoreError> {
-        let notice = Notice { id: new_id(), at: Timestamp::now(), board: board.map(String::from), what };
+        self.note(&Notice { id: new_id(), at: Timestamp::now(), board: board.map(String::from), what })
+    }
+
+    /// Also puts one back that was dealt with.
+    pub fn note(&self, notice: &Notice) -> Result<(), StoreError> {
         let _lock = Lock::acquire(&self.dir.join("notices.lock"))?;
         // Mends a line that was cut off, which would spoil this one.
         lines::<serde::de::IgnoredAny>(&self.dir.join(NOTICES))?;
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(NOTICES)).map_err(io)?;
-        file.write_all(&to_lines([&notice])?).map_err(io)
+        file.write_all(&to_lines([notice])?).map_err(io)
     }
 
     pub fn notices(&self) -> Result<Vec<Notice>, StoreError> {

@@ -103,6 +103,33 @@ fn a_message_goes_once_it_is_dealt_with() {
 }
 
 #[test]
+fn choosing_theirs_can_be_undone() {
+    let mut d = four();
+    let id = d.app.said().iter().find(|s| s.page.is_some()).unwrap().notice.id.clone();
+    d.toasts();
+    let _ = d.app.update(Message::Messages(Msg::Both(id.clone())));
+    let _ = d.app.update(Message::Messages(Msg::Settle(id.clone(), Settle::Theirs)));
+    let t = d.app.toasts.items.last().unwrap().clone();
+    assert_eq!((t.text.as_str(), d.app.said().len()), ("Sam's stays", 3));
+    let _ = d.app.update(Message::UndoToast(t.id));
+    assert!(matches!(&d.app.modal, Modal::Versions(v) if v.notice == id) && d.app.said().len() == 4);
+    let _ = d.app.update(Message::Messages(Msg::Settle(id, Settle::Mine)));
+    d.send();
+    assert_eq!(d.page("Guide"), "one\n\nMINE\n\nthree\n");
+}
+
+#[test]
+fn messages_are_there_without_a_board() {
+    let mut d = desk();
+    d.session_hears(kanban_core::sync::wire::FromServer::BoardGone { board: "b".into(), by: Some("sam".into()) });
+    d.see();
+    d.app.store.ask_again(&kanban_core::cloud::Notice { id: "n".into(), at: jiff::Timestamp::now(), board: None, what: What::Removed { unsent: None } }).unwrap();
+    let _ = d.app.show_profile(false);
+    let _ = d.app.show_profile(true);
+    assert!(d.app.current.is_none() && d.app.said().iter().any(|s| s.notice.id == "n"));
+}
+
+#[test]
 fn versions_dealt_with_elsewhere_close() {
     let mut d = four();
     let id = d.app.said().iter().find(|s| s.page.is_some()).unwrap().notice.id.clone();

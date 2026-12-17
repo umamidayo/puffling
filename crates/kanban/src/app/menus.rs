@@ -175,7 +175,7 @@ impl App {
             }
             MenuId::Profile => one(self.profile_strips()),
             MenuId::Messages => self.message_groups(),
-            MenuId::Waits => super::messages::waits_groups(),
+            MenuId::Waits => super::messages::waits_groups(self),
             MenuId::Here => self.here_groups(),
             MenuId::Detail(d) => one(self.detail_strips(*d)),
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),

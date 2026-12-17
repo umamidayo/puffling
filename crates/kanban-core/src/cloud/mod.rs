@@ -25,8 +25,8 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 pub use files::free_file;
 pub use session::{End, Heard, Session, address};
 pub use settle::{Settle, Waits};
@@ -69,11 +69,27 @@ impl Stopped {
     }
 }
 
+type InMemory = Mutex<HashMap<String, Loaded>>;
+
+/// What a folder's boards are in memory, shared by all of this program that use it. Otherwise each would read the
+/// whole history again after every change that another one made.
+fn shared(dir: &Path) -> Arc<InMemory> {
+    static ALL: Mutex<Vec<(PathBuf, Weak<InMemory>)>> = Mutex::new(Vec::new());
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(_, m)| m.strong_count() > 0);
+    if let Some(m) = all.iter().find(|(d, _)| d == dir).and_then(|(_, m)| m.upgrade()) {
+        return m;
+    }
+    let m = Arc::default();
+    all.push((dir.into(), Arc::downgrade(&m)));
+    m
+}
+
 pub(crate) struct Cloud {
     dir: PathBuf,
     aside: PathBuf,
     /// shortcut: holds every board that was used, with its pages and history; let go of the oldest once that's too much.
-    loaded: Mutex<HashMap<String, Loaded>>,
+    loaded: Arc<InMemory>,
     /// For tests: how many more writes there are before the program "stops".
     #[cfg(test)]
     pub stop: std::sync::atomic::AtomicIsize,
@@ -97,10 +113,12 @@ fn has_files(op: &Op) -> bool {
 
 impl Cloud {
     pub fn new(dir: PathBuf, aside: PathBuf) -> Cloud {
+        // In this crate's tests, two of them stand for two programs.
+        let loaded = if cfg!(test) { Arc::default() } else { shared(&dir) };
         Cloud {
             dir,
             aside,
-            loaded: Mutex::default(),
+            loaded,
             #[cfg(test)]
             stop: std::sync::atomic::AtomicIsize::new(isize::MAX),
         }

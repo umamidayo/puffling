@@ -353,6 +353,7 @@ impl App {
         if Prefs::load(&prefs_dir).cloud && cloud::Place::of(&prefs_dir).is_some() {
             let (mut app, task) = App::open(crate::paths::cloud_dir(&prefs_dir), prefs_dir);
             app.settle_join();
+            app.read_messages();
             return (app, task);
         }
         let (dir, missing) = crate::paths::resolve_data_dir(env, &prefs_dir);
@@ -430,6 +431,7 @@ impl App {
         (app.edits, app.typings, app.activity_open) = (self.edits, self.typings, self.activity_open);
         app.settle_panels(true);
         *self = app;
+        self.read_messages();
         self.check_due(jiff::ZonedDateTime::now().datetime());
     }
 
@@ -565,6 +567,10 @@ impl App {
     fn select_board(&mut self, id: String) {
         if !self.leave_doc() {
             return;
+        }
+        // Boards stay readable while a new link is needed.
+        if self.forgotten() {
+            self.join = None;
         }
         match self.store.load_board_checked(&id) {
             Ok((ctx, from_backup)) => {
@@ -1756,6 +1762,15 @@ impl App {
             Message::UndoToast(id) => match self.toasts.take(id).and_then(|t| t.undo) {
                 Some(UndoTarget::Board { board_id, entry_id }) => self.undo_entry(board_id, entry_id),
                 Some(UndoTarget::Root(entry_id)) => self.undo_root(&entry_id),
+                Some(UndoTarget::Choice(n)) => {
+                    if let Err(e) = self.store.ask_again(&n) {
+                        self.error(e);
+                    }
+                    self.read_messages();
+                    if self.finish_typing() {
+                        return self.messages_msg(messages::Msg::Both(n.id));
+                    }
+                }
                 None => {}
             },
             Message::DismissToast(id) => {
@@ -1949,7 +1964,7 @@ impl App {
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
             _ => None,
         }))];
-        if !self.toasts.items.is_empty() || self.on_its_way() || self.here.typing() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
+        if !self.toasts.items.is_empty() || self.on_its_way() || self.here.typing() || self.here.others_type() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
             subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
         }
         if self.docs.audio.as_ref().is_some_and(|a| !a.paused()) {

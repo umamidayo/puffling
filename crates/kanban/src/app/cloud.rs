@@ -213,10 +213,14 @@ impl App {
                     State::Waiting { .. } => new == State::Connecting,
                     _ => false,
                 };
+                // Asked once, not at every try.
+                let asks = !still && new != place.state;
                 if !still {
                     place.state = new;
                 }
-                self.settle_join();
+                if asks || !self.shows_cloud() {
+                    self.settle_join();
+                }
                 self.read_waits();
             }
             Say::Notices(new) => {
@@ -264,8 +268,12 @@ impl App {
         let Some(aside) = self.cloud.as_ref().map(|c| c.aside.clone()) else { return false };
         let page = self.docs.open.as_ref().filter(|o| o.dirty_at.is_some()).map(|o| (o.title.clone(), markdown::serialize(&o.page)));
         let card = self.sheet().and_then(|s| s.unsaved());
-        let (has_page, has_card) = (page.is_some(), card.is_some());
-        for (name, text) in page.into_iter().chain(card) {
+        let new = match &self.editing {
+            super::Editing::NewCard { value, .. } if !value.trim().is_empty() => Some(("New card".to_string(), value.clone())),
+            _ => None,
+        };
+        let (has_page, has_card, has_new) = (page.is_some(), card.is_some(), new.is_some());
+        for (name, text) in page.into_iter().chain(card).chain(new) {
             if let Err(e) = free_file(&aside, &format!("{name}.md")).and_then(|f| std::fs::write(f, text)) {
                 self.error(e);
                 return false;
@@ -277,7 +285,10 @@ impl App {
         if has_card {
             self.modal = Modal::None;
         }
-        has_page || has_card
+        if has_new {
+            self.editing = super::Editing::None;
+        }
+        has_page || has_card || has_new
     }
 
     /// The open page of a shared board is the same one under any name.

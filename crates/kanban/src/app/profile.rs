@@ -42,6 +42,8 @@ pub enum Msg {
     /// Enter in the first box.
     Next,
     Join,
+    /// Asks for a link again, after a board was looked at.
+    NewLink,
     Joined(Result<(), String>),
 }
 
@@ -85,12 +87,17 @@ impl App {
 
     /// The joining screen is in the board's place.
     pub fn asks_for_link(&self) -> bool {
-        self.in_cloud() && (!self.shows_cloud() || self.cloud.as_ref().is_none_or(|c| c.state == State::Stopped(Stopped::UnknownKey)))
+        self.in_cloud() && (!self.shows_cloud() || self.cloud.is_none() || self.forgotten() && self.join.is_some())
+    }
+
+    /// The server doesn't know this computer any more.
+    pub(super) fn forgotten(&self) -> bool {
+        self.shows_cloud() && self.cloud.as_ref().is_some_and(|c| c.state == State::Stopped(Stopped::UnknownKey))
     }
 
     /// Its boxes are there as long as the screen is.
     pub(super) fn settle_join(&mut self) {
-        if self.join.is_none() && self.asks_for_link() {
+        if self.join.is_none() && (self.asks_for_link() || self.forgotten()) {
             if matches!(self.modal, Modal::Team(_)) {
                 self.shut();
             }
@@ -143,6 +150,11 @@ impl App {
                     line::join(folder, aside, &link, &name, &computer, &keys).await
                 };
                 return Task::perform(joined, |r| msg(Msg::Joined(r)));
+            }
+            (Msg::NewLink, _) => {
+                self.menu = None;
+                self.settle_join();
+                return iced::widget::operation::focus(LINK);
             }
             (Msg::Joined(r), _) => self.joined(r),
             _ => {}

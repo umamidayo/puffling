@@ -229,19 +229,26 @@ impl Cloud {
 
     fn again(&self, board: &str, old: &Change, text: &str, back: bool, write_id: &str) -> Result<(), StoreError> {
         let account = self.may_change()?;
-        let clash = self.edit(board, &account.me, |l| {
+        let say = self.edit(board, &account.me, |l| {
             let refuse = |r: Refusal| no(account.reason(&r));
             if back {
                 l.bring_back(old, write_id).map_err(refuse)?;
             }
             let shown = &l.mirror.shown;
             let (_, card_id) = describe_on(&old.op, &shown.ctx, &shown.shelf);
+            let mut say: Vec<What> = Vec::new();
+            if old.undoes.is_none() {
+                say.extend(l.mirror.replaces(old).into_iter().map(|r| What::Replaced { title: shown.card_title(&r.card).unwrap_or_default(), replaced: Box::new(r) }));
+            }
             let made = l.mirror.again(old, Timestamp::now()).map_err(refuse)?;
             let kind = if old.undoes.is_some() { "undo".into() } else { kind(&old.op) };
             l.lines.insert(made.change.id.clone(), Line { text: text.into(), card_id, kind, write_id: write_id.into() });
-            Ok((!made.clashes.is_empty()).then(|| What::Clash { change: Box::new(made.change), parts: made.clashes }))
+            if !made.clashes.is_empty() {
+                say.push(What::Clash { change: Box::new(made.change), parts: made.clashes });
+            }
+            Ok(say)
         })?;
-        clash.map_or(Ok(()), |c| self.tell(Some(board), c))
+        say.into_iter().try_for_each(|w| self.tell(Some(board), w))
     }
 
     /// Oldest first.
