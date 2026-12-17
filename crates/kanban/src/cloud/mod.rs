@@ -78,9 +78,9 @@ mod tests {
         for _ in 0..50 {
             drop(Network::watch(line.clone()));
         }
-        while orders.try_recv().is_ok() {}
+        while orders.all.try_recv().is_ok() {}
         let network = Network::watch(line);
-        let told = tokio::time::timeout(Duration::from_secs(5), orders.recv()).await;
+        let told = tokio::time::timeout(Duration::from_secs(5), orders.all.recv()).await;
         assert!(matches!(told, Ok(Some(Order::Now))));
         drop(network);
     }

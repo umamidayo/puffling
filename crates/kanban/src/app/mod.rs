@@ -13,6 +13,7 @@ pub mod filter_bar;
 #[cfg(test)]
 mod film;
 pub mod fit;
+pub mod here;
 pub mod menus;
 mod messages;
 pub mod panels;
@@ -147,6 +148,7 @@ pub struct App {
     /// Closing was held up by something unsaved.
     pub close_asked: bool,
     pub toasts: Toasts,
+    pub here: here::Here,
     pub drag: Drag,
     pub anims: Anims,
     pub lift: lift::Lift,
@@ -299,6 +301,7 @@ pub enum Message {
     Profile(profile::Msg),
     Team(team::Msg),
     Messages(messages::Msg),
+    Here(here::Msg),
     Copies(cloud::Msg),
 }
 
@@ -411,7 +414,7 @@ impl App {
         }
         (app.size, app.maximized) = (self.size, self.maximized);
         // The connection goes on, whichever folder shows.
-        (app.cloud, app.join) = (self.cloud.take(), self.join.take());
+        (app.cloud, app.join, app.here) = (self.cloud.take(), self.join.take(), std::mem::take(&mut self.here));
         // An undo belongs to the folder it happened in.
         self.toasts.items.retain(|t| t.undo.is_none());
         std::mem::swap(&mut app.toasts, &mut self.toasts);
@@ -461,6 +464,7 @@ impl App {
             edits: 0,
             close_asked: false,
             toasts: Toasts::default(),
+            here: Default::default(),
             drag: Drag::default(),
             anims: Anims::with_enabled(prefs.animations),
             cursor: Point::ORIGIN,
@@ -713,9 +717,13 @@ impl App {
                 }
             }
         }
-        self.known = log.into_iter().map(|e| e.id).collect();
+        self.known = log.iter().map(|e| e.id.clone()).collect();
+        self.log_undoable = activity_panel::undoable_ids(&log);
+        self.log = log;
         // Pages aren't part of the board, so a page Claude wrote shows up here even when nothing else changed.
         self.refresh_docs();
+        self.name_places();
+        self.sign_washes();
         if differs {
             if let Some(sel) = &self.selected
                 && ctx.board.find_card(sel).is_none()
@@ -1475,6 +1483,8 @@ impl App {
         self.refresh_docs();
         self.sync_sheet();
         self.read_messages();
+        self.name_places();
+        self.sign_washes();
     }
 
     /// Whether the open board's lane `key` is collapsed.
@@ -1636,6 +1646,7 @@ impl App {
         self.name_cards();
         self.docs.follow(Instant::now());
         self.settle_panels(false);
+        self.say_where();
         Task::batch([task, self.load_media(), self.flush_alerts()])
     }
 
@@ -1669,6 +1680,7 @@ impl App {
             Message::Profile(m) => return self.profile_msg(m),
             Message::Team(m) => return self.team_msg(m),
             Message::Messages(m) => return self.messages_msg(m),
+            Message::Here(m) => return self.here_msg(m),
             Message::Copies(m) => return self.copies_msg(m),
             Message::SetLayout(layout) => {
                 self.run_op(Op::SetLayout { layout });
@@ -1753,6 +1765,7 @@ impl App {
             Message::Tick(now) => {
                 self.toasts.expire(now);
                 self.docs_tick(now);
+                self.here.tick(now);
                 if self.on_its_way() {
                     self.read_waits();
                 }
@@ -1936,7 +1949,7 @@ impl App {
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
             _ => None,
         }))];
-        if !self.toasts.items.is_empty() || self.on_its_way() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
+        if !self.toasts.items.is_empty() || self.on_its_way() || self.here.typing() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
             subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
         }
         if self.docs.audio.as_ref().is_some_and(|a| !a.paused()) {

@@ -612,6 +612,10 @@ impl App {
                 };
                 let typed = if let editor::Msg::Edit(i, Action::Edit(Edit::Insert('['))) = &m { Some(*i) } else { None };
                 let asks_link = matches!(m, editor::Msg::LinkAsk(_));
+                let types = matches!(&m, editor::Msg::Edit(_, a) if a.is_edit()) || matches!(m, editor::Msg::Enter(_) | editor::Msg::Backspace(_));
+                if types && self.shows_cloud() {
+                    self.here.key();
+                }
                 if let Some(open) = &mut self.docs.open {
                     let was = open.slash;
                     let focus = open.update(m);

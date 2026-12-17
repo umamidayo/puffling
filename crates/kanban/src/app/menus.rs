@@ -56,6 +56,8 @@ pub enum MenuId {
     Messages,
     /// Changes the server hasn't taken yet.
     Waits,
+    /// Who else is at the boards.
+    Here,
     /// The choices for one of a card's details.
     Detail(Detail),
     QuietFrom,
@@ -174,6 +176,7 @@ impl App {
             MenuId::Profile => one(self.profile_strips()),
             MenuId::Messages => self.message_groups(),
             MenuId::Waits => super::messages::waits_groups(),
+            MenuId::Here => self.here_groups(),
             MenuId::Detail(d) => one(self.detail_strips(*d)),
             MenuId::QuietFrom => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_from, preferences::Msg::QuietFrom(t))).collect()),
             MenuId::QuietTo => one(preferences::half_hours().map(|t| time_strip(t, t == self.prefs.notify.quiet_to, preferences::Msg::QuietTo(t))).collect()),

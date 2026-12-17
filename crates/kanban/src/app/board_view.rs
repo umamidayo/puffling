@@ -775,6 +775,12 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         };
     }
 
+    let here = app.at_card(&card.id);
+    if let Some(w) = &here {
+        body = body.push(text(format!("{} has this open", w.name)).size(ts(11.0)).color(w.color).wrapping(text::Wrapping::None));
+    }
+    let ring = here.map(|w| w.color);
+
     let selected = app.selected.as_deref() == Some(card.id.as_str());
     let seen = app.anims.seen(&card.id, Instant::now());
     let wash = card.color.as_deref().or(ty.map(|e| e.color.as_str())).map(resolve);
@@ -783,6 +789,9 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         let s = theme::card_style(wash, selected, l.hover, lift);
         p.quad(p.bounds, s.border, s.shadow, s.background.unwrap_or(Color::TRANSPARENT.into()));
         p.fill(p.bounds, 14.0, theme::alpha(theme::CLAUDE, 0.34 * seen.wash));
+        if let Some(color) = ring {
+            p.quad(p.bounds, iced::Border { color, width: 2.0, radius: 14.0.into() }, Default::default(), Color::TRANSPARENT.into());
+        }
     })
     .hoverable()
     .zoom(move |_| 1.0 - 0.12 * seen.small)

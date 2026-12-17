@@ -5,11 +5,13 @@ use crate::app::menus::Target;
 use crate::app::{App, Message};
 use crate::code::{self, CodeHl, Lang, lang_for};
 use crate::media;
+use crate::widgets::carets::{Mark, carets};
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, code_box, mix, tok, ts};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack, text, text_editor, text_input};
 use iced::{Border, Color, Element, Fill, Font, Padding, Theme};
 use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Span, Style};
 use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -38,6 +40,17 @@ pub struct Editor {
     pub link: Option<(usize, Range<usize>, String)>,
     /// The block whose `/` menu is open.
     pub slash: Option<usize>,
+    /// What others just wrote.
+    pub washes: Vec<Wash>,
+}
+
+pub struct Wash {
+    /// The block's.
+    pub key: u64,
+    pub range: Range<usize>,
+    pub since: Instant,
+    /// `None` until it's known.
+    pub who: Option<String>,
 }
 
 pub fn block_id(i: usize) -> String {
@@ -74,6 +87,13 @@ fn split_spans(spans: &[Span], at: usize) -> (Vec<Span>, Vec<Span>) {
         }
     }
     (left, right)
+}
+
+/// The part of `new` that `old` didn't have.
+fn changed(old: &str, new: &str) -> Range<usize> {
+    let from: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
+    let tail: usize = old[from..].chars().rev().zip(new[from..].chars().rev()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
+    from..new.len() - tail
 }
 
 /// The focused block and its text.
@@ -133,7 +153,7 @@ impl Editor {
         let (expanded, next_key) = (vec![false; page.blocks.len()], page.blocks.len() as u64);
         Editor {
             title: title.into(), page, contents, expanded, keys: (0..next_key).collect(), next_key, focus: None, dirty_at: None, conflict: None,
-            link: None, slash: None, saved_text: text.into(), id: None, refused: None,
+            link: None, slash: None, saved_text: text.into(), id: None, refused: None, washes: Vec::new(),
         }
     }
 
@@ -190,6 +210,7 @@ impl Editor {
             }
         }
 
+        let taken: HashSet<usize> = now.iter().filter_map(|n| Some(n.1?.0)).collect();
         let moved = now.len() != old.len() || now.iter().enumerate().any(|(i, n)| n.1.is_some_and(|o| o.0 != i));
         let place = |i: usize, same: bool| now.iter().position(|n| n.1 == Some((i, true)) || !same && n.1 == Some((i, false)));
         let (focus, link, slash) = (
@@ -199,9 +220,18 @@ impl Editor {
         );
         let mut contents: Vec<_> = std::mem::take(&mut self.contents).into_iter().map(Some).collect();
         let (expanded, keys) = (std::mem::take(&mut self.expanded), std::mem::take(&mut self.keys));
-        self.page.blocks.clear();
+        let before = std::mem::take(&mut self.page.blocks);
+        let since = Instant::now();
+        self.washes.retain(|w| w.since.elapsed() < crate::widgets::carets::SHINE);
         self.page.crlf = text.contains("\r\n");
-        for (block, was) in now {
+        for (i, (block, was)) in now.into_iter().enumerate() {
+            // What's new in it. A block in the place of another one is taken for the same.
+            let new = match was {
+                Some((_, true)) => None,
+                Some((i, _)) => Some(changed(&before[i].text, &block.text)),
+                None if before.len() > i && !taken.contains(&i) => Some(changed(&before[i].text, &block.text)),
+                None => Some(0..block.text.len()),
+            };
             let content = was.and_then(|(i, _)| contents[i].take());
             self.contents.push(match (was, content) {
                 (Some((_, true)), Some(c)) => c,
@@ -225,6 +255,9 @@ impl Editor {
                 },
                 |(i, _)| keys[i],
             ));
+            if let (Some(range), Some(key)) = (new.filter(|r| !r.is_empty()), self.keys.last()) {
+                self.washes.push(Wash { key: *key, range, since, who: None });
+            }
             self.page.blocks.push(block);
         }
         (self.focus, self.link, self.slash) = (focus, link, slash);
@@ -234,6 +267,10 @@ impl Editor {
             self.dirty_at = dirty;
         }
         moved
+    }
+
+    pub fn block_of(&self, key: u64) -> Option<usize> {
+        self.keys.iter().position(|k| *k == key)
     }
 
     /// Where the typing is, to tell later whether it went on.
@@ -698,20 +735,21 @@ pub fn boxed(t: &Theme) -> container::Style {
     crate::theme::fill(tok().tool, 18.0)(t)
 }
 
-fn edit(e: &Editor, i: usize, size: f32, font: Font) -> Element<'_, Message> {
+fn edit(e: &Editor, i: usize, size: f32, font: Font, marks: Vec<Mark>) -> Element<'_, Message> {
     let b = &e.page.blocks[i];
     let here = b.kind == Kind::Text && (e.focus == Some(i) || e.page.blocks.len() == 1);
-    text_editor(&e.contents[i])
+    let spans = line_spans(&b.text, &spans::with_addresses(&b.text, &b.spans));
+    let editor = text_editor(&e.contents[i])
         .id(block_id(i))
         .placeholder(if here { "Write something, or type / for more" } else { "" })
         .on_action(move |a| emsg(Msg::Edit(i, a)))
-        .highlight_with::<SpanHl>(line_spans(&b.text, &spans::with_addresses(&b.text, &b.spans)), format)
+        .highlight_with::<SpanHl>(spans.clone(), format)
         .font(font)
         .size(ts(size))
         .padding([2, 4])
         .style(plain)
-        .key_binding(move |k| bind(i, k, false))
-        .into()
+        .key_binding(move |k| bind(i, k, false));
+    carets(editor, &b.text, spans, ts(size), font, true, marks)
 }
 
 /// Block keys: Enter, Backspace and Up/Down at the edges work across blocks; Ctrl+B / I / E toggle a
@@ -754,7 +792,7 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
 
 /// Line numbers beside an editor as wide as its longest line, so the scrolling is done around it:
 /// iced draws the caret in the wrong place in an editor that scrolls sideways itself.
-fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize) -> Element<'a, Message> {
+fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize, marks: Vec<Mark>) -> Element<'a, Message> {
     let wide = code::width(&e.page.blocks[i].text) + 24.0;
     let nums = code::width(&lines.to_string()) + 10.0;
     let code = responsive(move |area| {
@@ -769,18 +807,18 @@ fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize) -> Element
             .wrapping(text::Wrapping::None)
             .style(plain)
             .key_binding(move |k| bind(i, k, true));
-        code::scroll(code)
+        code::scroll(carets(code, &e.page.blocks[i].text, Vec::new(), ts(code::SIZE), MONO, false, marks.clone()))
     });
     row![container(code::numbers(lines)).width(nums), code.height(iced::Shrink)].into()
 }
 
-fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Element<'a, Message> {
+fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block, marks: Vec<Mark>) -> Element<'a, Message> {
     let body = Font::with_name("Segoe UI");
     match &b.kind {
-        Kind::Text => edit(e, i, 14.0, body),
-        Kind::Heading => container(edit(e, i, 21.0, SEMIBOLD)).padding(Padding::ZERO.top(8)).into(),
-        Kind::Subheading => container(edit(e, i, 17.0, SEMIBOLD)).padding(Padding::ZERO.top(4)).into(),
-        Kind::Bullet => row![text("•").size(ts(14.0)).color(SOFT), edit(e, i, 14.0, body)].spacing(6).padding(Padding::ZERO.left(8)).into(),
+        Kind::Text => edit(e, i, 14.0, body, marks),
+        Kind::Heading => container(edit(e, i, 21.0, SEMIBOLD, marks)).padding(Padding::ZERO.top(8)).into(),
+        Kind::Subheading => container(edit(e, i, 17.0, SEMIBOLD, marks)).padding(Padding::ZERO.top(4)).into(),
+        Kind::Bullet => row![text("•").size(ts(14.0)).color(SOFT), edit(e, i, 14.0, body, marks)].spacing(6).padding(Padding::ZERO.left(8)).into(),
         Kind::Callout { title, .. } => {
             let color = mix(look(&b.kind).1, tok().text, 0.25);
             let title = text_input("Title", title)
@@ -796,7 +834,7 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
                     value: color,
                     selection: alpha(tok().accent, 0.4),
                 });
-            let words = container(column![title, edit(e, i, 14.0, body)].spacing(2)).width(Fill).padding(Padding::new(12.0).top(14).left(30)).style(boxed);
+            let words = container(column![title, edit(e, i, 14.0, body, marks)].spacing(2)).width(Fill).padding(Padding::new(12.0).top(14).left(30)).style(boxed);
             // The badge sticks out over the corner.
             let out = container(words).padding(Padding::ZERO.top(12).left(12));
             container(stack![out, super::toolbar::box_badge(app, i, &b.kind)]).padding(Padding::ZERO.top(8).bottom(4)).into()
@@ -809,7 +847,7 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
             let pick = crate::app::menus::dropdown(app, crate::app::menus::MenuId::Lang(i), name, "code", tok().accent, ts(150.0));
             let lines = code::line_count(&b.text);
             let folded = e.collapsed(i);
-            let body = if folded { code::read_only(&b.text, shown, code::FOLD) } else { code_editor(e, i, shown, lines) };
+            let body = if folded { code::read_only(&b.text, shown, code::FOLD) } else { code_editor(e, i, shown, lines, marks) };
             let more = (lines > code::FOLD).then(|| code::fold_button(folded, lines, emsg(Msg::Expand(i, folded))));
             container(column![code::header(pick, file.clone(), lines, emsg(Msg::Copy(i))), body, more].spacing(6))
                 .padding([8, 12])
@@ -832,8 +870,9 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block) -> Elemen
 pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
     let mut col = column![].spacing(6).width(Fill);
     let mut keys = Vec::new();
+    let mut marks = app.marks(e);
     for (i, b) in e.page.blocks.iter().enumerate() {
-        let block = super::toolbar::with_tools(app, e, i, block_view(app, e, i, b));
+        let block = super::toolbar::with_tools(app, e, i, block_view(app, e, i, b, marks.remove(&i).unwrap_or_default()));
         keys.push(e.keys[i]);
         col = col.push(mouse_area(block).on_right_press(Message::Context(Target::Block(i))));
         if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {

@@ -9,7 +9,7 @@ use kanban_core::ops::{CardPatch, Op};
 use kanban_core::sync::change::{Change, Shelved, Stage};
 use kanban_core::sync::fit::Refusal;
 use kanban_core::sync::referee::Answer;
-use kanban_core::sync::wire::{Ask, FORMAT, FromServer, Have, MAX_CHANGE, MAX_PARTS, ToServer};
+use kanban_core::sync::wire::{Ask, FORMAT, FromServer, Have, MAX_CHANGE, MAX_PARTS, MAX_SPOT, Spot, ToServer};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -103,6 +103,7 @@ struct Line {
     to: Outbox,
     /// Whole boards they asked for. Each is sent once the one before has gone out.
     wants: BTreeSet<String>,
+    spot: Option<Spot>,
 }
 
 struct Room {
@@ -182,6 +183,7 @@ impl Room {
             Letter::Said { conn, what, size } => self.said(conn, what, size, now)?,
             Letter::Closed { conn } => {
                 if let Some(line) = self.lines.remove(&conn) {
+                    self.left(&line);
                     people::seen(&self.db, &line.me.computer, now)?;
                 }
             }
@@ -210,7 +212,23 @@ impl Room {
     fn cut(&mut self, conn: Conn) {
         if let Some(line) = self.lines.remove(&conn) {
             line.to.waiting.cut.notify_one();
+            self.left(&line);
         }
+    }
+
+    /// Tells the others where that computer is now. A new line of it may be there already.
+    fn left(&mut self, line: &Line) {
+        if line.spot.is_some() {
+            let spot = self.lines.values().filter(|l| l.me.computer == line.me.computer).find_map(|l| l.spot.clone());
+            self.tell_spot(&line.me, spot);
+        }
+    }
+
+    fn tell_spot(&mut self, me: &Me, spot: Option<Spot>) {
+        let sent = pack(&FromServer::Here { computer: me.computer.clone(), person: me.person.clone(), spot }, true);
+        let others = self.lines.iter().filter(|(_, l)| l.me.computer != me.computer);
+        let slow: Vec<Conn> = others.filter(|(_, l)| !l.to.post(sent.clone())).map(|(c, _)| *c).collect();
+        slow.into_iter().for_each(|c| self.cut(c));
     }
 
     /// Who it is, with the new key if they just joined. `None`: they were told why not.
@@ -256,8 +274,11 @@ impl Room {
             }
         }
         to.send(&FromServer::Ready);
+        for l in self.lines.values().filter(|l| l.spot.is_some() && l.me.computer != me.computer) {
+            to.send(&FromServer::Here { computer: l.me.computer.clone(), person: l.me.person.clone(), spot: l.spot.clone() });
+        }
         self.last += 1;
-        self.lines.insert(self.last, Line { me, to, wants: BTreeSet::new() });
+        self.lines.insert(self.last, Line { me, to, wants: BTreeSet::new(), spot: None });
         if joined {
             self.tell_team(now)?;
         }
@@ -366,6 +387,14 @@ impl Room {
                 });
                 FromServer::Reply { number, said }
             }
+            ToServer::Here { spot } => {
+                let fits = size <= MAX_SPOT && spot.as_ref().is_none_or(|s| boards::list(&self.db).is_ok_and(|all| all.contains(&s.board)));
+                if fits && let Some(line) = self.lines.get_mut(&conn) {
+                    line.spot.clone_from(&spot);
+                    self.tell_spot(&me, spot);
+                }
+                return Ok(());
+            }
             ToServer::Hello { .. } | ToServer::Join { .. } => return no("a second hello"),
         };
         let late = self.lines.get(&conn).is_some_and(|l| !l.to.post(pack(&reply, true)));
@@ -453,13 +482,11 @@ impl Room {
     }
 
     fn hang_up(&mut self, who: impl Fn(&Me) -> bool) {
-        self.lines.retain(|_, l| {
-            let gone = who(&l.me);
-            if gone {
-                l.to.send(&FromServer::Removed);
-            }
-            !gone
-        });
+        let gone: Vec<Line> = self.lines.extract_if(|_, l| who(&l.me)).map(|l| l.1).collect();
+        for line in gone {
+            line.to.send(&FromServer::Removed);
+            self.left(&line);
+        }
     }
 
     fn remove(&mut self, me: &Me, id: &str, now: Timestamp) -> Result<(), Error> {

@@ -12,7 +12,7 @@ pub fn online(app: &mut App) -> Orders {
 }
 
 pub fn asked(o: &mut Orders) -> Option<Ask> {
-    match o.try_recv() {
+    match o.all.try_recv() {
         Ok(Order::Ask(what, _)) => Some(what),
         _ => None,
     }
@@ -157,11 +157,11 @@ fn the_server_can_be_moved_by_hand() {
     for bad in ["", "http://boards.example.com", "a b"] {
         send(&mut d.app, Msg::Address(bad.into()));
         send(&mut d.app, Msg::Go);
-        assert!(orders.try_recv().is_err() && d.toasts().len() == 1);
+        assert!(orders.all.try_recv().is_err() && d.toasts().len() == 1);
     }
     send(&mut d.app, Msg::Address("boards.example.com/".into()));
     send(&mut d.app, Msg::Go);
-    assert!(matches!(orders.try_recv(), Ok(Order::To(to)) if to == "https://boards.example.com"));
+    assert!(matches!(orders.all.try_recv(), Ok(Order::To(to)) if to == "https://boards.example.com"));
 }
 
 #[test]

@@ -5,14 +5,14 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use kanban_core::cloud::{End, Notice, Session, Stopped, address};
 use kanban_core::storage::{Lock, LockGuard};
 use kanban_core::store::StoreError;
-use kanban_core::sync::wire::{Ask, FromServer, ToServer};
+use kanban_core::sync::wire::{Ask, FromServer, Spot, ToServer};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
@@ -31,6 +31,8 @@ const CONNECT: Duration = Duration::from_secs(20);
 const MOVES: Duration = Duration::from_secs(3600);
 /// A whole board comes in one message, without its pages.
 const MAX_MESSAGE: usize = 256 << 20;
+/// Between two messages about where one is.
+const STEPS: Duration = Duration::from_millis(200);
 /// So many messages are taken together.
 const AT_ONCE: usize = 200;
 /// A line that was told to end is gone by then.
@@ -44,6 +46,8 @@ pub enum Say {
     State(State),
     /// New ones.
     Notices(Vec<Notice>),
+    /// Where everyone is who's at a shared board, one place for each person.
+    Here(Vec<(String, Spot)>),
     /// This computer isn't in the team any more, and the folder is gone. What wasn't sent is in this file.
     Gone(Option<PathBuf>),
 }
@@ -74,13 +78,17 @@ pub enum Order {
 
 /// Talks to a running line.
 #[derive(Debug, Clone)]
-pub struct Handle(mpsc::UnboundedSender<Order>);
+pub struct Handle(mpsc::UnboundedSender<Order>, watch::Sender<Option<Spot>>);
 
-pub type Orders = mpsc::UnboundedReceiver<Order>;
+pub struct Orders {
+    pub all: mpsc::UnboundedReceiver<Order>,
+    /// Where one is. Only the newest counts.
+    pub spot: watch::Receiver<Option<Spot>>,
+}
 
 pub fn handle() -> (Handle, Orders) {
-    let (to, from) = mpsc::unbounded_channel();
-    (Handle(to), from)
+    let ((to, all), (here, spot)) = (mpsc::unbounded_channel(), watch::channel(None));
+    (Handle(to, here), Orders { all, spot })
 }
 
 impl Handle {
@@ -98,6 +106,11 @@ impl Handle {
             last = self.ask(what).await?;
         }
         Ok(last)
+    }
+
+    /// Where one is. It's told again after a lost connection.
+    pub fn here(&self, spot: Option<Spot>) {
+        self.1.send_replace(spot);
     }
 
     /// `to` went through `address`.
@@ -247,6 +260,7 @@ pub async fn run(dir: PathBuf, aside: PathBuf, keys: impl Keys, mut orders: Orde
                 let mut work = Some(Work { session, said: said.take().unwrap_or(notices) });
                 talk(&at, &mut work, &keys, &mut orders, &mut changed, &say, &mut over).await;
                 said = work.map(|w| w.said);
+                let _ = say.send(Say::Here(Vec::new()));
             }
             Ok(Err(e)) => eprintln!("cloud boards: {e}"),
             Err(_) => {}
@@ -309,7 +323,7 @@ async fn rest(until: Instant, orders: &mut Orders) -> Option<String> {
     loop {
         tokio::select! {
             () = sleep_until(until) => return None,
-            order = orders.recv() => match order {
+            order = orders.all.recv() => match order {
                 Some(Order::Now) => return None,
                 Some(Order::To(to)) => return Some(to),
                 Some(Order::Ask(_, back)) => drop(back.send(Err(OFFLINE.into()))),
@@ -341,6 +355,10 @@ async fn talk(at: &str, work: &mut Option<Work>, keys: &impl Keys, orders: &mut 
     // Once sending fails it only reads on, as the reason may still be there.
     let mut open = sink.send(text(&hello)).await.is_ok();
     let mut heard_at = Instant::now();
+    // The one who moved last is at the end.
+    let mut places: Vec<(String, String, Spot)> = Vec::new();
+    let mut told_at = None::<Instant>;
+    let mut tell_at = orders.spot.borrow_and_update().is_some().then_some(heard_at);
     loop {
         let mut send: Vec<ToServer> = Vec::new();
         let mut look = false;
@@ -380,6 +398,15 @@ async fn talk(at: &str, work: &mut Option<Work>, keys: &impl Keys, orders: &mut 
                             let _ = back.send(said);
                         }
                     }
+                    if !heard.places.is_empty() {
+                        for (computer, person, spot) in heard.places {
+                            places.retain(|p| p.0 != computer);
+                            places.extend(spot.map(|s| (computer, person, s)));
+                        }
+                        let last = |i: usize| !places[i + 1..].iter().any(|p| p.1 == places[i].1);
+                        let each = (0..places.len()).filter(|i| last(*i)).map(|i| (places[i].1.clone(), places[i].2.clone())).collect();
+                        let _ = say.send(Say::Here(each));
+                    }
                     if heard.end.is_some() {
                         over.end = heard.end;
                         return;
@@ -395,7 +422,15 @@ async fn talk(at: &str, work: &mut Option<Work>, keys: &impl Keys, orders: &mut 
                 }
             }
             Some(()) = changed.recv() => look = true,
-            order = orders.recv(), if !alone => match order {
+            Ok(()) = orders.spot.changed(), if tell_at.is_none() => {
+                let now = Instant::now();
+                tell_at = Some(told_at.map_or(now, |t| now.max(t + STEPS)));
+            }
+            () = sleep_until(tell_at.unwrap_or(heard_at)), if tell_at.is_some() => {
+                (told_at, tell_at) = (Some(Instant::now()), None);
+                send.push(ToServer::Here { spot: orders.spot.borrow_and_update().clone() });
+            }
+            order = orders.all.recv(), if !alone => match order {
                 Some(Order::Ask(what, back)) => {
                     number += 1;
                     asked.insert(number, back);

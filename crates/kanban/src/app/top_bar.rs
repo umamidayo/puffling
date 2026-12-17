@@ -123,7 +123,8 @@ pub fn tools(app: &App) -> Element<'_, Message> {
     .show_end();
     let dots = marked("ellipsis", "", mark(app), tok().accent, app.bar.pinned, Message::Bar(Msg::Pin));
     let dots = mouse_area(container(dots).id("menu-dots")).on_enter(Message::Bar(Msg::Enter));
-    mouse_area(row![out, dots].align_y(Alignment::Center)).on_enter(Message::Bar(Msg::Enter)).on_exit(Message::Bar(Msg::Leave)).into()
+    let tools = mouse_area(row![out, dots].align_y(Alignment::Center)).on_enter(Message::Bar(Msg::Enter)).on_exit(Message::Bar(Msg::Leave));
+    row![].push(app.here_faces().map(|f| f.0)).push(tools).spacing(4).align_y(Alignment::Center).into()
 }
 
 pub fn view<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
@@ -144,14 +145,15 @@ pub fn view<'a>(app: &'a App, b: &'a Board) -> Element<'a, Message> {
         place(BoardTab::Docs, "file-text", "Docs", app.docs.pages.len()),
     ]);
     // A long name gives way before the switcher does.
-    let room = (app.main_width() - ts(if shared { 325.0 } else { 300.0 })).max(60.0);
+    let others = app.here_faces().map_or(0.0, |f| f.1);
+    let room = (app.main_width() - ts(if shared { 325.0 } else { 300.0 }) - others).max(60.0);
     left = left.push(cut(container(text(&b.name).size(ts(19.0)).font(SEMIBOLD).wrapping(text::Wrapping::None)).max_width(room).clip(true), &b.name, ts(19.0), SEMIBOLD)).push(container(places).id("tabs"));
     if app.tab == BoardTab::Board && app.filter.is_active() {
         let (shown, total) = super::board_view::shown_counts(app);
         left = left.push(text(format!("Showing {shown} of {total}")).size(ts(12.0)).color(theme::SOFT).wrapping(text::Wrapping::None));
     }
     // Names under the tools need a little room below.
-    stack![container(left).clip(true).padding(Padding::ZERO.right(d + 8.0)).width(Fill), container(tools(app)).align_right(Fill)].push(Space::new()).into()
+    stack![container(left).clip(true).padding(Padding::ZERO.right(d + 8.0 + others)).width(Fill), container(tools(app)).align_right(Fill)].push(Space::new()).into()
 }
 
 #[cfg(test)]

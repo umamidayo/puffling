@@ -202,6 +202,7 @@ impl App {
                 if let Some(place) = &mut self.cloud {
                     place.line = Some(line);
                 }
+                self.here.untold();
             }
             Say::State(new) => {
                 self.read_account();
@@ -233,10 +234,12 @@ impl App {
                 }
                 self.read_messages();
             }
+            Say::Here(all) => self.they_are(all),
             Say::Gone(unsent) => {
                 let shown = self.shows_cloud();
                 let typed = shown && self.put_typing_aside();
                 (self.cloud, self.account) = (None, None);
+                self.they_are(Vec::new());
                 if shown {
                     self.modal = Modal::None;
                     self.show_local();

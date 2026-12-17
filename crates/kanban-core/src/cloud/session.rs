@@ -9,7 +9,7 @@ use crate::sync::change::{Change, Shelved, Stage};
 use crate::sync::mirror::Mirror;
 use crate::sync::referee::{Answer, Numbered};
 use crate::sync::space::Space;
-use crate::sync::wire::{FORMAT, FromServer, Have, ToServer};
+use crate::sync::wire::{FORMAT, FromServer, Have, Spot, ToServer};
 use super::board::Loaded;
 use super::gone::Gone;
 use jiff::Timestamp;
@@ -52,6 +52,8 @@ pub struct Heard {
     pub replies: Vec<(u64, Result<Value, String>)>,
     /// The connection is over.
     pub end: Option<End>,
+    /// A computer, whose it is, and where they are.
+    pub places: Vec<(String, String, Option<Spot>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -237,6 +239,7 @@ impl Session {
                 }
                 FromServer::UnknownBoard { board } if is_safe(&board) => self.unknown(&board)?,
                 FromServer::Reply { number, said } => out.replies.push((number, said)),
+                FromServer::Here { computer, person, spot } => out.places.push((computer, person, spot)),
                 FromServer::Ready => {
                     self.after_join()?;
                     self.ready = true;

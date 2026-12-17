@@ -4,6 +4,7 @@ pub mod away;
 pub mod bars;
 pub mod below;
 pub mod by_key;
+pub mod carets;
 pub mod carry;
 pub mod color_picker;
 pub mod controls;

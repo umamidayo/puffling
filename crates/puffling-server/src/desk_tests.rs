@@ -5,6 +5,7 @@ use kanban_core::cloud::{What, share};
 use kanban_core::ops::BoardCtx;
 use kanban_core::presets::Preset;
 use kanban_core::store::{Store, StoreError};
+use kanban_core::sync::wire::{Caret, On};
 use std::collections::BTreeMap;
 
 /// Someone connected to the desk, without a network.
@@ -670,4 +671,84 @@ fn files(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
         if e.path().is_dir() { out.extend(files(&e.path())) } else { drop(out.insert(e.path(), std::fs::read(e.path()).unwrap_or_default())) }
     }
     out
+}
+
+fn at(board: &str, near: &str) -> Spot {
+    let caret = Caret { block: 0, at: 1, near: near.into(), typing: true };
+    Spot { board: board.into(), on: On::Page { id: "guide".into(), caret: Some(caret) } }
+}
+
+impl Pal {
+    /// What's said about places, without the rest.
+    fn places(&mut self) -> Vec<(String, Option<Spot>)> {
+        settle(&self.desk);
+        let mut all = Vec::new();
+        while let Ok(s) = self.from.try_recv() {
+            self.waiting.done(&s);
+            if let FromServer::Here { person, spot, .. } = serde_json::from_str(&s.text).unwrap() {
+                all.push((person, spot));
+            }
+        }
+        all
+    }
+    fn here(&self, spot: Option<Spot>, size: usize) {
+        say(&self.desk, Letter::Said { conn: self.conn, what: ToServer::Here { spot }, size });
+    }
+}
+
+#[test]
+fn places_are_passed_on_and_forgotten() {
+    let d = tempfile::tempdir().unwrap();
+    let (desk, mut robin, mut sam) = two(d.path());
+    let (me, spot) = (sam.app.me.clone(), at("b", "quite unusual"));
+    sam.here(Some(spot.clone()), 100);
+    assert_eq!(robin.places(), [(me.clone(), Some(spot.clone()))]);
+    assert_eq!(sam.places(), [], "one knows where one is");
+    // Someone who comes later hears it at once.
+    let code = robin.invite();
+    let first = ToServer::Join { format: FORMAT, code, name: "Mika".into(), computer: "PC".into() };
+    let (to, from, waiting) = outbox();
+    let (done, conn) = oneshot::channel();
+    say(&desk, Letter::Open { first, to, done });
+    let mut mika = Pal { app: App::default(), desk: desk.clone(), conn: conn.blocking_recv().unwrap(), from, waiting, asked: 0 };
+    assert_eq!(mika.places(), [(me.clone(), Some(spot.clone()))]);
+    robin.places();
+    // Back on a new line before the old one is known to be over.
+    let first = sam.conn;
+    let mut old = again(&desk, sam);
+    say(&desk, Letter::Closed { conn: first });
+    let hello = old.app.hello();
+    let (to, from, waiting) = outbox();
+    let (done, conn) = oneshot::channel();
+    say(&desk, Letter::Open { first: hello, to, done });
+    let new = Pal { app: App::default(), desk: desk.clone(), conn: conn.blocking_recv().unwrap(), from, waiting, asked: 0 };
+    old.here(Some(spot.clone()), 100);
+    new.here(Some(at("b", "new")), 100);
+    robin.places();
+    say(&desk, Letter::Closed { conn: old.conn });
+    assert_eq!(robin.places(), [(me.clone(), Some(at("b", "new")))]);
+    say(&desk, Letter::Closed { conn: new.conn });
+    assert_eq!(robin.places(), [(me, None)]);
+    stop(&desk);
+    for f in std::fs::read_dir(d.path()).unwrap().filter_map(|f| std::fs::read(f.unwrap().path()).ok()) {
+        assert!(!f.windows(13).any(|w| w == b"quite unusual"));
+    }
+}
+
+#[test]
+fn a_place_is_small() {
+    let d = tempfile::tempdir().unwrap();
+    let (_desk, mut robin, mut sam) = two(d.path());
+    sam.here(Some(at("b", "x")), MAX_SPOT + 1);
+    sam.here(Some(at("no such board", "x")), 100);
+    assert_eq!(robin.places(), []);
+    sam.make(title("still there"));
+    robin.read();
+    assert_eq!(robin.card().title, "still there");
+    sam.here(Some(at("b", "x")), MAX_SPOT);
+    assert_eq!(robin.places().len(), 1);
+    // Someone who's removed isn't anywhere.
+    robin.ask(Ask::RemovePerson { id: sam.app.me.clone() }).unwrap();
+    sam.here(Some(at("b", "x")), 100);
+    assert_eq!(robin.places(), []);
 }

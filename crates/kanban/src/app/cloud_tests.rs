@@ -229,7 +229,7 @@ fn run(app: &mut App, t: iced::Task<Message>) -> std::thread::JoinHandle<Vec<Mes
 fn answer(orders: &mut crate::cloud::line::Orders, n: usize) -> Vec<Ask> {
     (0..n)
         .map(|_| {
-            let crate::cloud::line::Order::Ask(what, reply) = orders.blocking_recv().unwrap() else { panic!() };
+            let crate::cloud::line::Order::Ask(what, reply) = orders.all.blocking_recv().unwrap() else { panic!() };
             reply.send(Ok(Value::Null)).unwrap();
             what
         })
@@ -265,7 +265,7 @@ fn a_new_cloud_board_opens_when_it_comes() {
     let until = tokio::time::Instant::now();
     let _ = d.app.update(Message::Cloud(Say::State(State::Waiting { until })));
     let _ = d.app.update(Message::Start(crate::app::start::Msg::Make(Template::Week)));
-    assert!(orders.try_recv().is_err() && d.app.cloud.as_ref().unwrap().coming.is_none());
+    assert!(orders.all.try_recv().is_err() && d.app.cloud.as_ref().unwrap().coming.is_none());
     assert_eq!(d.toasts(), ["You're offline"]);
 }
 
@@ -292,7 +292,7 @@ fn only_the_owner_deletes_boards() {
     assert_eq!(labels(&d), ["Rename", "Color and icon", "Copy to this computer"]);
     crate::app::team::tests::make_owner(&mut d.app, "robin");
     click(&mut d, "Delete board");
-    assert!(orders.try_recv().is_err());
+    assert!(orders.all.try_recv().is_err());
     assert_eq!(labels(&d).last().unwrap(), "Delete for everyone?");
     // Opened again, it asks again.
     open(&mut d);
@@ -332,7 +332,7 @@ fn copying_says_what_stays() {
 
     std::fs::write(docs.join("Long.md"), "x".repeat(kanban_core::sync::wire::MAX_PAGE + 1)).unwrap();
     let _ = d.app.update(copy());
-    assert!(d.toasts()[0].contains("“Long”") && orders.try_recv().is_err() && d.app.cloud.as_ref().unwrap().coming.is_none());
+    assert!(d.toasts()[0].contains("“Long”") && orders.all.try_recv().is_err() && d.app.cloud.as_ref().unwrap().coming.is_none());
     std::fs::remove_file(docs.join("Long.md")).unwrap();
 
     // One that's cut off says so, and can be copied again.
@@ -755,7 +755,7 @@ fn switching_keeps_the_connection() {
         let place = d.app.cloud.as_ref().unwrap();
         assert_eq!(place.state, State::On);
         place.line.as_ref().unwrap().try_now();
-        assert!(orders.try_recv().is_ok());
+        assert!(orders.all.try_recv().is_ok());
         assert!(d.app.tray.menu.is_some() && d.app.drafts.len() == 1);
     }
 }

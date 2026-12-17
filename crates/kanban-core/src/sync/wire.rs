@@ -69,6 +69,36 @@ pub struct Team {
     pub deleted: Vec<DeletedBoard>,
 }
 
+/// Where someone is right now. It's passed on and never stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub board: String,
+    pub on: On,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum On {
+    Board,
+    Card { id: String },
+    Page { id: String, caret: Option<Caret> },
+}
+
+/// A cursor in a page. The other side's text may be a little different, so it also says what's in front of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Caret {
+    pub block: usize,
+    /// In characters.
+    pub at: usize,
+    /// Up to `NEAR` characters before it.
+    pub near: String,
+    pub typing: bool,
+}
+
+pub const NEAR: usize = 24;
+/// In bytes, as JSON.
+pub const MAX_SPOT: usize = 4 << 10;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum ToServer {
@@ -79,6 +109,8 @@ pub enum ToServer {
     /// Send the whole board again.
     Fetch { board: String },
     Ask { number: u64, what: Ask },
+    /// Where one is, or that one isn't at a shared board.
+    Here { spot: Option<Spot> },
 }
 
 /// Requests that need a connection, each answered by a `Reply`.
@@ -129,6 +161,8 @@ pub enum FromServer {
     /// The server never heard of it, as after going back to a backup from before it was made. One's own copy stays.
     UnknownBoard { board: String },
     Reply { number: u64, said: Result<serde_json::Value, String> },
+    /// Where someone is at one of their computers.
+    Here { computer: String, person: String, spot: Option<Spot> },
     /// All that was missed has been sent.
     Ready,
 }
@@ -163,11 +197,15 @@ mod tests {
             id: "c".into(), op: Op::Batch { ops: vec![Op::UpdateCard { card_id: "a".into(), patch }] }, was: None, seen: 2,
             after: vec![None, Some("b".into())], names: vec![page.clone()], at: now(), by: Author::Claude, undoes: None, stage: Stage::Waiting,
         };
+        let caret = Caret { block: 1, at: 2, near: "añ".into(), typing: true };
+        let spot = Spot { board: "b1".into(), on: On::Page { id: "g".into(), caret: Some(caret) } };
         let there = [
             ToServer::Change { board: "b1".into(), change: Box::new(change) },
             ToServer::Fetch { board: "b1".into() },
             ToServer::Ask { number: 1, what: Ask::StartBoard { board: Box::new(BoardCtx { docs_dir: Default::default(), ..ctx() }), pages: vec![page], files: vec![] } },
             ToServer::Ask { number: 2, what: Ask::Invite },
+            ToServer::Here { spot: Some(spot.clone()) },
+            ToServer::Here { spot: None },
         ];
         for m in there {
             assert_eq!(serde_json::from_str::<ToServer>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
@@ -181,6 +219,7 @@ mod tests {
             FromServer::Reply { number: 2, said: Err("no".into()) },
             FromServer::Reply { number: 2, said: Ok(serde_json::json!({"code": "x"})) },
             FromServer::Welcome { me: "p".into(), key: None, team: Team::default() },
+            FromServer::Here { computer: "c".into(), person: "p".into(), spot: Some(spot) },
             FromServer::Ready,
         ];
         for m in back {

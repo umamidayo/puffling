@@ -10,7 +10,7 @@ use kanban_core::model::Author;
 use kanban_core::ops::{CardPatch, Op};
 use kanban_core::presets::Preset;
 use kanban_core::store::Store;
-use kanban_core::sync::wire::{Ask, FromServer};
+use kanban_core::sync::wire::{Ask, FromServer, On, Spot};
 use line::{Handle, Keys, Say, State, handle};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -495,4 +495,53 @@ async fn a_copy_that_was_cut_off_never_shows() {
     sam.handle.clone().ask_all(share(&local, &b).unwrap()).await.unwrap();
     sleep(Duration::from_millis(500)).await;
     assert_eq!((boards(&robin), boards(&sam)), (2, 2));
+}
+
+impl Side {
+    async fn places(&mut self) -> Vec<(String, Spot)> {
+        loop {
+            if let Say::Here(all) = self.next().await {
+                return all;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn places_dont_flood() {
+    let d = tempfile::tempdir().unwrap();
+    let mut p = Program::start(d.path());
+    let (robin, mut sam) = two(&p).await;
+    let me = robin.store(Author::User).account().unwrap().unwrap().me;
+    let at = |i: usize| Spot { board: "b".into(), on: On::Card { id: i.to_string() } };
+    // Nobody was there so far.
+    while sam.said.try_recv().is_ok() {}
+    let begun = Instant::now();
+    for i in 0..100 {
+        robin.handle.here(Some(at(i)));
+        sleep((begun + Duration::from_millis(10) * i as u32).saturating_duration_since(Instant::now())).await;
+    }
+    let (mut heard, mut last) = (0, vec![]);
+    while last != [(me.clone(), at(99))] {
+        (heard, last) = (heard + 1, sam.places().await);
+    }
+    let most = 1 + begun.elapsed().as_millis() / 200;
+    println!("{heard} in {:?}", begun.elapsed());
+    assert!(heard > 1 && heard <= most, "{heard} of at most {most}");
+    // Nobody is anywhere while there's no connection; after that it's said again.
+    p.kill();
+    assert_eq!(sam.places().await, []);
+    let _p = Program::start_on(d.path(), p.port);
+    sam.handle.try_now();
+    robin.handle.try_now();
+    sam.state(|s| s == State::On).await;
+    loop {
+        let all = sam.places().await;
+        if !all.is_empty() {
+            assert_eq!(all, [(me.clone(), at(99))]);
+            break;
+        }
+    }
+    robin.handle.here(None);
+    assert_eq!(sam.places().await, []);
 }

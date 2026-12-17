@@ -376,7 +376,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
         let who = app.who(Author::User, Some(&p.id));
         let dots = glyph("ellipsis");
         let can = !all.is_empty();
-        let words = column![text(who.words()).size(ts(14.0)).font(MEDIUM), text(role(a, p)).size(ts(11.0)).color(SOFT)].width(Fill);
+        let words = column![text(who.words()).size(ts(14.0)).font(MEDIUM), text(if app.others().any(|(_, o)| o.person == p.id) { "Here now".into() } else { role(a, p) }).size(ts(11.0)).color(SOFT)].width(Fill);
         let line = live(row![face(&who, ts(38.0)), words, Space::new().width(ts(24.0))].spacing(12).padding([7, 8]).align_y(Alignment::Center), move |p, l| {
             if can {
                 let lit = l.hover.max(l.on);

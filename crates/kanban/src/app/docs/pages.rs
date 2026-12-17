@@ -1,6 +1,7 @@
 //! The Docs tab layout: the open page over the whole area, and the list of pages and files under it.
 use super::{Msg, RENAME_ID, editor, msg};
 use crate::app::menus::Target;
+use crate::app::people::faces;
 use crate::app::{App, Message};
 use crate::icons;
 use crate::theme::{self, SEMIBOLD, SOFT, alpha, mix, resolve, tok, ts};
@@ -71,11 +72,13 @@ fn list(app: &App) -> Element<'_, Message> {
                 let dot = live(Space::new().width(16).height(16), |p, _| p.circle(p.bounds.center(), 8.0, crate::app::messages::amber()));
                 hint(dot, "Two versions: look at Messages", tooltip::Position::Bottom)
             });
+            let here = app.at_page(p);
             let light = open.then(|| d.lit.map_or(0.0, |l| l.at(now) - n as f32));
             row![
                 mouse_area(row_face("file-text", p, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))).on_right_press(Message::Context(Target::Page(p.clone()))),
             ]
             .push(two)
+            .push((!here.is_empty()).then(|| faces(&here, ts(20.0))))
             .extend([
                 round("pencil", "Rename", Some(msg(Msg::StartRename(p.clone())))),
                 round("trash-2", "Delete", Some(msg(Msg::AskDelete(p.clone())))),
