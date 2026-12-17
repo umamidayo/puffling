@@ -67,7 +67,7 @@ pub fn desk() -> Desk {
     assert!(d.app.shows_cloud() && d.app.current.is_none());
     d.session.hear(all).unwrap();
     // Joined with the window open: the first board that comes is shown.
-    let _ = d.app.update(Message::Disk(vec![DiskEvent::Boards]));
+    let _ = d.app.update(Message::Disk(vec![DiskEvent::Board("b".into()), DiskEvent::Boards]));
     assert_eq!(d.app.current.as_deref(), Some("b"));
     d
 }

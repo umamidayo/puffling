@@ -122,6 +122,25 @@ fn everyone_is_shown_where_they_are() {
 }
 
 #[test]
+fn who_is_in_the_page_sees_the_words_soon() {
+    let mut d = desk();
+    let id = guide(&mut d);
+    let saved_within = |d: &mut Desk, ms: u64| {
+        doc(d, D::Editor(E::Edit(0, Action::Edit(Edit::Insert('x')))));
+        let _ = d.app.update(Message::Tick(Instant::now() + Duration::from_millis(ms)));
+        let saved = d.app.docs.open.as_ref().unwrap().dirty_at.is_none();
+        let _ = d.app.update(Message::Tick(Instant::now() + Duration::from_secs(1)));
+        assert!(d.app.docs_step().is_none(), "nothing is looked at once it's saved");
+        saved
+    };
+    assert!(!saved_within(&mut d, 300));
+    sam_is(&mut d, On::Board);
+    assert!(!saved_within(&mut d, 300), "Sam is elsewhere");
+    sam_is(&mut d, On::Page { id, caret: None });
+    assert!(saved_within(&mut d, 300));
+}
+
+#[test]
 fn a_click_goes_where_they_are() {
     let mut d = desk();
     sam_is(&mut d, On::Card { id: "b".into() });

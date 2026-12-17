@@ -619,7 +619,15 @@ impl App {
                     all.extend(self.current.clone().map(DiskEvent::Board));
                     self.on_disk(all);
                 }
-                DiskEvent::Boards => {
+                DiskEvent::Board(id) if self.current.as_ref() == Some(&id) => {
+                    if self.drag.is_idle() && self.editing == Editing::None {
+                        self.disk_reload();
+                    } else {
+                        self.reload_pending = true;
+                    }
+                }
+                // Either can be the first to say that there's a new board.
+                DiskEvent::Boards | DiskEvent::Board(_) => {
                     let none = self.boards.is_empty();
                     self.refresh_boards();
                     self.settle_coming();
@@ -641,16 +649,6 @@ impl App {
                     if let Ok(p) = Prefs::try_load(&self.prefs_dir) {
                         self.prefs.mcp = p.mcp;
                     }
-                }
-                DiskEvent::Board(id) if self.current.as_ref() == Some(&id) => {
-                    if self.drag.is_idle() && self.editing == Editing::None {
-                        self.disk_reload();
-                    } else {
-                        self.reload_pending = true;
-                    }
-                }
-                DiskEvent::Board(_) => {
-                    self.refresh_boards();
                 }
             }
         }
@@ -1964,8 +1962,8 @@ impl App {
             Event::Window(window::Event::FileDropped(path)) => Some(Message::Docs(docs::Msg::Dropped(path))),
             _ => None,
         }))];
-        if !self.toasts.items.is_empty() || self.on_its_way() || self.here.typing() || self.here.others_type() || self.docs.open.as_ref().is_some_and(|e| e.dirty_at.is_some()) {
-            subs.push(iced::time::every(Duration::from_millis(500)).map(Message::Tick));
+        if !self.toasts.items.is_empty() || self.on_its_way() || self.here.typing() || self.here.others_type() || self.docs_step().is_some() {
+            subs.push(iced::time::every(self.docs_step().unwrap_or(Duration::from_millis(500))).map(Message::Tick));
         }
         if self.docs.audio.as_ref().is_some_and(|a| !a.paused()) {
             subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Docs(docs::Msg::AudioTick)));
@@ -2003,7 +2001,9 @@ impl App {
         }
         subs.push(iced::time::every(Duration::from_secs(60 * 60)).map(|_| Message::Alerts(alerts::Msg::Hourly)));
         subs.push(crate::winnotify::clicks().map(|t| Message::Alerts(alerts::Msg::Clicked(t))));
-        subs.push(watch::subscription(self.store.data_dir().to_path_buf()).map(Message::Disk));
+        // What someone else types is waited for.
+        let wait = Duration::from_millis(if self.shows_cloud() { 50 } else { 200 });
+        subs.push(watch::subscription(self.store.data_dir().to_path_buf(), wait).map(Message::Disk));
         if let Some(c) = &self.cloud {
             subs.push(crate::cloud::subscription(c.folder.clone(), c.aside.clone()).map(Message::Cloud));
         }

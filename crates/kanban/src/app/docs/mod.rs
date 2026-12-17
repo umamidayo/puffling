@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// Typing is saved this long after it stops.
 pub const AUTOSAVE: Duration = Duration::from_millis(500);
+/// While someone else is in the page too, so that they see the words soon.
+const AUTOSAVE_SEEN: Duration = Duration::from_millis(200);
 
 pub const RENAME_ID: &str = "doc-rename";
 
@@ -356,9 +358,20 @@ impl App {
         false
     }
 
+    fn autosave(&self) -> Duration {
+        let seen = self.docs.open.as_ref().is_some_and(|e| e.id.is_some() && !self.at_page(&e.title).is_empty());
+        if seen { AUTOSAVE_SEEN } else { AUTOSAVE }
+    }
+
+    /// Between two looks at whether typing has paused. `None`: nothing is unsaved.
+    pub(super) fn docs_step(&self) -> Option<Duration> {
+        self.docs.open.as_ref()?.dirty_at?;
+        Some(if self.autosave() == AUTOSAVE { AUTOSAVE } else { AUTOSAVE_SEEN / 2 })
+    }
+
     /// Autosave once typing has paused.
     pub(super) fn docs_tick(&mut self, now: Instant) {
-        if self.docs.open.as_ref().is_some_and(|e| e.conflict.is_none() && e.refused.is_none_or(|r| Some(r.0) != e.dirty_at) && e.dirty_at.is_some_and(|t| now.saturating_duration_since(t) >= AUTOSAVE)) {
+        if self.docs.open.as_ref().is_some_and(|e| e.conflict.is_none() && e.refused.is_none_or(|r| Some(r.0) != e.dirty_at) && e.dirty_at.is_some_and(|t| now.saturating_duration_since(t) >= self.autosave())) {
             self.flush_doc();
         }
     }

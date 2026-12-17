@@ -42,13 +42,13 @@ pub fn classify_path(data_dir: &Path, path: &Path) -> Option<DiskEvent> {
     }
 }
 
-/// Debounced (200 ms) changes under `dir`, deduplicated per batch. Event-driven: no polling.
-pub fn subscription(dir: PathBuf) -> Subscription<Vec<DiskEvent>> {
-    Subscription::run_with(dir, |dir| {
-        let dir = dir.clone();
+/// Changes under `dir`, collected for `wait` and deduplicated per batch. Event-driven: no polling.
+pub fn subscription(dir: PathBuf, wait: Duration) -> Subscription<Vec<DiskEvent>> {
+    Subscription::run_with((dir, wait), |(dir, wait)| {
+        let (dir, wait) = (dir.clone(), *wait);
         iced::stream::channel(16, async move |mut out| {
             let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
-            let debouncer = notify_debouncer_mini::new_debouncer(Duration::from_millis(200), move |r| {
+            let debouncer = notify_debouncer_mini::new_debouncer(wait, move |r| {
                 let _ = tx.unbounded_send(r);
             });
             let Ok(mut debouncer) = debouncer else { return };
