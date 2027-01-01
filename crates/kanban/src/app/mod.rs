@@ -1609,6 +1609,7 @@ impl App {
                     return self.update(Message::DeleteCard(id));
                 }
             }
+            Action::Search if self.tab == BoardTab::Docs => return self.docs_msg(docs::Msg::AskFind),
             Action::Search => {
                 self.search_focused = true;
                 return iced::widget::operation::focus(board_view::SEARCH_ID);
@@ -1633,6 +1634,9 @@ impl App {
                         open.link = None;
                     }
                 } else if self.tab == BoardTab::Docs && self.docs.open.as_mut().is_some_and(|e| e.close_raw(None)) {
+                } else if self.leave_branch() {
+                } else if self.tab == BoardTab::Docs && !self.docs.find.is_empty() {
+                    self.docs.look_for(String::new());
                 } else if self.tab == BoardTab::Docs && self.list_over_page() && self.docs.open.is_some() {
                     self.docs.list_open = false;
                 } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
@@ -1663,7 +1667,7 @@ impl App {
         self.docs.follow(Instant::now());
         self.settle_panels(false);
         self.say_where();
-        Task::batch([task, self.load_media(), self.flush_alerts()])
+        Task::batch([task, self.load_media(), self.meet_project(), self.flush_alerts()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -3098,7 +3102,7 @@ mod review_fixes {
         app.refresh_docs();
         let _ = app.update(Message::Docs(docs::Msg::List(true)));
         right_click(&mut app, "Two");
-        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Delete"]);
+        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Put in a group", "Delete"]);
         right_click(&mut app, "trip.mp4");
         assert_eq!(labels(&app), ["Open", "Delete"]);
         let _ = app.update(Message::Docs(docs::Msg::Open("One".into())));

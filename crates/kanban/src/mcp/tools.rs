@@ -186,7 +186,7 @@ pub struct UpdateCardArg {
     pub due: Option<Option<String>>,
     /// Replaces the whole checklist.
     pub checklist: Option<Vec<CheckItem>>,
-    /// Replaces all links: doc page titles, web addresses (https://…), and files or folders of this computer (file:src/main.rs from the board's project folder, or file:///C:/a%20b.txt).
+    /// Replaces all links: doc page titles, web addresses (https://…), and files or folders of this computer (file:src/main.rs from the board's project folder, or file:///C:/a%20b.txt), git branches (branch:feature/x) and commits (commit:1a2b3c4). Link a card to the branch it is worked on: the app then shows how far that is.
     pub links: Option<Vec<String>>,
 }
 
@@ -253,6 +253,26 @@ pub struct EntryArg {
     pub board: String,
     /// Id or name.
     pub entry: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct EditDocArg {
+    /// Board id or name.
+    pub board: String,
+    /// Page title.
+    pub title: String,
+    /// Text that is on the page exactly once, such as one table row.
+    pub old_text: String,
+    /// What takes its place; empty removes it.
+    pub new_text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FindDocArg {
+    /// Board id or name.
+    pub board: String,
+    /// Words as they stand together on a line; upper and lower case are the same.
+    pub text: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -355,7 +375,7 @@ impl Server {
         json(&docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?)
     }
 
-    #[tool(description = "A doc page as Markdown. [[Page title]] links to another page, [words](card:<card id>) to a card, [words](src/main.rs) or [words](file:///C:/a%20b.txt) to a file or folder (a plain path starts at the board's project folder).")]
+    #[tool(description = "A doc page as Markdown. [[Page title]] links to another page, [words](card:<card id>) to a card, [words](src/main.rs) or [words](file:///C:/a%20b.txt) to a file or folder (a plain path starts at the board's project folder), [words](branch:feature/x) to a git branch, [words](commit:1a2b3c4) to a commit.")]
     async fn read_doc(&self, Parameters(a): Parameters<DocArg>) -> ToolResult {
         let (_, ctx) = self.board(&a.board)?;
         let titles = docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?;
@@ -550,10 +570,24 @@ impl Server {
         self.delete_entry(EntryKind::Tag, a)
     }
 
-    #[tool(description = "Write a whole doc page as Markdown (creates it if new). Link to another page with [[Page title]] to a card with [words](card:<card id>), and to a file or folder with [words](src/main.rs), which starts at the board's project folder, or [words](file:///C:/a%20b.txt). Tables, numbered and nested lists, tasks (- [ ]) and ### headings are shown formatted.")]
+    #[tool(description = "Write a whole doc page as Markdown (creates it if new). Link to another page with [[Page title]] to a card with [words](card:<card id>), and to a file or folder with [words](src/main.rs), which starts at the board's project folder, or [words](file:///C:/a%20b.txt), [words](branch:feature/x) to a git branch, [words](commit:1a2b3c4) to a commit. Pages called \"Group - Name\" are listed together. Tables, numbered and nested lists, tasks (- [ ]) and ### headings are shown formatted.")]
     async fn write_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
         let (id, title, _) = self.doc_title(&a.board, &a.title)?;
         done(&self.exec(&id, Op::WriteDoc { title, text: Some(a.markdown) })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Change part of a doc page, such as one table row, and leave the rest: new_text takes the place of old_text, which must be on the page exactly once. To add a row, give the row before it as old_text and both rows as new_text. Prefer this to write_doc for small changes.")]
+    async fn edit_doc(&self, Parameters(a): Parameters<EditDocArg>) -> ToolResult {
+        let (id, title, text) = self.doc_title(&a.board, &a.title)?;
+        let text = docs::replace_once(&text.ok_or_else(|| format!("There's no page called \"{title}\""))?, &a.old_text, &a.new_text)?;
+        done(&self.exec(&id, Op::WriteDoc { title, text: Some(text) })?, serde_json::json!({}))
+    }
+
+    #[tool(description = "Find words in the doc pages, as [{title, line, text}].")]
+    async fn search_docs(&self, Parameters(a): Parameters<FindDocArg>) -> ToolResult {
+        let (_, ctx) = self.board(&a.board)?;
+        let hits = docs::search(&ctx.docs_dir, &a.text).map_err(|e| e.to_string())?;
+        json(&hits.iter().map(|h| serde_json::json!({"title": h.title, "line": h.line + 1, "text": h.text})).collect::<Vec<_>>())
     }
 
     #[tool(description = "Add Markdown to the end of a doc page (creates it if new).")]
@@ -863,12 +897,12 @@ mod t5_tests {
     }
 
     #[tokio::test]
-    async fn router_has_34_tools() {
+    async fn router_has_36_tools() {
         let (d, _) = seeded();
         let all = super::super::Server::new(d.path().to_path_buf(), d.path().to_path_buf()).unwrap().all_tool_names();
-        assert_eq!(all.len(), 34, "{all:?}");
+        assert_eq!(all.len(), 36, "{all:?}");
         let classified = |n: &String| super::super::access::READ_TOOLS.contains(&n.as_str()) || super::super::access::DELETE_TOOLS.contains(&n.as_str());
-        assert_eq!(all.iter().filter(|n| classified(n)).count(), 14);
+        assert_eq!(all.iter().filter(|n| classified(n)).count(), 15);
     }
 
     #[tokio::test]
@@ -897,6 +931,18 @@ mod t5_tests {
         call(&c, "archive_card", json!({"board": "Work", "card": "x"})).await.unwrap();
         call(&c, "delete_column", json!({"board": "Work", "column": col})).await.unwrap();
         assert!(board(d.path(), &id).columns.iter().all(|k| k.name != col));
+    }
+
+    #[tokio::test]
+    async fn one_table_row_is_edited_and_found() {
+        let (d, _) = seeded();
+        let c = test_client(d.path()).await;
+        call(&c, "write_doc", json!({"board": "Work", "title": "T", "markdown": "| a | b |\n|---|---|\n| 1 | x |\n| 2 | x |"})).await.unwrap();
+        call(&c, "edit_doc", json!({"board": "Work", "title": "t", "old_text": "| 2 | x |", "new_text": "| 2 | done |"})).await.unwrap();
+        let hits = call(&c, "search_docs", json!({"board": "Work", "text": "DONE"})).await.unwrap();
+        assert_eq!((&hits[0]["title"], &hits[0]["line"]), (&json!("T"), &json!(4)));
+        assert!(call(&c, "edit_doc", json!({"board": "Work", "title": "T", "old_text": "x", "new_text": "y"})).await.is_ok(), "only one is left");
+        assert!(call(&c, "edit_doc", json!({"board": "Work", "title": "Gone", "old_text": "x", "new_text": "y"})).await.is_err());
     }
 
     #[tokio::test]

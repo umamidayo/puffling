@@ -245,7 +245,7 @@ mod tests {
         let (d, _) = seeded();
         let all = Server::new(d.path().to_path_buf(), d.path().to_path_buf()).unwrap().all_tool_names();
         assert!(all.iter().all(|n| access::allowed(Level::Full, n)));
-        assert_eq!(all.len(), 34);
+        assert_eq!(all.len(), 36);
     }
 
     #[tokio::test]

@@ -596,15 +596,47 @@ mod tests {
         shot(&mut app, "written");
         let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Raw(1))));
         shot(&mut app, "written-raw");
+        let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Cell(1, Some(kanban_core::parts::Cell { line: 3, col: 1, cols: 4 })))));
+        shot(&mut app, "written-cell");
+        for name in ["Engine - Render", "Engine - Sound"] {
+            app.run_op(kanban_core::ops::Op::WriteDoc { title: name.into(), text: Some("# Top\n\nA shadow here\n\n## Part\n\n### Small\n".into()) }).unwrap();
+        }
+        let _ = app.update(Message::Docs(docs::Msg::Open("Engine - Render".into())));
+        app.docs.list_open = true;
+        shot(&mut app, "written-groups");
+        let _ = app.update(Message::Docs(docs::Msg::Find("shadow".into())));
+        app.docs.hits = kanban_core::ops::docs::search(&app.ctx.as_ref().unwrap().docs_dir, "shadow").unwrap();
+        shot(&mut app, "written-search");
+        app.docs.look_for(String::new());
         let _ = app.update(Message::Docs(docs::Msg::List(false)));
         let board_id = app.current.clone().unwrap();
         let folder = std::path::PathBuf::from("C:\\Work\\game");
         let _ = app.update(Message::Branches(crate::app::branches::Msg::Chosen(board_id, Some(folder.clone()))));
         let _ = app.update(Message::Tab(BoardTab::Branches));
-        let b = |name: &str, current, folder: bool, apart| crate::git::Branch { name: name.into(), current, commit: "1a2b3c4".into(), subject: "Draw the shadows once for both eyes".into(), when: 1_798_000_000, folder: folder.then(|| "C:\\Work\\game".into()), apart };
+        let b = |name: &str, current, folder: bool, apart| crate::git::Branch { name: name.into(), current, commit: "1a2b3c4".into(), subject: "Draw the shadows once for both eyes".into(), when: 1_798_000_000, folder: folder.then(|| "C:\\Work\\game".into()), apart, loose: folder.then_some(2) };
         let repo = crate::git::Repo { main: "main".into(), branches: vec![b("feature/shadows", true, true, Some((3, 1))), b("main", false, false, Some((0, 0))), b("old", false, false, Some((0, 9)))] };
         let _ = app.update(Message::Branches(crate::app::branches::Msg::Read(folder, Ok(repo))));
+        let card = app.ctx.as_ref().unwrap().board.columns[0].cards[0].id.clone();
+        let patch = kanban_core::ops::CardPatch { links: Some(vec!["branch:feature/shadows".into(), "commit:1a2b3c4".into()]), ..Default::default() };
+        app.run_op(kanban_core::ops::Op::UpdateCard { card_id: card.clone(), patch }).unwrap();
         shot(&mut app, "branches");
+        {
+            use crate::{app::branches::Msg, git::{Commit, File, Look, What}};
+            let what = What::Branch("feature/shadows".into());
+            let f = |path: &str, lines| File { path: path.into(), lines };
+            let commits = ["Draw the shadows once for both eyes", "Move the pass"].map(|s| Commit { hash: "1a2b3c4".into(), when: 1_798_000_000, who: "Kim".into(), subject: s.into() }).into();
+            let look = Look { commits, files: vec![f("src/render/shadow.rs", Some((12, 3))), f("art/sun.png", None)], loose: vec![f("notes.txt", Some((1, 0)))], ..Look::default() };
+            let _ = app.update(Message::Branches(Msg::Look(what.clone())));
+            let _ = app.update(Message::Branches(Msg::Looked("C:\\Work\\game".into(), what.clone(), Ok(look))));
+            let _ = app.update(Message::Branches(Msg::File(false, "src/render/shadow.rs".into())));
+            let _ = app.update(Message::Branches(Msg::Patch(what, (false, "src/render/shadow.rs".into()), Ok("@@ -1,2 +1,2 @@ fn draw()\n-    twice();\n+    once();\n     end();".into()))));
+            shot(&mut app, "branches-open");
+            let _ = app.update(Message::Tab(BoardTab::Board));
+            shot(&mut app, "branches-board");
+            let _ = app.update(Message::OpenCard(card));
+            shot(&mut app, "branches-card");
+            let _ = app.update(Message::CloseModal);
+        }
         let _ = app.update(Message::Tab(BoardTab::Docs));
         // Links, the cards behind them, a photo and a video, and both shown large.
         let id = board(&app).columns.iter().find_map(|c| c.cards.first()).unwrap().id.clone();

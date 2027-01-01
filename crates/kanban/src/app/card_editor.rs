@@ -550,9 +550,16 @@ const LIT_ID: &str = "card-lit";
 
 /// Scrolls the window so that the piece the keyboard is on can be seen.
 fn reveal_lit() -> Task<Message> {
+    reveal(SCROLL_ID, LIT_ID, false)
+}
+
+/// Scrolls `area` so that `piece` in it can be seen; `top`: so that it's at the top.
+pub fn reveal(area: &'static str, piece: &'static str, top: bool) -> Task<Message> {
     use iced::advanced::widget::{Id, Operation, operate, operation};
-    #[derive(Default)]
     struct Find {
+        area: &'static str,
+        piece: &'static str,
+        top: bool,
         seen: Option<(iced::Rectangle, iced::Vector)>,
         lit: Option<iced::Rectangle>,
     }
@@ -561,25 +568,25 @@ fn reveal_lit() -> Task<Message> {
             next(self);
         }
         fn scrollable(&mut self, id: Option<&Id>, bounds: iced::Rectangle, _: iced::Rectangle, by: iced::Vector, _: &mut dyn operation::Scrollable) {
-            if id == Some(&Id::new(SCROLL_ID)) {
+            if id == Some(&Id::new(self.area)) {
                 self.seen = Some((bounds, by));
             }
         }
         fn container(&mut self, id: Option<&Id>, bounds: iced::Rectangle) {
-            if id == Some(&Id::new(LIT_ID)) {
+            if id == Some(&Id::new(self.piece)) {
                 self.lit = Some(bounds);
             }
         }
         fn finish(&self) -> operation::Outcome<f32> {
             let (Some((seen, by)), Some(lit)) = (self.seen, self.lit) else { return operation::Outcome::None };
             let (top, bottom) = (lit.y - by.y - 12.0 - seen.y, lit.y + lit.height - by.y + 12.0 - seen.y - seen.height);
-            match if top < 0.0 { top } else { bottom.max(0.0) } {
+            match if top < 0.0 || self.top { top } else { bottom.max(0.0) } {
                 0.0 => operation::Outcome::None,
                 y => operation::Outcome::Some(y),
             }
         }
     }
-    operate(Find::default()).then(|y| iced::widget::operation::scroll_by(SCROLL_ID, iced::widget::operation::AbsoluteOffset { x: 0.0, y }))
+    operate(Find { area, piece, top, seen: None, lit: None }).then(move |y| iced::widget::operation::scroll_by(area, iced::widget::operation::AbsoluteOffset { x: 0.0, y }))
 }
 
 /// Around every piece Tab stops at.

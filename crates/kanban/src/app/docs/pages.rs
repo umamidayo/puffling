@@ -1,5 +1,5 @@
 //! The Docs tab layout: the open page over the whole area, and the list of pages and files under it.
-use super::{Msg, RENAME_ID, editor, msg};
+use super::{FIND_ID, Msg, PAGE_ID, RENAME_ID, editor, msg};
 use crate::app::menus::Target;
 use crate::app::people::faces;
 use crate::app::{App, Message};
@@ -19,6 +19,44 @@ use std::time::Instant;
 /// Every row of the list, so the light knows where to glide.
 const ROW_H: f32 = 42.0;
 const BADGE: f32 = 28.0;
+
+/// Between a group and the page's own name, in a title.
+pub const IN: &str = " - ";
+
+/// The group of a page and its own name: `Engine - Sound`.
+pub fn group(title: &str) -> Option<(&str, &str)> {
+    title.split_once(IN).map(|(g, n)| (g.trim(), n.trim())).filter(|(g, n)| !g.is_empty() && !n.is_empty())
+}
+
+/// A small line of the list: a heading of the open page, or a line that was found.
+fn small_line<'a>(words: String, indent: f32, press: Message) -> Element<'a, Message> {
+    let words = container(text(words).size(ts(12.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true);
+    live(container(words).padding(Padding::from([5, 8]).left(indent)), |p, l| p.fill(p.bounds, 9.0, alpha(tok().text, 0.06 * l.hover)))
+        .ink(|l| mix(SOFT, tok().text, l.hover))
+        .on_press(press)
+        .into()
+}
+
+/// The pages that have the searched words, in their name or their text.
+fn found(app: &App) -> Element<'_, Message> {
+    let d = &app.docs;
+    let words = d.find.trim().to_lowercase();
+    let mut list = column![];
+    let mut none = true;
+    for p in &d.pages {
+        let hits: Vec<_> = d.hits.iter().filter(|h| h.title == *p).collect();
+        if hits.is_empty() && !p.to_lowercase().contains(&words) {
+            continue;
+        }
+        none = false;
+        list = list.push(row_face("file-text", p, None, Some(msg(Msg::Open(p.clone())))));
+        list = list.extend(hits.into_iter().map(|h| small_line(h.text.clone(), 45.0, msg(Msg::OpenAt(p.clone(), h.line)))));
+    }
+    if none {
+        list = list.push(container(text("Nothing found").size(ts(13.0)).color(tok().muted)).padding([10, 8]));
+    }
+    list.into()
+}
 
 /// A round badge and a name; `light` is how many rows away its light still is, if it has it.
 fn row_face<'a>(icon: &str, name: &'a str, light: Option<f32>, press: Option<Message>) -> Element<'a, Message> {
@@ -47,7 +85,22 @@ fn list(app: &App) -> Element<'_, Message> {
     let now = Instant::now();
     let line = |r| container(r).height(ts(ROW_H)).align_y(Alignment::Center);
     let mut list = column![];
+    let mut before = None;
     for (n, p) in d.pages.iter().enumerate() {
+        // A group shows by name once it has two pages.
+        let of = group(p).filter(|(g, _)| d.pages.iter().filter(|o| group(o).is_some_and(|x| x.0 == *g)).nth(1).is_some());
+        let open = d.open.as_ref().is_some_and(|e| e.title == *p);
+        if let Some((g, _)) = of {
+            let shut = d.shut.contains(g);
+            if before != Some(g) {
+                list = list.push(line(row_face(if shut { "folder" } else { "folder-open" }, g, None, Some(msg(Msg::Shut(g.into()))))));
+            }
+            before = Some(g);
+            if shut && !open {
+                continue;
+            }
+        }
+        let shown = of.map_or(p.as_str(), |x| x.1);
         let item: Element<'_, Message> = if let Some((_, v)) = d.rename.as_ref().filter(|(from, _)| from == p) {
             well(text_input("Page name", v)
                 .id(RENAME_ID)
@@ -66,7 +119,6 @@ fn list(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .into()
         } else {
-            let open = d.open.as_ref().is_some_and(|e| e.title == *p);
             // It has two versions, and nobody has chosen yet.
             let two = app.said().iter().any(|s| s.page.as_ref() == Some(p) && s.notice.board == app.current).then(|| {
                 let dot = live(Space::new().width(16).height(16), |p, _| p.circle(p.bounds.center(), 8.0, crate::app::messages::amber()));
@@ -75,7 +127,7 @@ fn list(app: &App) -> Element<'_, Message> {
             let here = app.at_page(p);
             let light = open.then(|| d.lit.map_or(0.0, |l| l.at(now) - n as f32));
             row![
-                mouse_area(row_face("file-text", p, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))).on_right_press(Message::Context(Target::Page(p.clone()))),
+                mouse_area(row_face("file-text", shown, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))).on_right_press(Message::Context(Target::Page(p.clone()))),
             ]
             .push(two)
             .push((!here.is_empty()).then(|| faces(&here, ts(20.0))))
@@ -86,7 +138,17 @@ fn list(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .into()
         };
-        list = list.push(line(item));
+        let inset = if of.is_some() { 14.0 } else { 0.0 };
+        list = list.push(container(line(item)).padding(Padding::ZERO.left(inset)));
+        // The open page's headings, to go to them.
+        let heads = d.open.as_ref().filter(|_| open).map(|e| e.outline()).filter(|h| h.len() > 1).unwrap_or_default();
+        if !heads.is_empty() {
+            let words = if d.folded { format!("Show {} headings", heads.len()) } else { "Hide headings".into() };
+            let top = heads.iter().map(|h| h.1).min().unwrap_or(1);
+            let shown = heads.into_iter().filter(|_| !d.folded);
+            list = list.extend(shown.map(|(i, level, words)| small_line(words, inset + 45.0 + 12.0 * f32::from((level - top).min(3)), msg(Msg::Jump(i)))));
+            list = list.push(small_line(words, inset + 45.0, msg(Msg::Fold)));
+        }
     }
     list = list.push(row_face("plus", "New page", None, Some(msg(Msg::New))));
     if !d.files.is_empty() {
@@ -103,6 +165,9 @@ fn list(app: &App) -> Element<'_, Message> {
         let open = mouse_area(row_face(icon, f, None, kind.map(|_| msg(Msg::OpenFile(f.clone()))))).on_right_press(Message::Context(Target::File(f.clone())));
         list = list.push(row![open, round("trash-2", "Delete", Some(msg(Msg::RemoveFile(f.clone()))))].align_y(Alignment::Center));
     }
+    let find = well(text_input("Search the pages", &d.find).id(FIND_ID).on_input(|v| msg(Msg::Find(v))).size(ts(13.0)).padding([8, 12]).style(theme::text_input_style), false);
+    let list = if d.find.trim().is_empty() { list.into() } else { found(app) };
+    let list = column![find, list].spacing(6);
     let list = scroll(scrollable(container(list).padding(Padding::new(8.0).left(0).right(14))).auto_scroll(true).height(Fill));
     mouse_area(list).on_right_press(Message::Context(Target::Pages)).into()
 }
@@ -170,7 +235,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             }
             let body = column![title, column![linked_from(app, &e.title), slot, editor::view(app, e)]].spacing(10).max_width(1000);
             let right = if app.main_width() < 700.0 { 20.0 } else { 44.0 };
-            scroll(scrollable(container(body).padding(Padding::new(20.0).left(44).right(right))).auto_scroll(true).height(Fill).width(Fill))
+            scroll(scrollable(container(body).padding(Padding::new(20.0).left(44).right(right))).id(PAGE_ID).auto_scroll(true).height(Fill).width(Fill))
         }
         None => nothing("No page open", Some(action("plus", "New page").on_press(msg(Msg::New)).into())),
     };

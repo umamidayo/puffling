@@ -27,6 +27,24 @@ pub fn is_file(link: &str) -> bool {
     link.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
 }
 
+/// `branch:feature/x`, in a card's links and in pages.
+pub fn branch(link: &str) -> Option<&str> {
+    link.strip_prefix("branch:").filter(|b| !b.is_empty())
+}
+
+/// `commit:1a2b3c4`.
+pub fn commit(link: &str) -> Option<&str> {
+    link.strip_prefix("commit:").filter(|c| !c.is_empty())
+}
+
+/// Whether words written as code may name something of the project: a path, a branch or a commit.
+pub fn names(code: &str) -> bool {
+    let bare = code.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
+    let ext = Path::new(bare).extension().is_some_and(|e| { let e = e.to_string_lossy().to_ascii_lowercase(); OPENS.contains(&e.as_str()) || READS.contains(&e.as_str()) });
+    let odd = code.contains(|c: char| c.is_whitespace() || "(){}<>\"'=,;*?|".contains(c)) || code.contains("//");
+    !odd && (crate::git::is_hash(code) || ext || code.contains('/') && code.len() > 3)
+}
+
 /// Whether a link in a page is to a file or folder: `file:` or a plain path, and no other scheme (`mailto:`, `C:` is one letter).
 pub fn is_path(url: &str) -> bool {
     let scheme = url.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !s.contains('.'));
@@ -203,6 +221,9 @@ mod tests {
         }
         for not in ["https://a.b", "mailto:x@y.z", "javascript:x", "card:1", "#top", ""] {
             assert!(!is_path(not), "{not}");
+        }
+        for (code, yes) in [("src/a.rs:12", true), ("a.luau", true), ("feature/x", true), ("6b83fef", true), ("nil", false), ("input.set_look", false), ("a / b", false), ("x(a/b)", false), ("https://a.b/c", false), ("//", false)] {
+            assert_eq!(names(code), yes, "{code}");
         }
         assert!(typed("\"C:\\a b\\c.txt\"").is_some() && typed("\\\\server\\a").is_none() && typed("C:").is_none() && typed("hello").is_none());
     }

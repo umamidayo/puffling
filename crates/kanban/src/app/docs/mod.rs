@@ -35,6 +35,10 @@ pub const AUTOSAVE: Duration = Duration::from_millis(500);
 const AUTOSAVE_SEEN: Duration = Duration::from_millis(200);
 
 pub const RENAME_ID: &str = "doc-rename";
+const FIND_ID: &str = "docs-find";
+/// The open page's scroll area, and the block in it to scroll to.
+const PAGE_ID: &str = "doc-page";
+const JUMP_ID: &str = "doc-jump";
 
 #[derive(Default)]
 pub struct State {
@@ -59,6 +63,15 @@ pub struct State {
     pub shapes: HashMap<PathBuf, Option<Shape>>,
     /// The page is moved aside, so the list shows.
     pub list_open: bool,
+    /// What's searched for in the pages, and where it is.
+    pub find: String,
+    pub hits: Vec<kanban_core::ops::docs::Hit>,
+    /// The block to scroll to.
+    pub jump: Option<usize>,
+    /// The open page's headings are folded away.
+    pub folded: bool,
+    /// The groups whose pages are folded away.
+    pub shut: std::collections::HashSet<String>,
     /// The light in the list on its way to the open page, in rows. `None`: no page is open.
     pub lit: Option<Glide>,
 }
@@ -80,6 +93,14 @@ impl State {
             Some(Some(Loaded::Film(_, t))) => *t,
             Some(Some(Loaded::Clip(t))) => t.or_else(|| Some(self.shapes.get(path)?.as_ref()?.length)),
             _ => None,
+        }
+    }
+
+    /// Starts a search, or ends it with nothing to find.
+    pub fn look_for(&mut self, words: String) {
+        self.find = words;
+        if self.find.trim().is_empty() {
+            self.hits.clear();
         }
     }
 
@@ -122,6 +143,19 @@ pub enum Msg {
     PickFile(bool),
     /// Asks for a file, or a folder (`true`), and links to it where the typing is.
     PickLink(bool),
+    /// Ctrl+F: puts the keyboard in the pages' search.
+    AskFind,
+    Find(String),
+    Hits(String, Vec<kanban_core::ops::docs::Hit>),
+    /// Opens a page at a line of its text.
+    OpenAt(String, usize),
+    /// Scrolls to a block of the open page.
+    Jump(usize),
+    /// Shows or hides the open page's headings, and the pages of a group.
+    Fold,
+    Shut(String),
+    /// Renames a page to be in a group.
+    Group(String),
     LinkPicked(String, Option<PathBuf>),
     FilePicked(String, Option<PathBuf>),
     /// A file dropped on the window.
@@ -651,6 +685,53 @@ impl App {
                 return self.docs_msg(Msg::Open(title));
             }
             Msg::Go(editor::Goal::File(link)) => self.open_linked(&link),
+            Msg::Go(editor::Goal::Branch(b)) => return self.update(Message::Branches(super::branches::Msg::Look(crate::git::What::Branch(b)))),
+            Msg::Go(editor::Goal::Commit(c)) => return self.update(Message::Branches(super::branches::Msg::Look(crate::git::What::Commit(c)))),
+            Msg::Go(editor::Goal::Code(words)) => return self.update(Message::Branches(super::branches::Msg::Find(words))),
+            Msg::AskFind => {
+                self.docs.list_open = true;
+                return iced::widget::operation::focus(FIND_ID);
+            }
+            Msg::Find(words) => {
+                self.docs.look_for(words.clone());
+                let Some(dir) = self.ctx.as_ref().map(|c| c.docs_dir.clone()).filter(|_| !words.trim().is_empty()) else { return Task::none() };
+                // What's typed just now counts too.
+                self.flush_doc();
+                let of = words.clone();
+                return Task::perform(blocking(move || kanban_core::ops::docs::search(&dir, &words).unwrap_or_default()), move |h| msg(Msg::Hits(of.clone(), h.unwrap_or_default())));
+            }
+            Msg::Hits(of, hits) => {
+                // Typing went on meanwhile.
+                if of == self.docs.find {
+                    self.docs.hits = hits;
+                }
+            }
+            Msg::OpenAt(title, line) => {
+                if self.docs.open.as_ref().is_none_or(|e| e.title != title) {
+                    let _ = self.docs_msg(Msg::Open(title.clone()));
+                }
+                if let Some(i) = self.docs.open.as_ref().filter(|e| e.title == title).and_then(|e| e.block_at(line)) {
+                    return self.docs_msg(Msg::Jump(i));
+                }
+            }
+            Msg::Jump(i) => {
+                self.docs.jump = Some(i);
+                self.docs.list_open &= !self.list_over_page();
+                return super::card_editor::reveal(PAGE_ID, JUMP_ID, true);
+            }
+            Msg::Fold => self.docs.folded = !self.docs.folded,
+            Msg::Shut(group) => {
+                if !self.docs.shut.remove(&group) {
+                    self.docs.shut.insert(group);
+                }
+            }
+            Msg::Group(title) => {
+                let name = pages::group(&title).map_or(title.as_str(), |g| g.1);
+                let to = format!("Group{}{name}", pages::IN);
+                let task = self.docs_msg(Msg::StartRename(title.clone()));
+                self.docs.rename = Some((title, to));
+                return task;
+            }
             Msg::PickLink(folder) => {
                 let Some(open) = &mut self.docs.open else { return Task::none() };
                 open.clear_slash();
@@ -683,6 +764,7 @@ impl App {
                 };
                 let typed = if let editor::Msg::Edit(i, Action::Edit(Edit::Insert('['))) = &m { Some(*i) } else { None };
                 let asks_link = matches!(m, editor::Msg::LinkAsk(_));
+                let cell = matches!(m, editor::Msg::Cell(_, Some(_)) | editor::Msg::CellNext | editor::Msg::Row(true));
                 let types = matches!(&m, editor::Msg::Edit(_, a) if a.is_edit()) || matches!(m, editor::Msg::Enter(_) | editor::Msg::Backspace(_));
                 if types && self.shows_cloud() {
                     self.here.key();
@@ -700,8 +782,15 @@ impl App {
                         }
                     }
                     let Some(open) = &mut self.docs.open else { return Task::none() };
-                    // A card or page opens at a click; an address needs Ctrl, so its words can be clicked into.
-                    if let Some(goal) = clicked.and_then(|i| open.link_here(i)).filter(|g| self.ctrl || !matches!(g, editor::Goal::Web(_) | editor::Goal::File(_))) {
+                    // A card, page, branch or commit opens at a click; an address or file needs Ctrl, so its words can be
+                    // clicked into.
+                    let goal = clicked.and_then(|i| open.link_here(i)).filter(|g| match g {
+                        editor::Goal::Web(_) | editor::Goal::File(_) => self.ctrl,
+                        editor::Goal::Code(c) => self.ctrl || crate::git::is_hash(c) || self.branch_named(c).is_some(),
+                        _ => true,
+                    });
+                    let Some(open) = &mut self.docs.open else { return Task::none() };
+                    if let Some(goal) = goal {
                         return self.docs_msg(Msg::Go(goal));
                     }
                     // On a line of its own it becomes the picture.
@@ -710,6 +799,9 @@ impl App {
                     }
                     if let Some(i) = typed.filter(|i| open.asks_mention(*i)) {
                         return self.open_menu(MenuId::Mention(i));
+                    }
+                    if cell {
+                        return Task::batch([iced::widget::operation::focus(editor::CELL_ID), iced::widget::operation::move_cursor_to_end(editor::CELL_ID)]);
                     }
                     if asks_link && open.link.is_some() {
                         return iced::widget::operation::focus(editor::LINK_ID);
@@ -1731,6 +1823,86 @@ mod tests {
         press(&mut app, editor::Msg::Edit(2, Action::Edit(Edit::Insert('z'))));
         assert!(app.flush_doc());
         assert_eq!(file(&app, "W"), "- [ ] a\r\n- [x] b\r\n\r\nz\r\n");
+    }
+
+    #[test]
+    fn a_table_is_typed_in_cell_by_cell() {
+        use kanban_core::parts::Cell;
+        let (_d, mut app) = test_app();
+        let md = "| ID | Note |\n|---|---|\n| 1 | a |\n| 2 | b |\n";
+        write(&mut app, "P", md);
+        let _ = app.update(Message::Docs(Msg::Open("P".into())));
+        // Somewhere on the page, a click is on the last cell of the first row.
+        let (w, h) = (app.size.width, app.size.height);
+        let hit = (0..(h as u32 / 8)).flat_map(|y| (4..10).map(move |x| iced::Point::new(w * x as f32 / 10.0, y as f32 * 8.0))).find(|p| {
+            let mut ui = see(&app);
+            ui.point_at(*p);
+            let _ = ui.simulate(iced_test::simulator::click());
+            ui.into_messages().any(|m| matches!(m, Message::Docs(Msg::Editor(editor::Msg::Cell(0, Some(c)))) if (c.line, c.col) == (2, 1)))
+        });
+        assert!(hit.is_some());
+        press(&mut app, editor::Msg::Cell(0, Some(Cell { line: 2, col: 1, cols: 2 })));
+        let at = |app: &App| app.docs.open.as_ref().unwrap().cell(0).map(|(c, t)| (c.line, c.col, t.to_string()));
+        assert_eq!(at(&app), Some((2, 1, "a".into())));
+        press(&mut app, editor::Msg::CellInput("x | ".into()));
+        assert_eq!(at(&app), Some((2, 1, "x | ".into())), "what's typed stays as it is");
+        press(&mut app, editor::Msg::CellNext);
+        assert_eq!(at(&app), Some((3, 0, "2".into())));
+        press(&mut app, editor::Msg::Row(true));
+        press(&mut app, editor::Msg::CellInput("3".into()));
+        press(&mut app, editor::Msg::CellNext);
+        press(&mut app, editor::Msg::CellNext);
+        assert_eq!(at(&app), None, "that was the last one");
+        assert!(app.flush_doc());
+        assert_eq!(file(&app, "P"), "| ID | Note |\n|---|---|\n| 1 | x \\| |\n| 2 | b |\n| 3 |  |\n");
+        // From the heads over the dashes; the heads can't go.
+        press(&mut app, editor::Msg::Cell(0, Some(Cell { line: 0, col: 1, cols: 2 })));
+        press(&mut app, editor::Msg::Row(false));
+        press(&mut app, editor::Msg::CellNext);
+        assert_eq!(at(&app), Some((2, 0, "1".into())));
+        press(&mut app, editor::Msg::Row(false));
+        assert!(app.flush_doc());
+        assert_eq!(file(&app, "P"), "| ID | Note |\n|---|---|\n| 2 | b |\n| 3 |  |\n");
+        press(&mut app, editor::Msg::Cell(0, Some(Cell { line: 2, col: 0, cols: 2 })));
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
+        assert_eq!(at(&app), None);
+        // Typed into a table that someone else changed meanwhile, nothing is mixed up.
+        press(&mut app, editor::Msg::Cell(0, Some(Cell { line: 2, col: 0, cols: 2 })));
+        write(&mut app, "P", md);
+        app.refresh_docs();
+        press(&mut app, editor::Msg::CellInput("zz".into()));
+        assert!(app.flush_doc());
+        assert_eq!(file(&app, "P"), md);
+    }
+
+    #[test]
+    fn pages_are_searched_grouped_and_outlined() {
+        let (_d, mut app) = test_app();
+        write(&mut app, "Engine - Render", "# Top\n\nshadow here\n\n## Part\n\n### Small one\n\nend shadow\n");
+        write(&mut app, "Engine - Sound", "x");
+        write(&mut app, "Notes", "y");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        act(&mut app, |ui| drop(ui.click("Render").unwrap()));
+        let e = app.docs.open.as_ref().unwrap();
+        assert_eq!(e.outline().iter().map(|h| (h.1, h.2.as_str())).collect::<Vec<_>>(), [(1, "Top"), (2, "Part"), (3, "Small one")]);
+        assert_eq!((e.block_at(0), e.block_at(2), e.block_at(8), e.block_at(99)), (Some(0), Some(1), Some(4), Some(4)));
+        assert!(see(&app).find("Small one").is_ok());
+        act(&mut app, |ui| drop(ui.click("Engine").unwrap()));
+        assert!(see(&app).find("Sound").is_err() && see(&app).find("Notes").is_ok(), "its pages are folded away");
+        act(&mut app, |ui| drop(ui.click("Engine").unwrap()));
+        let _ = app.update(msg(Msg::Find("shadow".into())));
+        let hits = kanban_core::ops::docs::search(&app.ctx.as_ref().unwrap().docs_dir, "shadow").unwrap();
+        let _ = app.update(msg(Msg::Hits("shad".into(), hits.clone())));
+        assert!(app.docs.hits.is_empty(), "an older search");
+        let _ = app.update(msg(Msg::Hits("shadow".into(), hits)));
+        act(&mut app, |ui| drop(ui.click("end shadow").unwrap()));
+        assert_eq!(app.docs.jump, Some(4));
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
+        assert!(app.docs.find.is_empty() && app.docs.hits.is_empty());
+        // Into a group: the name is ready to type on.
+        let _ = app.update(msg(Msg::Group("Notes".into())));
+        let _ = app.update(msg(Msg::CommitRename));
+        assert!(app.docs.pages.contains(&"Group - Notes".to_string()));
     }
 
     #[test]

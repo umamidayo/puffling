@@ -156,6 +156,9 @@ pub fn link_name(link: &str) -> String {
     if crate::linked::is_file(link) {
         return crate::linked::name(link);
     }
+    if let Some(name) = crate::linked::branch(link).or(crate::linked::commit(link)) {
+        return name.into();
+    }
     if !is_web(link) {
         return link.into();
     }
@@ -164,7 +167,7 @@ pub fn link_name(link: &str) -> String {
 }
 
 pub fn link_icon(link: &str) -> &'static str {
-    if is_web(link) { "globe" } else if crate::linked::is_file(link) { "file-symlink" } else { "file-text" }
+    if is_web(link) { "globe" } else if crate::linked::branch(link).is_some() { "git-branch" } else if crate::linked::commit(link).is_some() { "git-commit-horizontal" } else if crate::linked::is_file(link) { "file-symlink" } else { "file-text" }
 }
 
 /// The web address that was typed, also without its `https://`.
@@ -208,7 +211,7 @@ impl App {
 
     /// Whether a click can open the link: a page may be gone.
     fn link_opens(&self, link: &str) -> bool {
-        is_web(link) || crate::linked::is_file(link) || self.page_named(link).is_some()
+        is_web(link) || crate::linked::is_file(link) || crate::linked::branch(link).or(crate::linked::commit(link)).is_some() || self.page_named(link).is_some()
     }
 
     /// The choices for one detail; pages are strips, the rest circles.
@@ -257,7 +260,8 @@ impl App {
                 let typed = self.menu.as_ref().filter(|o| o.id == MenuId::Detail(d)).and_then(|o| {
                     let words = o.query.trim();
                     let path = crate::linked::typed(words).map(|p| crate::linked::link_to(&p, self.project().as_deref()));
-                    Some((words, path.or_else(|| typed_address(words))?))
+                    let commit = crate::git::is_hash(words).then(|| format!("commit:{}", words.to_lowercase()));
+                    Some((words, path.or(commit).or_else(|| typed_address(words))?))
                 });
                 if let Some((words, address)) = typed.filter(|(_, a)| !has(a)) {
                     v.push(Strip::new(format!("Link {words}"), Badge::new("plus", tok().accent), pick(Pick::Link(address))));
@@ -269,6 +273,9 @@ impl App {
                     v.push(Strip::new(name, Badge::new(icon, resolve("yellow")), pick(Pick::Browse(folder))));
                 }
                 v.extend(self.docs.pages.iter().map(|p| Strip::new(p.clone(), Badge::new("file-text", tok().accent), pick(Pick::Link(p.clone()))).on(has(p))));
+                // Those the card has are above, with its other links.
+                let branches = self.branches().map_or(&[][..], |r| &r.branches);
+                v.extend(branches.iter().map(|b| (b, format!("branch:{}", b.name))).filter(|(_, l)| !has(l)).map(|(b, l)| Strip::new(b.name.clone(), Badge::new("git-branch", resolve("green")), pick(Pick::Link(l)))));
             }
         }
         if d.kind().is_some() {
@@ -302,6 +309,7 @@ impl App {
                 }
             }
             Pick::Open(link) if crate::linked::is_file(&link) => self.open_linked(&link),
+            Pick::Open(link) if crate::linked::branch(&link).or(crate::linked::commit(&link)).is_some() => return self.update(Message::Branches(super::branches::look(&link))),
             Pick::Open(link) if is_web(&link) => return self.update(Message::Docs(super::docs::Msg::OpenLink(link))),
             Pick::Open(title) => {
                 let closed = self.update(Message::CloseModal);
@@ -411,6 +419,15 @@ impl App {
             let now = (Badge::new(link_icon(l), resolve("blue")), link_name(l));
             let opens = self.link_opens(l);
             let file = crate::linked::is_file(l);
+            if let Some(b) = crate::linked::branch(l) {
+                let (words, color) = self.branch_stands(b).unwrap_or_else(|| (String::new(), resolve("blue")));
+                let p = piece("Branch", Some((Badge::new("git-branch", color), link_name(l))), open, keyed, false).on_press(Message::Detail(Pick::Open(l.clone())));
+                return hint(p, if words.is_empty() { "See its work".into() } else { format!("{words}: see its work") }, iced::widget::tooltip::Position::Bottom);
+            }
+            if crate::linked::commit(l).is_some() {
+                let p = piece("Commit", Some(now), open, keyed, false).on_press(Message::Detail(Pick::Open(l.clone())));
+                return hint(p, "See what it changed", iced::widget::tooltip::Position::Bottom);
+            }
             let p = piece(if web { "Web page" } else if file { "Linked file" } else { "Linked page" }, Some(now), open, keyed, false).on_press(if opens { Message::Detail(Pick::Open(l.clone())) } else { toggle.clone() });
             hint(p, if web { l.clone() } else if file { crate::linked::path_of(l, self.project().as_deref()).map_or_else(|e| e, |p| p.display().to_string()) } else if opens { "Open this page".into() } else { "This page is gone".into() }, iced::widget::tooltip::Position::Bottom)
         });

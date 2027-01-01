@@ -9,6 +9,7 @@ use crate::widgets::carets::{Mark, carets};
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, code_box, mix, tok, ts};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack, text, text_editor, text_input};
 use iced::{Border, Color, Element, Fill, Font, Padding, Theme};
+use kanban_core::parts::{self, Cell};
 use kanban_core::markdown::{self, Block, CalloutKind, Kind, Page, Span, Style};
 use iced::widget::text_editor::{Action, Cursor, Edit, Motion, Position};
 use std::collections::HashSet;
@@ -42,6 +43,8 @@ pub struct Editor {
     pub slash: Option<usize>,
     /// The kept-as-written block whose Markdown is being edited, by its key.
     raw: Option<u64>,
+    /// The table cell that's typed in: its block's key, the block's text with it, the cell, and what's typed.
+    cell: Option<(u64, String, Cell, String)>,
     /// What others just wrote.
     pub washes: Vec<Wash>,
     /// The board's project folder on this computer.
@@ -100,10 +103,21 @@ fn changed(old: &str, new: &str) -> Range<usize> {
     from..new.len() - tail
 }
 
+/// What words written as code may name.
+pub fn code_goal(words: &str, s: &Style) -> Option<Goal> {
+    (matches!(s, Style::Code) && crate::linked::names(words)).then(|| Goal::Code(words.into()))
+}
+
 /// The focused block and its text.
 pub type Spot = Option<(usize, String)>;
 
 pub const LINK_ID: &str = "doc-link";
+pub const CELL_ID: &str = "doc-cell";
+
+/// Whether the cell is one of a table's heads: the line under it is the one of dashes.
+fn is_head(md: &str, c: Cell) -> bool {
+    parts::parts(md).iter().any(|p| matches!(p, parts::Part::Table { line, .. } if *line == c.line))
+}
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -136,6 +150,13 @@ pub enum Msg {
     Raw(usize),
     /// Ticks the task on a line of a block that's kept as written, or unticks it.
     Tick(usize, usize),
+    /// Types in a cell of a table; `None`: done.
+    Cell(usize, Option<Cell>),
+    CellInput(String),
+    /// Goes on to the next cell.
+    CellNext,
+    /// Adds an empty row under the cell's, or takes its row away (`false`).
+    Row(bool),
     /// Puts Markdown in place of the block, and edits it there.
     Write(usize, &'static str),
 }
@@ -148,6 +169,10 @@ pub enum Goal {
     Web(String),
     /// A file or folder of this computer: the link as it's written.
     File(String),
+    Branch(String),
+    Commit(String),
+    /// Words written as code that may name a file, branch or commit of the project.
+    Code(String),
 }
 
 /// What words in this style lead to.
@@ -156,6 +181,8 @@ pub fn goal(s: &Style) -> Option<Goal> {
         Style::Page(p) => Some(Goal::Page(p.clone())),
         Style::Link(u) => Some(match u.strip_prefix(markdown::CARD) {
             Some(id) => Goal::Card(id.into()),
+            None if let Some(b) = crate::linked::branch(u) => Goal::Branch(b.into()),
+            None if let Some(c) = crate::linked::commit(u) => Goal::Commit(c.into()),
             None if crate::linked::is_path(u) => Goal::File(u.clone()),
             None => Goal::Web(u.clone()),
         }),
@@ -178,7 +205,7 @@ impl Editor {
         let (expanded, next_key) = (vec![false; page.blocks.len()], page.blocks.len() as u64);
         Editor {
             title: title.into(), page, contents, expanded, keys: (0..next_key).collect(), next_key, focus: None, dirty_at: None, conflict: None,
-            link: None, slash: None, raw: None, saved_text: text.into(), id: None, refused: None, washes: Vec::new(), project: None,
+            link: None, slash: None, raw: None, cell: None, saved_text: text.into(), id: None, refused: None, washes: Vec::new(), project: None,
         }
     }
 
@@ -307,7 +334,7 @@ impl Editor {
     pub fn link_here(&self, i: usize) -> Option<Goal> {
         let b = self.page.blocks.get(i).filter(|b| text_like(&b.kind))?;
         let at = spans::offset_of(&b.text, self.contents.get(i)?.cursor().position);
-        spans::with_addresses(&b.text, &b.spans).into_iter().filter(|s| s.range.start < at && at < s.range.end).find_map(|s| goal(&s.style))
+        spans::with_addresses(&b.text, &b.spans).into_iter().filter(|s| s.range.start < at && at < s.range.end).find_map(|s| goal(&s.style).or_else(|| code_goal(&b.text[s.range], &s.style)))
     }
 
     /// Whether `[[` was just typed in block `i`.
@@ -343,6 +370,10 @@ impl Editor {
 
     /// Draws the block whose Markdown was edited, unless that's block `but`.
     pub fn close_raw(&mut self, but: Option<usize>) -> bool {
+        // What's typed in a cell is on the page already.
+        if self.cell.take().is_some() {
+            return true;
+        }
         if self.raw.is_none() || but.is_some_and(|i| self.raw(i)) {
             return false;
         }
@@ -526,6 +557,47 @@ impl Editor {
         }
         self.focus = Some(i);
         self.insert_code(text.into(), code::detect(text).tag().into(), None)
+    }
+
+    /// The cell that's typed in and its block, unless someone else changed the table.
+    fn cell_here(&mut self) -> Option<(usize, Cell)> {
+        let (key, md, c, _) = self.cell.as_ref()?;
+        let here = self.block_of(*key).filter(|i| self.page.blocks[*i].text == *md).map(|i| (i, *c));
+        if here.is_none() {
+            self.cell = None;
+        }
+        here
+    }
+
+    fn write_table(&mut self, i: usize, md: String, c: Cell, typed: String) {
+        self.cell = Some((self.keys[i], md.clone(), c, typed));
+        self.set_text(i, md, Vec::new(), 0);
+    }
+
+    /// The cell of block `i` that's typed in, and what's typed.
+    pub fn cell(&self, i: usize) -> Option<(Cell, &str)> {
+        let (_, md, c, typed) = self.cell.as_ref().filter(|c| self.keys.get(i) == Some(&c.0))?;
+        (self.page.blocks[i].text == *md).then_some((*c, typed.as_str()))
+    }
+
+    /// The headings: their block, level and words.
+    pub fn outline(&self) -> Vec<(usize, u8, String)> {
+        let blocks = self.page.blocks.iter().enumerate();
+        blocks.flat_map(|(i, b)| match b.kind {
+            Kind::Heading => vec![(i, 1, b.text.clone())],
+            Kind::Subheading => vec![(i, 2, b.text.clone())],
+            Kind::Markdown if b.text.starts_with('#') => parts::parts(&b.text).into_iter().filter_map(|p| if let parts::Part::Heading(l, w) = p { Some((i, l, w.text)) } else { None }).collect(),
+            _ => Vec::new(),
+        }).filter(|h| !h.2.trim().is_empty()).collect()
+    }
+
+    /// The block that holds this line of the page as it's written.
+    pub fn block_at(&self, line: usize) -> Option<usize> {
+        let mut end = 0;
+        markdown::pieces(&self.page).iter().position(|(b, gap)| {
+            end += b.matches('\n').count() + gap.matches('\n').count();
+            line < end
+        }).or(self.page.blocks.len().checked_sub(1))
     }
 
     /// The block typing goes on in, for what's put there from elsewhere: a new line when that's code or the like.
@@ -758,6 +830,48 @@ impl Editor {
                 let text = kanban_core::parts::tick(&b.text, line)?.replace("\r\n", "\n");
                 self.set_text(i, text, Vec::new(), 0);
             }
+            Msg::Cell(i, cell) => {
+                self.close_raw(None);
+                let (key, b) = (*self.keys.get(i)?, self.page.blocks.get(i).filter(|b| b.kind == Kind::Markdown)?);
+                if let Some(c) = cell {
+                    self.cell = Some((key, b.text.clone(), c, parts::cell(&b.text, c)?));
+                    self.focus = Some(i);
+                    self.slash = None;
+                }
+            }
+            Msg::CellInput(v) => {
+                let (i, c) = self.cell_here()?;
+                let md = parts::set_cell(&self.page.blocks[i].text, c, &v)?.replace("\r\n", "\n");
+                self.write_table(i, md, c, v);
+            }
+            Msg::CellNext => {
+                let (i, mut c) = self.cell_here()?;
+                let md = &self.page.blocks[i].text;
+                (c.line, c.col) = if c.col + 1 < c.cols { (c.line, c.col + 1) } else { (c.line + 1, 0) };
+                // From the heads over the line under them.
+                if c.col == 0 && is_head(md, Cell { line: c.line - 1, ..c }) {
+                    c.line += 1;
+                }
+                let next = parts::cell(md, c).is_some().then_some(c);
+                return self.update(Msg::Cell(i, next));
+            }
+            Msg::Row(add) => {
+                let (i, mut c) = self.cell_here()?;
+                let md = &self.page.blocks[i].text;
+                let head = is_head(md, c);
+                if add {
+                    if head {
+                        c.line += 1;
+                    }
+                    let md = parts::add_row(md, c)?.replace("\r\n", "\n");
+                    (c.line, c.col) = (c.line + 1, 0);
+                    self.write_table(i, md, c, String::new());
+                } else if !head {
+                    let md = parts::remove_row(md, c)?.replace("\r\n", "\n");
+                    self.set_text(i, md, Vec::new(), 0);
+                    self.cell = None;
+                }
+            }
             Msg::Write(i, md) => {
                 self.page.blocks.get(i)?;
                 self.clear_slash();
@@ -853,6 +967,7 @@ fn bind(i: usize, k: text_editor::KeyPress, code: bool) -> Option<text_editor::B
             "i" => Some(Msg::Style(i, Style::Italic)),
             "e" => Some(Msg::Style(i, Style::Code)),
             "k" => Some(Msg::LinkAsk(i)),
+            "f" => return Some(text_editor::Binding::Custom(Message::Docs(super::Msg::AskFind))),
             _ => None,
         },
         Key::Named(Named::Enter) if !shift && !cmd && !code => Some(Msg::Enter(i)),
@@ -947,7 +1062,7 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block, marks: Ve
             let top = row![text("Markdown").size(ts(11.0)).color(tok().muted).width(Fill), done].align_y(iced::Alignment::Center);
             container(column![top, carets(editor, &b.text, Vec::new(), ts(code::SIZE), MONO, true, marks)].spacing(6)).padding([8, 12]).style(code_box).into()
         }
-        Kind::Markdown => super::written::view(i, &b.text),
+        Kind::Markdown => super::written::view(i, &b.text, e.cell(i)),
     }
 }
 
@@ -958,6 +1073,8 @@ pub fn view<'a>(app: &'a App, e: &'a Editor) -> Element<'a, Message> {
     for (i, b) in e.page.blocks.iter().enumerate() {
         let block = super::toolbar::with_tools(app, e, i, block_view(app, e, i, b, marks.remove(&i).unwrap_or_default()));
         keys.push(e.keys[i]);
+        let block = container(block);
+        let block = if app.docs.jump == Some(i) { block.id(super::JUMP_ID) } else { block };
         col = col.push(mouse_area(block).on_right_press(Message::Context(Target::Block(i))));
         if let Some((_, _, url)) = e.link.as_ref().filter(|l| l.0 == i) {
             let input = text_input("Paste a link and press Enter (empty removes it)", url)

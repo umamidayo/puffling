@@ -740,18 +740,32 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
         rest += about(&label, 10.0) + 22.0;
         right = right.push(container(roll(label, 10.0, iced::Font::with_name("Segoe UI"), c)).padding([1, 7]).id("card-due").style(theme::count_pill(tok().bg, c)));
     }
-    if let [link] = &card.links[..] {
+    // The branch a card is worked on shows by name, in the color of how far it is.
+    let (branches, links): (Vec<&String>, Vec<&String>) = card.links.iter().partition(|l| crate::linked::branch(l).is_some());
+    for l in branches {
+        let name = crate::linked::branch(l).unwrap_or_default();
+        let (stands, color) = app.branch_stands(name).unwrap_or_else(|| ("See its work".into(), resolve("blue")));
+        // The end of a long name tells more than its start.
+        let skip = name.chars().count().saturating_sub(26);
+        let short = if skip > 0 { format!("…{}", name.chars().skip(skip + 1).collect::<String>()) } else { name.to_string() };
+        names += about(&short, 11.0) + 28.0;
+        let words = row![icons::ui("git-branch", 11.0, color), text(short).size(ts(11.0)).font(MEDIUM).color(mix(color, Color::WHITE, 0.25)).wrapping(text::Wrapping::None)].spacing(4).align_y(Alignment::Center);
+        let open = button(words).padding(0).style(theme::button_ghost).on_press(Message::Branches(super::branches::look(l)));
+        chips = chips.push(hint(open, stands, Position::Top));
+    }
+    if let [link] = links[..] {
         rest += ts(11.0) + 8.0;
         let to = match () {
             _ if is_web(link) => super::docs::Msg::OpenLink(link.clone()),
             _ if crate::linked::is_file(link) => super::docs::Msg::Go(super::docs::editor::Goal::File(link.clone())),
+            _ if let Some(c) = crate::linked::commit(link) => super::docs::Msg::Go(super::docs::editor::Goal::Commit(c.into())),
             _ => super::docs::Msg::Open(link.clone()),
         };
         let open = button(icons::ui(super::details::link_icon(link), 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(to));
         right = right.push(hint(open, super::details::link_name(link), Position::Top));
-    } else if !card.links.is_empty() {
+    } else if !links.is_empty() {
         rest += ts(21.0) + 11.0;
-        right = right.push(row![icons::ui("link", 11.0, SOFT), text(card.links.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));
+        right = right.push(row![icons::ui("link", 11.0, SOFT), text(links.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));
     }
     if !card.comments.is_empty() {
         rest += ts(21.0) + 11.0;

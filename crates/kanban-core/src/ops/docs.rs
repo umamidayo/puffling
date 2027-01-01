@@ -67,6 +67,57 @@ pub fn read_doc(docs_dir: &Path, title: &str) -> Result<String, OpError> {
     }
 }
 
+/// A line of a page that has the searched words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub title: String,
+    /// From 0.
+    pub line: usize,
+    /// What's around the words.
+    pub text: String,
+}
+
+/// The lines that hold `words`, whatever their case: of each page the first 20, and 200 in all.
+pub fn search(docs_dir: &Path, words: &str) -> Result<Vec<Hit>, OpError> {
+    let words = words.trim().to_lowercase();
+    let mut out = Vec::new();
+    if words.is_empty() {
+        return Ok(out);
+    }
+    for title in list_docs(docs_dir)? {
+        // A page that went away, or isn't text, has none.
+        let Ok(text) = read_doc(docs_dir, &title) else { continue };
+        let found = text.lines().enumerate().filter_map(|(line, l)| {
+            let at = l.to_lowercase().find(&words)?;
+            // Lower case can have another length, so this is only about where it is.
+            let from = l.floor_char_boundary(at.saturating_sub(40));
+            let around: String = l[from..].chars().take(160).collect();
+            Some(Hit { title: title.clone(), line, text: around.trim_start_matches(|c: char| from == 0 && "#>-*|+ ".contains(c)).trim().into() })
+        });
+        out.extend(found.take(20));
+        if out.len() >= 200 {
+            out.truncate(200);
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// `text` with `new` in place of `old`, which must be there once. Line ends don't matter, and the page keeps its own.
+pub fn replace_once(text: &str, old: &str, new: &str) -> Result<String, String> {
+    let crlf = text.contains("\r\n");
+    let own = |s: &str| { let s = s.replace("\r\n", "\n"); if crlf { s.replace('\n', "\r\n") } else { s } };
+    let (old, new) = (own(old), own(new));
+    if old.is_empty() {
+        return Err("old_text is empty".into());
+    }
+    match text.matches(old.as_str()).count() {
+        1 => Ok(text.replacen(&old, &new, 1)),
+        0 => Err("old_text isn't on the page; read the page again and copy it exactly".into()),
+        n => Err(format!("old_text is on the page {n} times; give more of the text around it")),
+    }
+}
+
 /// Write (`Some`) or delete (`None`) a page. The inverse holds the previous text, byte for byte.
 pub(super) fn write_doc(shelf: &mut dyn Shelf, title: &str, text: Option<&str>) -> Result<Option<Op>, OpError> {
     let previous = match shelf.page(title) {
@@ -146,6 +197,25 @@ mod tests {
     use crate::model::Author;
     use crate::ops::test_util::{ctx_with_docs, now};
     use crate::ops::{CardPatch, Op, apply};
+
+    #[test]
+    fn words_are_found_in_pages() {
+        let c = ctx_with_docs();
+        std::fs::create_dir_all(&c.docs_dir).unwrap();
+        std::fs::write(c.docs_dir.join("A.md"), format!("# Shadow pass\n\n{}the SHADOW map\n", "\u{130}x ".repeat(40))).unwrap();
+        std::fs::write(c.docs_dir.join("B.md"), "nothing").unwrap();
+        let hits = search(&c.docs_dir, " shadow ").unwrap();
+        assert_eq!(hits.iter().map(|h| (h.title.as_str(), h.line)).collect::<Vec<_>>(), [("A", 0), ("A", 2)]);
+        assert_eq!(hits[0].text, "Shadow pass");
+        assert!(search(&c.docs_dir, "  ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_row_is_replaced_and_line_ends_stay() {
+        let t = "| 1 | a |\r\n| 2 | a |\r\n";
+        assert_eq!(replace_once(t, "| 1 | a |\n", "| 1 | b |\n| 3 | c |\n").unwrap(), "| 1 | b |\r\n| 3 | c |\r\n| 2 | a |\r\n");
+        assert!(replace_once(t, "a", "b").unwrap_err().contains("2 times") && replace_once(t, "x", "").is_err() && replace_once(t, "", "x").is_err());
+    }
 
     #[test]
     fn sanitize_title_cases() {

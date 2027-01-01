@@ -1,7 +1,7 @@
 //! Which tools each access level may see and call (spec §8.3).
 use crate::prefs::Level;
 
-pub const READ_TOOLS: &[&str] = &["list_boards", "get_board", "get_card", "search_cards", "list_archive", "list_docs", "read_doc"];
+pub const READ_TOOLS: &[&str] = &["list_boards", "get_board", "get_card", "search_cards", "list_archive", "list_docs", "read_doc", "search_docs"];
 pub const DELETE_TOOLS: &[&str] =
     &["delete_card", "delete_column", "delete_board", "delete_doc", "delete_priority", "delete_type", "delete_tag"];
 

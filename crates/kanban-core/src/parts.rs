@@ -1,6 +1,6 @@
 //! Reads the Markdown that the page editor keeps as written (tables, numbered and nested lists, tasks, small
-//! headings, quotes), only to draw it. The text itself stays the source of truth: nothing here is written back,
-//! except a task's tick.
+//! headings, quotes), only to draw it. The text itself stays the source of truth: only the task that's ticked or the
+//! cell that's typed in is written back.
 
 use crate::markdown::{Span, inline_parse, loose_links};
 
@@ -34,8 +34,8 @@ pub enum Part {
     Text(Words),
     Item { depth: usize, mark: Mark, words: Words },
     Quote(Vec<Part>),
-    /// Every row has as many cells as `head`.
-    Table { align: Vec<Align>, head: Vec<Words>, rows: Vec<Vec<Words>> },
+    /// Every row has as many cells as `head`, which is on `line`; the rows start two lines under it.
+    Table { line: usize, align: Vec<Align>, head: Vec<Words>, rows: Vec<Vec<Words>> },
     Divider,
     /// Code within a list, HTML, and the like: shown as it's written.
     Raw(String),
@@ -102,7 +102,7 @@ fn read(lines: &[&str], from: usize, deep: usize) -> Vec<Part> {
                 c.resize(head.len(), String::new());
                 c.iter().map(|c| words(c)).collect()
             }).collect();
-            out.push(Part::Table { align, head: head.iter().map(|c| words(c)).collect(), rows });
+            out.push(Part::Table { line: from + i, align, head: head.iter().map(|c| words(c)).collect(), rows });
             i += n + 1;
         } else if let (Some(Open::Text(s)), Some(level)) = (&open, if t.chars().all(|c| c == '=') { Some(1) } else if t.chars().all(|c| c == '-') { Some(2) } else { None }) {
             out.push(Part::Heading(level, words(s)));
@@ -203,26 +203,81 @@ fn table(l: &str, under: Option<&&str>) -> Option<(Vec<Align>, Vec<String>)> {
     (align.len() == head.len()).then_some((align, head))
 }
 
-/// The cells of a table row. `\|` is a bar within one.
-fn cells(l: &str) -> Vec<String> {
-    let l = l.trim();
-    let (mut out, mut was) = (vec![String::new()], ' ');
-    for c in l.strip_prefix('|').unwrap_or(l).chars() {
-        let cell = out.last_mut().expect("it starts with one");
-        match c {
-            '|' if was == '\\' => {
-                cell.pop();
-                cell.push('|');
-            }
-            '|' => out.push(String::new()),
-            _ => cell.push(c),
+/// Where the cells of a table row are in it, without the bars. `\\|` is a bar within one.
+fn places(l: &str) -> Vec<std::ops::Range<usize>> {
+    let end = l.trim_end().len();
+    let mut at = l.len() - l.trim_start().len();
+    at += usize::from(l[at..].starts_with('|'));
+    let (mut out, mut was) = (Vec::new(), ' ');
+    let first = at;
+    for (i, c) in l[..end].char_indices().filter(|(i, _)| *i >= first) {
+        if c == '|' && was != '\\' {
+            out.push(at..i);
+            at = i + 1;
         }
         was = c;
     }
-    if out.len() > 1 && out.last().is_some_and(|c| c.trim().is_empty()) {
-        out.pop();
+    if out.is_empty() || at < end {
+        out.push(at.min(end)..end);
     }
-    out.iter().map(|c| c.trim().to_string()).collect()
+    out
+}
+
+fn cells(l: &str) -> Vec<String> {
+    places(l).into_iter().map(|r| l[r].trim().replace("\\|", "|")).collect()
+}
+
+/// A cell of a table: the line its row is on, its column, and how many columns the table has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cell {
+    pub line: usize,
+    pub col: usize,
+    pub cols: usize,
+}
+
+/// A table's row as it's written; none of one in a quote, whose lines start with its sign.
+fn row_of(md: &str, c: Cell) -> Option<&str> {
+    md.split('\n').nth(c.line).filter(|l| l.contains('|') && !l.trim_start().starts_with('>') && c.col < c.cols)
+}
+
+/// What the cell says, as Markdown.
+pub fn cell(md: &str, c: Cell) -> Option<String> {
+    let all = cells(row_of(md, c)?);
+    // The last column holds what's too much.
+    Some(if c.col + 1 == c.cols { all.get(c.col..).unwrap_or_default().join(" | ") } else { all.get(c.col).cloned().unwrap_or_default() })
+}
+
+/// `md` with `text` in the cell. The rest stays as it's written.
+pub fn set_cell(md: &str, c: Cell, text: &str) -> Option<String> {
+    let l = row_of(md, c)?;
+    let text = text.replace(['\n', '\r'], " ").trim().replace('|', "\\|");
+    let at = places(l);
+    let row = match at.get(c.col) {
+        Some(r) => {
+            let end = if c.col + 1 == c.cols { at[at.len() - 1].end } else { r.end };
+            format!("{} {text} {}", &l[..r.start], &l[end..])
+        }
+        // A short row: the cells up to this one are added.
+        None => format!("{} |{} {text} |", l.trim_end().trim_end_matches('|').trim_end(), "  |".repeat(c.col - at.len())),
+    };
+    Some(with_line(md, c.line, Some(&row), None))
+}
+
+/// `md` with an empty row under the one on `line`.
+pub fn add_row(md: &str, c: Cell) -> Option<String> {
+    let l = row_of(md, c)?;
+    Some(with_line(md, c.line, Some(l), Some(&format!("|{}", "  |".repeat(c.cols)))))
+}
+
+pub fn remove_row(md: &str, c: Cell) -> Option<String> {
+    row_of(md, c)?;
+    Some(with_line(md, c.line, None, None))
+}
+
+fn with_line(md: &str, line: usize, now: Option<&str>, after: Option<&str>) -> String {
+    let mut all: Vec<&str> = md.split('\n').collect();
+    all.splice(line..=line, now.into_iter().chain(after));
+    all.join("\n")
 }
 
 #[cfg(test)]
@@ -237,7 +292,7 @@ mod tests {
     #[test]
     fn tables_keep_every_cell() {
         let p = parts("| ID | What **it** is |\n|---|:-:|\n| 1 | a \\| b |\n| 2 |\n| 3 | x | y |\nafter");
-        let Part::Table { align, head, rows } = &p[0] else { panic!("{p:?}") };
+        let Part::Table { align, head, rows, .. } = &p[0] else { panic!("{p:?}") };
         assert_eq!(*align, [Align::Left, Align::Center]);
         assert_eq!(head[1], Words { text: "What it is".into(), spans: vec![Span { range: 5..7, style: Style::Bold }] });
         assert_eq!(rows[0], [plain("1"), plain("a | b")]);
@@ -282,5 +337,22 @@ mod tests {
         for s in ["", "|", "|\n|-|", "||\n|-|", ">", &">".repeat(5000), "```", "é\n\t```\né", "   ```\n é\n", "-", "1.", "[", "[](", "`", &"[".repeat(20_000)] {
             parts(s);
         }
+    }
+
+    #[test]
+    fn a_cell_is_edited_and_the_rest_stays() {
+        let md = "| ID | Note |\n|--|:-:|\n| 1 | a \\| b |\n|2|x|y|\n| 3\nend";
+        let at = |line, col| Cell { line, col, cols: 2 };
+        assert_eq!(cell(md, at(2, 1)).unwrap(), "a | b");
+        assert_eq!(cell(md, at(3, 1)).unwrap(), "x | y", "nothing written goes missing");
+        assert_eq!(set_cell(md, at(2, 1), " c|d\n").unwrap(), md.replace("a \\| b", "c\\|d"));
+        assert_eq!(set_cell(md, at(3, 1), "z").unwrap(), md.replace("x|y|", " z |"));
+        assert_eq!(set_cell(md, at(0, 0), "No").unwrap(), md.replace("ID", "No"));
+        let short = set_cell("| a | b | c |\n|--|--|--|\n| 3 |", Cell { line: 2, col: 2, cols: 3 }, "z").unwrap();
+        assert!(short.ends_with("| 3 |  | z |"), "{short}");
+        assert_eq!(cells("| 3 |  | z |"), ["3", "", "z"]);
+        assert_eq!(add_row(md, at(2, 0)).unwrap(), md.replace("b |\n|2", "b |\n|  |  |\n|2"));
+        assert_eq!(remove_row(md, at(3, 0)).unwrap(), md.replace("|2|x|y|\n", ""));
+        assert!(set_cell(md, at(5, 0), "z").is_none() && set_cell("> | a |", at(0, 0), "z").is_none() && cell(md, at(9, 0)).is_none());
     }
 }

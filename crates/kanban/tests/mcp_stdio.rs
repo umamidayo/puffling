@@ -17,7 +17,7 @@ async fn real_process_round_trip() {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_kanban"));
     cmd.arg("mcp").env("KANBAN_DATA_DIR", d.path());
     let c = ().serve(TokioChildProcess::new(cmd).unwrap()).await.unwrap();
-    assert_eq!(c.list_all_tools().await.unwrap().len(), 27);
+    assert_eq!(c.list_all_tools().await.unwrap().len(), 29);
     let board = call(&c, "create_board", json!({"name": "Work"})).await["id"].as_str().unwrap().to_string();
     let got = call(&c, "get_board", json!({"board": "Work"})).await;
     let col = got["columns"][0]["name"].as_str().unwrap().to_string();

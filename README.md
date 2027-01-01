@@ -30,7 +30,7 @@ Write each thing you want to do on a card. Move the card along as you go. That's
 **And there's more:**
 
 - 📄 **Docs** beside your boards, with tables, to-do lists, pictures, sound and code
-- 📁 **Link files and folders** from cards and docs, and see the **git branches** of a project ([how](docs/projects.md))
+- 📁 **Link files and folders** from cards and docs, and link cards to **git branches** and see their work ([how](docs/projects.md))
 - 🎨 **Make it yours:** themes, accent colors, icons and your own sounds
 - 🔔 **Reminders** for cards that are due, with quiet hours
 - 🌙 **Stays out of the way:** keep it beside the clock, and let it start with Windows (both in Preferences)

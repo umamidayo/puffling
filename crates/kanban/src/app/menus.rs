@@ -333,6 +333,7 @@ impl App {
         let mut v = vec![
             item("New page", "plus", Message::Docs(docs::Msg::New)),
             item("Rename", "pencil", Message::Docs(docs::Msg::StartRename(title.into()))),
+            item("Put in a group", "folder-input", Message::Docs(docs::Msg::Group(title.into()))),
             item("Delete", "trash-2", Message::Docs(docs::Msg::AskDelete(title.into()))).danger(),
         ];
         if self.docs.open.as_ref().is_none_or(|e| e.title != title) {
