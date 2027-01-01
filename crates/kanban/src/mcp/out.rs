@@ -59,6 +59,9 @@ pub struct ColumnOut {
 pub struct BoardOut {
     pub id: String,
     pub name: String,
+    /// The project's folder on this computer, where `file:` links start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_folder: Option<String>,
     pub columns: Vec<ColumnOut>,
     pub types: Vec<EntryOut>,
     pub priorities: Vec<EntryOut>,
@@ -99,10 +102,11 @@ pub fn card_full(b: &Board, c: &Card, column: &str) -> CardFull {
     }
 }
 
-pub fn board(b: &Board) -> BoardOut {
+pub fn board(b: &Board, project: Option<&std::path::Path>) -> BoardOut {
     BoardOut {
         id: b.id.clone(),
         name: b.name.clone(),
+        project_folder: project.map(|p| p.display().to_string()),
         columns: b
             .columns
             .iter()

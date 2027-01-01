@@ -6,7 +6,7 @@ use crate::theme::{self, MEDIUM, SEMIBOLD, SOFT, resolve, ts};
 use crate::widgets::controls::{action, tile, tile_with};
 use crate::widgets::cut::cut;
 use crate::widgets::{fx, puffling::puffling};
-pub use files::{documents, is_installer, make_installer};
+pub use files::{documents, is_installer, made_by_us, make_installer};
 use files::{NAME, Places};
 use iced::widget::{Space, column, container, row, text};
 use iced::{Alignment, Element, Fill, Font, Size, Subscription, Task, window};
@@ -31,7 +31,18 @@ enum Stage {
     Failed(String),
 }
 
+/// What it was started for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Start {
+    Ask,
+    /// From the app, which was already told to: installs at once, and opens the app again.
+    Update,
+    Remove,
+}
+
 struct Setup {
+    /// Goes ahead by itself.
+    at_once: bool,
     job: Job,
     stage: Stage,
     desktop: bool,
@@ -60,7 +71,7 @@ enum Msg {
     Close,
 }
 
-pub fn run(remove: bool) -> iced::Result {
+pub fn run(start: Start) -> iced::Result {
     let places = match Places::real() {
         Ok(p) => p,
         Err(e) => {
@@ -68,10 +79,10 @@ pub fn run(remove: bool) -> iced::Result {
             return Ok(());
         }
     };
-    if remove && files::remove_from_outside(&places) {
+    if start == Start::Remove && files::remove_from_outside(&places) {
         return Ok(());
     }
-    iced::application(move || Setup::new(remove, places.clone()), Setup::update, Setup::view)
+    iced::application(move || Setup::new(start, places.clone()), Setup::update, Setup::view)
         .title(NAME)
         .theme(|_: &Setup| theme::app_theme())
         .default_font(Font::with_name("Segoe UI"))
@@ -81,15 +92,18 @@ pub fn run(remove: bool) -> iced::Result {
 }
 
 impl Setup {
-    fn new(remove: bool, places: Places) -> Setup {
+    fn new(start: Start, places: Places) -> Setup {
         let had = places.exe().exists();
-        let job = if remove { Job::Remove } else if had { Job::Update } else { Job::Install };
-        Setup { job, stage: Stage::Ready, desktop: !had || places.has_desktop_icon(), before: places.program.clone(), places, refused: None, peek: false }
+        let job = if start == Start::Remove { Job::Remove } else if had { Job::Update } else { Job::Install };
+        Setup { at_once: start == Start::Update, job, stage: Stage::Ready, desktop: !had || places.has_desktop_icon(), before: places.program.clone(), places, refused: None, peek: false }
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Opened(id) => return Task::batch([titlebar::hook(id), after(500)]),
+            Msg::Opened(id) => {
+                let go = if self.at_once { Task::done(Msg::Go) } else { Task::none() };
+                return Task::batch([titlebar::hook(id), after(500), go]);
+            }
             Msg::Peek => {
                 self.peek = !self.peek;
                 return after(if self.peek { 3600 } else { 1400 });
@@ -113,7 +127,13 @@ impl Setup {
                 return Task::perform(async move { tokio::task::spawn_blocking(work).await }, |r| Msg::Went(r.unwrap_or_else(|e| Err(e.to_string()))));
             }
             Msg::Go => {}
-            Msg::Went(r) => self.stage = r.map_or_else(Stage::Failed, Stage::Done),
+            Msg::Went(r) => {
+                self.stage = r.map_or_else(Stage::Failed, Stage::Done);
+                // An AI app that still has the old version open is worth a word, so then the window stays.
+                if self.at_once && self.stage == Stage::Done(false) {
+                    return self.update(Msg::Open);
+                }
+            }
             Msg::Open => match std::process::Command::new(self.places.exe()).spawn() {
                 Ok(_) => return iced::exit(),
                 Err(e) => self.stage = Stage::Failed(format!("Couldn't open {NAME}: {e}")),
@@ -188,7 +208,7 @@ mod tests {
     #[test]
     fn offers_what_fits_the_computer() {
         let t = places();
-        let mut s = Setup::new(false, t.1.clone());
+        let mut s = Setup::new(Start::Ask, t.1.clone());
         assert!(s.job == Job::Install && s.desktop);
         let mut u = ui(&s);
         u.click("Desktop icon").unwrap();
@@ -203,15 +223,28 @@ mod tests {
 
         std::fs::create_dir_all(&t.1.program).unwrap();
         std::fs::write(t.1.exe(), "x").unwrap();
-        let s = Setup::new(false, t.1.clone());
+        let s = Setup::new(Start::Ask, t.1.clone());
         assert!(s.job == Job::Update && !s.desktop, "an update leaves the desktop as it is");
-        assert_eq!(Setup::new(true, t.1.clone()).job, Job::Remove);
+        assert_eq!(Setup::new(Start::Remove, t.1.clone()).job, Job::Remove);
+    }
+
+    #[test]
+    fn an_update_from_the_app_opens_it_again() {
+        let t = places();
+        let mut s = Setup::new(Start::Update, t.1.clone());
+        let _ = s.update(Msg::Went(Ok(true)));
+        assert_eq!(s.stage, Stage::Done(true), "an AI app has the old one open: that's worth reading");
+        let _ = s.update(Msg::Went(Ok(false)));
+        assert!(matches!(&s.stage, Stage::Failed(e) if e.contains("Couldn't open")), "there's none here to open");
+        let mut s = Setup::new(Start::Ask, t.1.clone());
+        let _ = s.update(Msg::Went(Ok(false)));
+        assert_eq!(s.stage, Stage::Done(false));
     }
 
     #[test]
     fn the_folder_can_be_changed() {
         let t = places();
-        let mut s = Setup::new(false, t.1.clone());
+        let mut s = Setup::new(Start::Ask, t.1.clone());
         let mut u = ui(&s);
         u.click("Folder").unwrap();
         assert!(matches!(u.into_messages().collect::<Vec<_>>()[..], [Msg::Folder]));
@@ -228,7 +261,7 @@ mod tests {
     #[test]
     fn it_peeks_by_itself_until_it_is_done() {
         let t = places();
-        let mut s = Setup::new(false, t.1.clone());
+        let mut s = Setup::new(Start::Ask, t.1.clone());
         let first = s.peek;
         assert_eq!(s.update(Msg::Peek).units(), 1, "and goes on");
         assert!(!first && s.peek);
@@ -239,7 +272,7 @@ mod tests {
     #[test]
     fn a_failure_says_why_and_can_be_tried_again() {
         let t = places();
-        let mut s = Setup::new(false, t.1.clone());
+        let mut s = Setup::new(Start::Ask, t.1.clone());
         let _ = s.update(Msg::Went(Err("Couldn't copy the app: disk full".into())));
         let mut u = ui(&s);
         u.find("Couldn't copy the app: disk full").unwrap();
@@ -265,7 +298,7 @@ mod tests {
             ("remove", Job::Remove, Stage::Ready),
             ("removed", Job::Remove, Stage::Done(false)),
         ] {
-            let s = Setup { job, stage, peek: name == "install", ..Setup::new(false, t.1.clone()) };
+            let s = Setup { job, stage, peek: name == "install", ..Setup::new(Start::Ask, t.1.clone()) };
             let pic = ui(&s).snapshot(&theme::app_theme()).unwrap();
             assert!(pic.matches_image(dir.join(format!("setup-{name}.png"))).unwrap());
         }

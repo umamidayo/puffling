@@ -588,6 +588,24 @@ mod tests {
         let _ = app.update(edit(0, Action::Edit(E::Insert('/'))));
         shot(&mut app, "page-slash");
         app.menu = None;
+        // What's kept as written, drawn; then the branches of a project.
+        let _ = app.update(Message::Docs(docs::Msg::List(true)));
+        let md = "### Status\n\n| ID | Work | Where | Done |\n|---|---|---|--:|\n| 1 | Shadow pass reads the **new** buffer, and the old path is gone from every renderer that used it | `src/render/shadow.rs` | 80% |\n| 2 | [Guide](docs/guide.md) | [[Trip guide]] | 5% |\n| 3 | Plain | list[0] | – |\n\n1. First\n2. Second\n   - inner `code`\n   - [ ] inner task\n\n- [ ] Write the page\n- [x] Read it\n\n> A quote with **bold** words\n> - and a list\n\n> [!important] Read this\n> Body\n\n<div>html</div>\n";
+        app.run_op(kanban_core::ops::Op::WriteDoc { title: "Written".into(), text: Some(md.into()) }).unwrap();
+        let _ = app.update(Message::Docs(docs::Msg::Open("Written".into())));
+        shot(&mut app, "written");
+        let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Raw(1))));
+        shot(&mut app, "written-raw");
+        let _ = app.update(Message::Docs(docs::Msg::List(false)));
+        let board_id = app.current.clone().unwrap();
+        let folder = std::path::PathBuf::from("C:\\Work\\game");
+        let _ = app.update(Message::Branches(crate::app::branches::Msg::Chosen(board_id, Some(folder.clone()))));
+        let _ = app.update(Message::Tab(BoardTab::Branches));
+        let b = |name: &str, current, folder: bool, apart| crate::git::Branch { name: name.into(), current, commit: "1a2b3c4".into(), subject: "Draw the shadows once for both eyes".into(), when: 1_798_000_000, folder: folder.then(|| "C:\\Work\\game".into()), apart };
+        let repo = crate::git::Repo { main: "main".into(), branches: vec![b("feature/shadows", true, true, Some((3, 1))), b("main", false, false, Some((0, 0))), b("old", false, false, Some((0, 9)))] };
+        let _ = app.update(Message::Branches(crate::app::branches::Msg::Read(folder, Ok(repo))));
+        shot(&mut app, "branches");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
         // Links, the cards behind them, a photo and a video, and both shown large.
         let id = board(&app).columns.iter().find_map(|c| c.cards.first()).unwrap().id.clone();
         let patch = kanban_core::ops::CardPatch { links: Some(vec!["Trip guide".into()]), ..Default::default() };

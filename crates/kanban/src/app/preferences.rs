@@ -49,6 +49,7 @@ pub enum Msg {
     Animations(bool),
     Tray(bool),
     Autostart(bool),
+    Updates(bool),
     ChangeFolder,
     FolderChosen(Option<PathBuf>),
     ConfirmFolder,
@@ -104,6 +105,7 @@ impl App {
                 self.save_prefs();
                 return self.settle_tray();
             }
+            Msg::Updates(on) => self.prefs.updates = on,
             Msg::Autostart(on) => {
                 let r = crate::autostart::set(&self.registry, &connect::exe(), on);
                 self.with_state(|s| (s.autostart, s.error) = (on && r.is_ok(), r.err()));
@@ -419,6 +421,13 @@ fn general<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
             10.0,
         ),
         folder_section(app, s),
+        tile("download", "Look for new versions", "asks GitHub, sends nothing about you", p.updates, theme::resolve("green"), msg(Msg::Updates(!p.updates))),
+        row![
+            label("Version", app.updates.said.as_deref().unwrap_or(concat!("Puffling ", env!("CARGO_PKG_VERSION")))),
+            action("refresh-cw", "Look now").on_press(Message::Update(super::update::Msg::Look(true))),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
         action("bird", "Show the welcome again").on_press(Message::Welcome(super::welcome::Msg::Open)),
     ]
     .spacing(14)

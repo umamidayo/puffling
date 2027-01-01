@@ -2,6 +2,7 @@
 pub mod alerts;
 pub mod anim;
 pub mod board_view;
+pub mod branches;
 pub mod activity_panel;
 pub mod archive_view;
 pub mod details;
@@ -33,6 +34,7 @@ pub mod watch;
 pub mod toasts;
 pub mod team;
 pub mod tray;
+pub mod update;
 pub mod welcome;
 
 use crate::theme;
@@ -199,6 +201,8 @@ pub struct App {
     /// The search field has the keyboard (iced can't be asked, so this tracks focus moves we make or see).
     pub search_focused: bool,
     pub tab: BoardTab,
+    pub git: branches::State,
+    pub updates: update::State,
     /// The archived card whose "Delete forever?" confirmation is showing.
     pub purge_ask: Option<String>,
     pub activity_open: bool,
@@ -218,6 +222,8 @@ pub enum BoardTab {
     Board,
     Archive,
     Docs,
+    /// The project's git branches, once the board has a project folder.
+    Branches,
 }
 
 #[derive(Debug, Clone)]
@@ -257,6 +263,8 @@ pub enum Message {
     Icon(icon_picker::Msg),
     OpenSettings,
     Settings(settings::Msg),
+    Branches(branches::Msg),
+    Update(update::Msg),
     SetWip(String, Option<u32>),
     ArchiveColumn(String),
     DeleteColumn(String),
@@ -326,7 +334,8 @@ impl App {
         let (_, open) = window::open(window::Settings { size: fit::DEFAULT, min_size: Some(fit::MIN), decorations: false, exit_on_close_request: false, visible: !hidden, ..Default::default() });
         (app.tray.hidden, app.alerts.focused) = (hidden, !hidden);
         let tray = app.settle_tray();
-        (app, Task::batch([open.discard(), tray, task, hello, alerts]))
+        let updates = app.updates_start();
+        (app, Task::batch([open.discard(), updates, tray, task, hello, alerts]))
     }
 
     /// Like leaving every box. What can't be saved holds the window open once.
@@ -498,6 +507,8 @@ impl App {
             filter: Default::default(),
             search_focused: false,
             tab: BoardTab::Board,
+            git: Default::default(),
+            updates: Default::default(),
             docs: Default::default(),
             alerts: Default::default(),
             purge_ask: None,
@@ -1621,7 +1632,8 @@ impl App {
                     if let Some(open) = &mut self.docs.open {
                         open.link = None;
                     }
-                } else if self.tab == BoardTab::Docs && self.docs.list_open && self.docs.open.is_some() {
+                } else if self.tab == BoardTab::Docs && self.docs.open.as_mut().is_some_and(|e| e.close_raw(None)) {
+                } else if self.tab == BoardTab::Docs && self.list_over_page() && self.docs.open.is_some() {
                     self.docs.list_open = false;
                 } else if self.filter.text.as_deref().is_some_and(|t| !t.is_empty()) {
                     self.filter.text = None;
@@ -1665,7 +1677,7 @@ impl App {
                 // The page stays open across tabs, so unsaved typing waits there.
                 self.flush_doc();
                 if t == BoardTab::Docs && self.tab != t {
-                    self.docs.list_open = self.docs.open.is_none() && !self.docs.pages.is_empty();
+                    self.docs.list_open |= self.docs.open.is_none() && !self.docs.pages.is_empty();
                 }
                 if self.tab != t {
                     self.anims.start_turn(if t as u8 > self.tab as u8 { 1.0 } else { -1.0 }, Instant::now());
@@ -1675,7 +1687,10 @@ impl App {
                 self.menu = None;
                 self.docs.rename = None;
                 self.docs.delete_ask = None;
+                return self.read_branches();
             }
+            Message::Branches(m) => return self.branches_msg(m),
+            Message::Update(m) => return self.update_msg(m),
             Message::Archive(m) => self.archive_msg(m),
             Message::Docs(m) => return self.docs_msg(m),
             Message::Activity(m) => self.activity_msg(m),
@@ -1771,6 +1786,7 @@ impl App {
                 }
                 None => {}
             },
+            Message::DismissToast(update::TOAST) => return self.update_msg(update::Msg::Later),
             Message::DismissToast(id) => {
                 self.toasts.take(id);
             }
@@ -2000,6 +2016,9 @@ impl App {
             })));
         }
         subs.push(iced::time::every(Duration::from_secs(60 * 60)).map(|_| Message::Alerts(alerts::Msg::Hourly)));
+        if self.prefs.updates && !cfg!(debug_assertions) {
+            subs.push(iced::time::every(Duration::from_secs(6 * 60 * 60)).map(|_| Message::Update(update::Msg::Look(false))));
+        }
         subs.push(crate::winnotify::clicks().map(|t| Message::Alerts(alerts::Msg::Clicked(t))));
         // What someone else types is waited for.
         let wait = Duration::from_millis(if self.shows_cloud() { 50 } else { 200 });
@@ -2094,7 +2113,7 @@ impl App {
             let undo = t.undo.is_some().then(|| crate::widgets::controls::small("Undo", Some(Message::UndoToast(t.id))));
             (t.id, crate::widgets::controls::message(icon, color, &t.text, undo, t.error, Message::DismissToast(t.id)))
         });
-        crate::widgets::pile::pile(items.collect(), Message::HoldToasts, Message::DismissToast)
+        crate::widgets::pile::pile(self.update_toast().into_iter().chain(items).collect(), Message::HoldToasts, Message::DismissToast)
     }
 }
 
@@ -3092,12 +3111,12 @@ mod review_fixes {
         let want = Target::Text { block: Some(0), selected: false };
         assert_eq!(app.menu.as_ref().map(|m| &m.id), Some(&MenuId::Context(want)));
         assert_eq!(app.docs.open.as_ref().unwrap().focus, Some(0));
-        assert_eq!(labels(&app), ["-Cut", "-Copy", "Paste", "Select all", "Link a card or page", "Turn into…", "Remove from page"]);
+        assert_eq!(labels(&app), ["-Cut", "-Copy", "Paste", "Select all", "Link a card or page", "Link a file", "Link a folder", "Turn into…", "Remove from page"]);
         let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Edit(0, iced::widget::text_editor::Action::SelectAll))));
         app.menu = None;
         let field = crate::widgets::right_click::Field { id: Some(docs::editor::block_id(0).into()), selected: None };
         let _ = app.update(Message::Field(field));
-        assert_eq!(labels(&app), ["Cut", "Copy", "Paste", "Select all", "Link a card or page", "Make it a link", "Turn into…", "Remove from page"]);
+        assert_eq!(labels(&app), ["Cut", "Copy", "Paste", "Select all", "Link a card or page", "Link a file", "Link a folder", "Make it a link", "Turn into…", "Remove from page"]);
         // Deleting from the page brings out the list, which asks first.
         let _ = app.update(Message::Docs(docs::Msg::AskDelete("One".into())));
         assert!(app.docs.list_open && app.docs.pages.len() == 2);

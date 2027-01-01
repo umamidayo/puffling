@@ -6,7 +6,9 @@ mod autostart;
 mod cloud;
 mod code;
 mod color;
+mod git;
 mod icons;
+mod linked;
 mod mcp;
 mod media;
 mod paths;
@@ -30,8 +32,10 @@ fn window(hidden: bool) -> iced::Result {
 
 fn main() -> iced::Result {
     match std::env::args().nth(1).as_deref() {
-        None if setup::is_installer() => setup::run(false),
-        Some("uninstall") => setup::run(true),
+        None if setup::is_installer() => setup::run(setup::Start::Ask),
+        // How the app starts the installer of a new version.
+        Some("update") if setup::is_installer() => setup::run(setup::Start::Update),
+        Some("uninstall") => setup::run(setup::Start::Remove),
         // How the installer is made: `kanban make-installer <file>`, with a release build.
         Some("make-installer") => {
             let made = std::env::args().nth(2).ok_or("which file?".to_string()).and_then(|f| setup::make_installer(f.as_ref()));

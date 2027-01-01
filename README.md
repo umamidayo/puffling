@@ -29,7 +29,8 @@ Write each thing you want to do on a card. Move the card along as you go. That's
 
 **And there's more:**
 
-- 📄 **Docs** beside your boards, with pictures, sound and code
+- 📄 **Docs** beside your boards, with tables, to-do lists, pictures, sound and code
+- 📁 **Link files and folders** from cards and docs, and see the **git branches** of a project ([how](docs/projects.md))
 - 🎨 **Make it yours:** themes, accent colors, icons and your own sounds
 - 🔔 **Reminders** for cards that are due, with quiet hours
 - 🌙 **Stays out of the way:** keep it beside the clock, and let it start with Windows (both in Preferences)
@@ -49,6 +50,8 @@ Write each thing you want to do on a card. Move the card along as you go. That's
 Windows shows this for apps from small makers that haven't paid for a signing certificate. If you downloaded Puffling from this page, click **More info**, then **Run anyway**.
 
 </details>
+
+**Later versions come by themselves:** Puffling tells you when there's a new one, and **Update** installs it. From version 0.1.0, download and open the installer once more.
 
 <details>
 <summary><b>How do I remove it?</b></summary>
@@ -71,7 +74,7 @@ Using something else? Any app that supports [MCP](https://modelcontextprotocol.i
 ## Your boards stay yours
 
 - **Everything is saved on your own computer**, as ordinary files in your user folder (`Kanban`). There is no account, and no cloud unless you join a team.
-- **Nothing is tracked.** Puffling only goes online for a doc, to show the preview picture of a YouTube link or a picture whose address you paste into it, and for your team's server, if you join one.
+- **Nothing is tracked.** Puffling only goes online for a doc, to show the preview picture of a YouTube link or a picture whose address you paste into it, to ask GitHub for a new version (you can turn that off in Preferences), and for your team's server, if you join one.
 - **A team's boards are on that team's server.** Whoever runs it can read them. Your own boards stay on your computer.
 - **An AI only sees your boards if you connect one.** What it reads is then handled by that AI app, under its own privacy rules.
 

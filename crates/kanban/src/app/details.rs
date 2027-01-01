@@ -84,6 +84,10 @@ pub enum Pick {
     Person(String),
     /// Opens the link: a page (which leaves the card), or a web address in the browser.
     Open(String),
+    /// Asks for a file, or a folder (`true`), to link to.
+    Browse(bool),
+    /// What was chosen, for the card with this id.
+    Browsed(String, Option<std::path::PathBuf>),
     /// Any color: opens the color panel.
     AnyColor,
     /// "New…": asks for a name.
@@ -148,16 +152,19 @@ fn shown(b: &Board, card: &Card, d: Detail, dir: &std::path::Path) -> Option<(Ba
 }
 
 /// A link as it's shown: the page's title, or the address without what every address has.
-pub fn link_name(link: &str) -> &str {
+pub fn link_name(link: &str) -> String {
+    if crate::linked::is_file(link) {
+        return crate::linked::name(link);
+    }
     if !is_web(link) {
-        return link;
+        return link.into();
     }
     let s = link.split_once("://").map_or(link, |(_, s)| s);
-    s.strip_prefix("www.").unwrap_or(s).trim_end_matches('/')
+    s.strip_prefix("www.").unwrap_or(s).trim_end_matches('/').into()
 }
 
 pub fn link_icon(link: &str) -> &'static str {
-    if is_web(link) { "globe" } else { "file-text" }
+    if is_web(link) { "globe" } else if crate::linked::is_file(link) { "file-symlink" } else { "file-text" }
 }
 
 /// The web address that was typed, also without its `https://`.
@@ -201,7 +208,7 @@ impl App {
 
     /// Whether a click can open the link: a page may be gone.
     fn link_opens(&self, link: &str) -> bool {
-        is_web(link) || self.page_named(link).is_some()
+        is_web(link) || crate::linked::is_file(link) || self.page_named(link).is_some()
     }
 
     /// The choices for one detail; pages are strips, the rest circles.
@@ -247,13 +254,20 @@ impl App {
             Detail::Links => {
                 let has = |l: &str| card.links.iter().any(|c| c.eq_ignore_ascii_case(l));
                 // The typed address is part of the words, so the search keeps it.
-                let typed = self.menu.as_ref().filter(|o| o.id == MenuId::Detail(d)).and_then(|o| Some((o.query.trim(), typed_address(&o.query)?)));
+                let typed = self.menu.as_ref().filter(|o| o.id == MenuId::Detail(d)).and_then(|o| {
+                    let words = o.query.trim();
+                    let path = crate::linked::typed(words).map(|p| crate::linked::link_to(&p, self.project().as_deref()));
+                    Some((words, path.or_else(|| typed_address(words))?))
+                });
                 if let Some((words, address)) = typed.filter(|(_, a)| !has(a)) {
                     v.push(Strip::new(format!("Link {words}"), Badge::new("plus", tok().accent), pick(Pick::Link(address))));
                 }
                 // Addresses, and pages that are gone, are only in the card's own list.
                 let own = card.links.iter().filter(|l| self.page_named(l).is_none());
                 v.extend(own.map(|l| Strip::new(link_name(l), Badge::new(link_icon(l), resolve("blue")), pick(Pick::Link(l.clone()))).on(true)));
+                for (name, icon, folder) in [("A file…", "file-symlink", false), ("A folder…", "folder-symlink", true)] {
+                    v.push(Strip::new(name, Badge::new(icon, resolve("yellow")), pick(Pick::Browse(folder))));
+                }
                 v.extend(self.docs.pages.iter().map(|p| Strip::new(p.clone(), Badge::new("file-text", tok().accent), pick(Pick::Link(p.clone()))).on(has(p))));
             }
         }
@@ -276,6 +290,18 @@ impl App {
                     self.open_picker(PickTarget::Card(s.card.id.clone()));
                 }
             }
+            Pick::Browse(folder) => {
+                let Some(id) = self.picked_card().map(|c| c.id.clone()) else { return Task::none() };
+                return super::docs::pick_path(folder, self.project(), move |p| Message::Detail(Pick::Browsed(id.clone(), p)));
+            }
+            Pick::Browsed(id, path) => {
+                let link = path.map(|p| crate::linked::link_to(&p, self.project().as_deref()));
+                // Another card may be open by now, and a link it already has must not go.
+                if let Some(link) = link.filter(|l| self.picked_card().is_some_and(|c| c.id == id && !c.links.contains(l))) {
+                    return self.detail_msg(Pick::Link(link));
+                }
+            }
+            Pick::Open(link) if crate::linked::is_file(&link) => self.open_linked(&link),
             Pick::Open(link) if is_web(&link) => return self.update(Message::Docs(super::docs::Msg::OpenLink(link))),
             Pick::Open(title) => {
                 let closed = self.update(Message::CloseModal);
@@ -382,10 +408,11 @@ impl App {
         // A click opens a link, so changing them has a button of its own.
         let all = card.links.iter().map(|l| {
             let web = is_web(l);
-            let now = (Badge::new(link_icon(l), resolve("blue")), link_name(l).to_string());
+            let now = (Badge::new(link_icon(l), resolve("blue")), link_name(l));
             let opens = self.link_opens(l);
-            let p = piece(if web { "Web page" } else { "Linked page" }, Some(now), open, keyed, false).on_press(if opens { Message::Detail(Pick::Open(l.clone())) } else { toggle.clone() });
-            hint(p, if web { l.clone() } else if opens { "Open this page".into() } else { "This page is gone".into() }, iced::widget::tooltip::Position::Bottom)
+            let file = crate::linked::is_file(l);
+            let p = piece(if web { "Web page" } else if file { "Linked file" } else { "Linked page" }, Some(now), open, keyed, false).on_press(if opens { Message::Detail(Pick::Open(l.clone())) } else { toggle.clone() });
+            hint(p, if web { l.clone() } else if file { crate::linked::path_of(l, self.project().as_deref()).map_or_else(|e| e, |p| p.display().to_string()) } else if opens { "Open this page".into() } else { "This page is gone".into() }, iced::widget::tooltip::Position::Bottom)
         });
         let change = round_in("pencil", "Change the links", SOFT, 26.0, Some(toggle.clone()));
         self.with_menu(id, At::Below, row(all).push(change).align_y(Alignment::Center).wrap())
@@ -503,7 +530,7 @@ fn put(c: &mut Card, p: Pick) {
             }
             None => c.people.push(p),
         },
-        Pick::AnyColor | Pick::New | Pick::Open(_) => {}
+        Pick::AnyColor | Pick::New | Pick::Open(_) | Pick::Browse(_) | Pick::Browsed(..) => {}
     }
 }
 
@@ -579,6 +606,7 @@ mod tests {
         }
         assert_eq!(link_name("https://www.example.com/docs/"), "example.com/docs");
         assert_eq!(link_name("Guide"), "Guide");
+        assert_eq!(link_name("file:src/main%20loop.rs"), "main loop.rs");
     }
 
     #[test]

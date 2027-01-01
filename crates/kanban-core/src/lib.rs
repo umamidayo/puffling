@@ -4,6 +4,7 @@ pub mod model;
 pub mod presets;
 pub mod storage;
 pub mod ops;
+pub mod parts;
 pub mod activity;
 pub mod describe;
 pub mod store;

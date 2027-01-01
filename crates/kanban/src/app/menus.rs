@@ -245,6 +245,7 @@ impl App {
             item("Rename", "pencil", Message::StartEdit(Editing::BoardName { board_id: id.into(), value: name.clone() })),
             item("Color and icon", "palette", Message::OpenPicker(super::PickTarget::Board(id.into()))),
         ];
+        v.push(item(if self.prefs.projects.contains_key(id) { "Change project folder" } else { "Choose project folder" }, "folder-git", Message::Branches(super::branches::Msg::Choose(id.into()))));
         let copy = |label: &str, icon: &str, m: cloud::Msg| Strip::new(label, Badge::new(icon, resolve("violet")), pick(Message::Copies(m)));
         let delete = Message::DeleteBoard(id.into());
         if !self.shows_cloud() {
@@ -285,12 +286,14 @@ impl App {
             item("Select all", "square-dashed-text", Message::Typed(Edit::SelectAll)),
         ];
         if let Some(i) = block {
-            let code = self.docs.open.as_ref().is_some_and(|e| e.language(i).is_some());
+            let code = self.docs.open.as_ref().is_some_and(|e| e.language(i).is_some() || e.raw(i));
             if !code {
                 if let Some(goal) = self.docs.open.as_ref().and_then(|e| e.link_here(i)) {
                     v.insert(0, item("Open link", "external-link", Message::Docs(docs::Msg::Go(goal))));
                 }
                 v.push(item("Link a card or page", "link", Message::Docs(docs::Msg::AskMention(i))));
+                v.push(item("Link a file", "file-symlink", Message::Docs(docs::Msg::PickLink(false))));
+                v.push(item("Link a folder", "folder-symlink", Message::Docs(docs::Msg::PickLink(true))));
             }
             if selected && !code {
                 v.push(item("Make it a link", "link", Message::Docs(docs::Msg::Editor(docs::editor::Msg::LinkAsk(i)))));
@@ -307,6 +310,11 @@ impl App {
         let mut v = Vec::new();
         if matches!(b.kind, Kind::Code { .. }) {
             v.push(item("Copy the code", "copy", edit(docs::editor::Msg::Copy(i))));
+        }
+        if b.kind == Kind::Markdown {
+            let done = self.docs.open.as_ref().is_some_and(|e| e.raw(i));
+            v.push(item(if done { "Done" } else { "Edit as Markdown" }, if done { "check" } else { "pencil" }, edit(docs::editor::Msg::Raw(i))));
+            v.push(item("Copy as Markdown", "copy", edit(docs::editor::Msg::Copy(i))));
         }
         if b.kind == Kind::Text && is_web(b.text.trim()) {
             v.push(item("Show as a picture", "image", Message::Docs(docs::Msg::FetchPicture(i))));
@@ -558,7 +566,7 @@ impl App {
             return scroll(scrollable(container(list).padding(padding)).id(LIST));
         }
         let none = (i == 0).then(|| container(text("Nothing matches").size(ts(13.0)).color(SOFT)).padding([8, 12]).style(theme::fill(tok().strip, 14.0)));
-        let find = container(well(text_input(if o.id == MenuId::Detail(Detail::Links) { "Find a page, or paste an address" } else { "Find…" }, &o.query).id(SEARCH).on_input(|q| Message::Menu(Msg::Query(q))).size(ts(13.0)).padding([10, 14]).style(theme::text_input_style), false)).width(ts(WIDTH));
+        let find = container(well(text_input(if o.id == MenuId::Detail(Detail::Links) { "Find a page, or paste an address or path" } else { "Find…" }, &o.query).id(SEARCH).on_input(|q| Message::Menu(Msg::Query(q))).size(ts(13.0)).padding([10, 14]).style(theme::text_input_style), false)).width(ts(WIDTH));
         let all = column![find, none, container(scroll(scrollable(container(list).padding(padding)).id(LIST))).max_height(ts(330.0))].spacing(GAP).width(Length::Shrink);
         container(all).id("menu-back").padding(8).style(theme::menu_back).into()
     }

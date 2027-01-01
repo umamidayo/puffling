@@ -186,7 +186,7 @@ pub struct UpdateCardArg {
     pub due: Option<Option<String>>,
     /// Replaces the whole checklist.
     pub checklist: Option<Vec<CheckItem>>,
-    /// Replaces all links: doc page titles and web addresses (https://…).
+    /// Replaces all links: doc page titles, web addresses (https://…), and files or folders of this computer (file:src/main.rs from the board's project folder, or file:///C:/a%20b.txt).
     pub links: Option<Vec<String>>,
 }
 
@@ -292,10 +292,10 @@ impl Server {
         json(&v)
     }
 
-    #[tool(description = "A board's columns with their cards, plus its types, priorities and tags.")]
+    #[tool(description = "A board's columns with their cards, plus its types, priorities and tags, and the project's folder if it has one.")]
     async fn get_board(&self, Parameters(a): Parameters<BoardArg>) -> ToolResult {
         let (_, ctx) = self.board(&a.board)?;
-        json(&out::board(&ctx.board))
+        json(&out::board(&ctx.board, self.prefs()?.projects.get(&ctx.board.id).map(|p| p.as_path())))
     }
 
     #[tool(description = "One card in full: description, checklist, comments.")]
@@ -355,7 +355,7 @@ impl Server {
         json(&docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?)
     }
 
-    #[tool(description = "A doc page as Markdown. [[Page title]] links to another page, [words](card:<card id>) to a card.")]
+    #[tool(description = "A doc page as Markdown. [[Page title]] links to another page, [words](card:<card id>) to a card, [words](src/main.rs) or [words](file:///C:/a%20b.txt) to a file or folder (a plain path starts at the board's project folder).")]
     async fn read_doc(&self, Parameters(a): Parameters<DocArg>) -> ToolResult {
         let (_, ctx) = self.board(&a.board)?;
         let titles = docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?;
@@ -550,7 +550,7 @@ impl Server {
         self.delete_entry(EntryKind::Tag, a)
     }
 
-    #[tool(description = "Write a whole doc page as Markdown (creates it if new). Link to another page with [[Page title]] and to a card with [words](card:<card id>).")]
+    #[tool(description = "Write a whole doc page as Markdown (creates it if new). Link to another page with [[Page title]] to a card with [words](card:<card id>), and to a file or folder with [words](src/main.rs), which starts at the board's project folder, or [words](file:///C:/a%20b.txt). Tables, numbered and nested lists, tasks (- [ ]) and ### headings are shown formatted.")]
     async fn write_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
         let (id, title, _) = self.doc_title(&a.board, &a.title)?;
         done(&self.exec(&id, Op::WriteDoc { title, text: Some(a.markdown) })?, serde_json::json!({}))

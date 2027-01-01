@@ -493,6 +493,33 @@ pub fn inline_parse(md: &str) -> Option<(String, Vec<Span>)> {
     Some((text, spans))
 }
 
+/// `md` with backslashes before the signs that `inline_parse` gives up at, outside code and links, so that the rest can
+/// still be shown with its styles.
+pub(crate) fn loose_links(md: &str) -> String {
+    let (mut out, mut i) = (String::new(), 0);
+    while let Some(c) = md[i..].chars().next() {
+        let rest = &md[i..];
+        let whole = match c {
+            '\\' => rest.chars().nth(1).map(|n| 1 + n.len_utf8()),
+            '`' => rest[1..].find('`').filter(|n| *n > 0).map(|n| n + 2),
+            '[' => page_link(rest).map(|p| p.2).or_else(|| {
+                // No link is this long, so a text full of open brackets isn't read to its end for each.
+                let near = &rest[..rest.floor_char_boundary(2000)];
+                let end = near.find("](").and_then(|k| Some(k + near[k..].find(')')? + 1))?;
+                inline_parse(&near[..end]).map(|_| end)
+            }),
+            _ => None,
+        };
+        if whole.is_none() && "[]<&_~^`".contains(c) {
+            out.push('\\');
+        }
+        let n = whole.unwrap_or(c.len_utf8());
+        out.push_str(&rest[..n]);
+        i += n;
+    }
+    out
+}
+
 fn rank(s: &Style) -> u8 {
     match s {
         Style::Bold => 0,

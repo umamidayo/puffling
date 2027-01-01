@@ -138,6 +138,10 @@ fn drop_line<'a>() -> Element<'a, Message> {
     container(Space::new().height(2).width(Fill)).style(theme::fill(tok().accent, 1.0)).into()
 }
 
+fn rule<'a>() -> Element<'a, Message> {
+    container(Space::new().height(1).width(Fill)).style(theme::fill(tok().line, 0.0)).into()
+}
+
 pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message> {
     let place = |k: EntryKind, icon| Place { icon, name: plural(k).into(), on: s.tab == k, press: msg(Msg::Tab(k)) };
     let tabs = switcher(vec![place(EntryKind::Type, "shapes"), place(EntryKind::Priority, "flag"), place(EntryKind::Tag, "tag")]);
@@ -194,7 +198,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         );
     }
 
-    column![head, tabs, rows, add, bottom].spacing(14).padding(22).width(520).into()
+    column![head, tabs, rows, add, bottom, rule(), super::branches::setting(app, &b.id)].spacing(14).padding(22).width(520).into()
 }
 
 #[cfg(test)]

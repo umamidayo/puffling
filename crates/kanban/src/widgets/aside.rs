@@ -51,6 +51,12 @@ fn room(width: f32) -> f32 {
     ts(236.0).min(width - 60.0).max(0.0)
 }
 
+/// Whether the page is wide enough beside the list to work in, so that the list can stay. In a narrower place the page
+/// only moves over.
+pub fn beside(width: f32) -> bool {
+    width - room(width) >= 380.0
+}
+
 /// Whether the page stays aside when it is let go at `x`, having started at `start`.
 fn stays(x: f32, start: f32, full: f32) -> bool {
     x > full * if start > 0.0 { 0.74 } else { 0.3 }
@@ -88,7 +94,9 @@ impl<M> Widget<M, Theme, Renderer> for Aside<'_, M> {
         }
         let x = s.x;
         let mut lay = |i: usize, w: f32| self.parts[i].as_widget_mut().layout(&mut tree.children[i], renderer, &layout::Limits::new(Size::ZERO, Size::new(w, size.height)));
-        let (list, page) = (lay(0, full), lay(1, size.width));
+        // At once, not along the way: a long page is laid out only once.
+        let taken = if self.open && beside(size.width) { full } else { 0.0 };
+        let (list, page) = (lay(0, full), lay(1, size.width - taken));
         layout::Node::with_children(size, vec![list, page.move_to((x, 0.0))])
     }
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, op: &mut dyn Operation) {
@@ -185,8 +193,10 @@ impl<M> Widget<M, Theme, Renderer> for Aside<'_, M> {
             let t = tok();
             let aside = (s.x / s.full.max(1.0)).clamp(0.0, 1.0);
             let shadow = Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.4 * aside), offset: Vector::new(-8.0, 0.0), blur_radius: 24.0 };
-            let mut p = Paint::new(r, page, seen);
-            p.quad(page, Border { radius: self.corners, ..Border::default() }, shadow, t.panel.into());
+            let mut p = Paint::new(r, layout.bounds(), seen);
+            // Its back goes on to the edge while the page is on its way.
+            let back = Rectangle { width: layout.bounds().x + layout.bounds().width - page.x, ..page };
+            p.quad(back, Border { radius: self.corners, ..Border::default() }, shadow, t.panel.into());
             let h = handle(page, s.lit);
             let round = Border { radius: border::Radius { top_left: 0.0, bottom_left: 0.0, ..border::radius(14.0) }, ..Border::default() };
             p.quad(h, round, Shadow::default(), if s.lit { t.accent } else { t.badge }.into());

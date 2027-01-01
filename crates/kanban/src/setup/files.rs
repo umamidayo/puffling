@@ -104,6 +104,13 @@ fn ends_with_mark(file: &Path) -> std::io::Result<bool> {
     Ok(end == MARK)
 }
 
+/// Whether `file` is a Windows program with the installer's mark, and so arrived whole.
+pub fn made_by_us(file: &Path) -> bool {
+    let mut start = [0; 2];
+    let program = std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start == *b"MZ";
+    program && ends_with_mark(file).unwrap_or(false)
+}
+
 /// The app itself, without the mark.
 fn program() -> Result<Vec<u8>, String> {
     let mut bytes = std::env::current_exe().and_then(std::fs::read).map_err(|e| format!("Couldn't read the installer: {e}"))?;

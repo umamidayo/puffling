@@ -40,8 +40,12 @@ pub struct Editor {
     pub link: Option<(usize, Range<usize>, String)>,
     /// The block whose `/` menu is open.
     pub slash: Option<usize>,
+    /// The kept-as-written block whose Markdown is being edited, by its key.
+    raw: Option<u64>,
     /// What others just wrote.
     pub washes: Vec<Wash>,
+    /// The board's project folder on this computer.
+    pub project: Option<std::path::PathBuf>,
 }
 
 pub struct Wash {
@@ -128,6 +132,12 @@ pub enum Msg {
     Remove(usize),
     /// Typing in an empty YouTube card.
     YouTube(usize, String),
+    /// Edits a block that's kept as written as Markdown, or draws it again.
+    Raw(usize),
+    /// Ticks the task on a line of a block that's kept as written, or unticks it.
+    Tick(usize, usize),
+    /// Puts Markdown in place of the block, and edits it there.
+    Write(usize, &'static str),
 }
 
 /// What a link in a page leads to.
@@ -136,6 +146,21 @@ pub enum Goal {
     Card(String),
     Page(String),
     Web(String),
+    /// A file or folder of this computer: the link as it's written.
+    File(String),
+}
+
+/// What words in this style lead to.
+pub fn goal(s: &Style) -> Option<Goal> {
+    match s {
+        Style::Page(p) => Some(Goal::Page(p.clone())),
+        Style::Link(u) => Some(match u.strip_prefix(markdown::CARD) {
+            Some(id) => Goal::Card(id.into()),
+            None if crate::linked::is_path(u) => Goal::File(u.clone()),
+            None => Goal::Web(u.clone()),
+        }),
+        _ => None,
+    }
 }
 
 fn emsg(m: Msg) -> Message {
@@ -146,14 +171,14 @@ impl Editor {
     pub fn load(title: &str, text: &str) -> Editor {
         let mut page = markdown::parse(text);
         if !page.blocks.iter().any(|b| editable(&b.kind)) {
-            // Somewhere to type on an empty page.
-            page.blocks.push(Block::new(Kind::Text, ""));
+            // Somewhere to type. Nothing of it is written until someone does.
+            page.blocks.push(Block { source: Some(String::new()), ..Block::new(Kind::Text, "") });
         }
         let contents = page.blocks.iter().map(|b| text_editor::Content::with_text(&b.text)).collect();
         let (expanded, next_key) = (vec![false; page.blocks.len()], page.blocks.len() as u64);
         Editor {
             title: title.into(), page, contents, expanded, keys: (0..next_key).collect(), next_key, focus: None, dirty_at: None, conflict: None,
-            link: None, slash: None, saved_text: text.into(), id: None, refused: None, washes: Vec::new(),
+            link: None, slash: None, raw: None, saved_text: text.into(), id: None, refused: None, washes: Vec::new(), project: None,
         }
     }
 
@@ -282,11 +307,7 @@ impl Editor {
     pub fn link_here(&self, i: usize) -> Option<Goal> {
         let b = self.page.blocks.get(i).filter(|b| text_like(&b.kind))?;
         let at = spans::offset_of(&b.text, self.contents.get(i)?.cursor().position);
-        spans::with_addresses(&b.text, &b.spans).into_iter().filter(|s| s.range.start < at && at < s.range.end).find_map(|s| match s.style {
-            Style::Page(p) => Some(Goal::Page(p)),
-            Style::Link(u) => Some(u.strip_prefix(markdown::CARD).map_or(Goal::Web(u.clone()), |id| Goal::Card(id.into()))),
-            _ => None,
-        })
+        spans::with_addresses(&b.text, &b.spans).into_iter().filter(|s| s.range.start < at && at < s.range.end).find_map(|s| goal(&s.style))
     }
 
     /// Whether `[[` was just typed in block `i`.
@@ -315,6 +336,24 @@ impl Editor {
         }
     }
 
+    /// Whether block `i` shows its Markdown, to edit it.
+    pub fn raw(&self, i: usize) -> bool {
+        self.raw.is_some_and(|k| self.keys.get(i) == Some(&k))
+    }
+
+    /// Draws the block whose Markdown was edited, unless that's block `but`.
+    pub fn close_raw(&mut self, but: Option<usize>) -> bool {
+        if self.raw.is_none() || but.is_some_and(|i| self.raw(i)) {
+            return false;
+        }
+        let Some(i) = self.raw.take().and_then(|k| self.block_of(k)) else { return false };
+        if self.page.blocks[i].text.trim().is_empty() {
+            self.set_kind(i, Kind::Text);
+            self.set_text(i, String::new(), Vec::new(), 0);
+        }
+        true
+    }
+
     /// The language block `i` shows, if it's a code block (`Some(None)`: one we don't know).
     pub fn language(&self, i: usize) -> Option<Option<Lang>> {
         let b = self.page.blocks.get(i)?;
@@ -331,6 +370,10 @@ impl Editor {
     /// An edit to block `i`: it's saved from its model, and never folds up under the caret.
     fn touch(&mut self, i: usize) {
         self.expanded[i] = true;
+        if i > 0 && self.page.blocks[i].source.take().is_some_and(|s| s.is_empty()) {
+            // Typing starts in the line that `load` added: it needs an empty line before it.
+            self.page.blocks[i].gap = std::mem::take(&mut self.page.blocks[i - 1].gap);
+        }
         self.page.blocks[i].source = None;
         self.dirty_at = Some(Instant::now());
     }
@@ -387,6 +430,7 @@ impl Editor {
 
     /// Moves the caret into block `j` (at its end, or start) and asks for focus there.
     fn enter_block(&mut self, j: usize, at_end: bool) -> Option<usize> {
+        self.close_raw(Some(j));
         self.contents[j].perform(Action::Move(if at_end { Motion::DocumentEnd } else { Motion::DocumentStart }));
         self.expanded[j] = true;
         self.focus = Some(j);
@@ -484,6 +528,15 @@ impl Editor {
         self.insert_code(text.into(), code::detect(text).tag().into(), None)
     }
 
+    /// The block typing goes on in, for what's put there from elsewhere: a new line when that's code or the like.
+    pub fn line_to_type_on(&mut self) -> usize {
+        self.close_raw(None);
+        match self.focus.filter(|f| self.page.blocks.get(*f).is_some_and(|b| text_like(&b.kind))) {
+            Some(f) => f,
+            None => self.insert_after_focus(Block::new(Kind::Text, "")),
+        }
+    }
+
     fn insert_after_focus(&mut self, mut block: Block) -> usize {
         let at = self.focus.map_or(self.page.blocks.len(), |f| (f + 1).min(self.page.blocks.len()));
         if at > 0 {
@@ -515,6 +568,7 @@ impl Editor {
                     self.focus = Some(i);
                     return self.insert_media(Kind::YouTube, s.trim().into());
                 }
+                self.close_raw(Some(i));
                 let content = self.contents.get_mut(i)?;
                 self.focus = Some(i);
                 let is_edit = action.is_edit();
@@ -542,7 +596,7 @@ impl Editor {
                     self.touch(i);
                     // The block is drawn by a different widget now, which starts unfocused.
                     return Some(i);
-                } else if !matches!(b.kind, Kind::Code { .. })
+                } else if !matches!(b.kind, Kind::Code { .. } | Kind::Markdown)
                     && let Some(end) = spans::convert_markers(&mut b.text, &mut b.spans)
                 {
                     *content = text_editor::Content::with_text(&b.text);
@@ -569,7 +623,7 @@ impl Editor {
             }
             Msg::Enter(i) => {
                 let b = self.page.blocks.get(i)?;
-                if matches!(b.kind, Kind::Code { .. }) {
+                if matches!(b.kind, Kind::Code { .. } | Kind::Markdown) {
                     return self.update(Msg::Edit(i, Action::Edit(Edit::Enter)));
                 }
                 if b.kind == Kind::Bullet && b.text.is_empty() {
@@ -600,7 +654,7 @@ impl Editor {
                 let at_start = c.selection.is_none() && c.position == Position { line: 0, column: 0 };
                 let b = &self.page.blocks[i];
                 let empty = b.text.is_empty();
-                if !at_start || (matches!(b.kind, Kind::Code { .. }) && !empty) {
+                if !at_start || (matches!(b.kind, Kind::Code { .. } | Kind::Markdown) && !empty) {
                     return self.update(Msg::Edit(i, Action::Edit(Edit::Backspace)));
                 }
                 if b.kind != Kind::Text {
@@ -683,10 +737,33 @@ impl Editor {
             }
             Msg::LinkCommit => {
                 let (i, range, url) = self.link.take()?;
+                // A path of this computer is kept the way a link can hold it.
+                let url = crate::linked::typed(&url).map_or(url, |p| crate::linked::link_to(&p, self.project.as_deref()));
                 if let Some(b) = self.page.blocks.get_mut(i).filter(|b| b.text.get(range.clone()).is_some()) {
                     spans::set_link(&mut b.spans, range, &url);
                     self.touch(i);
                 }
+            }
+            Msg::Raw(i) => {
+                let open = self.raw(i);
+                self.close_raw(None);
+                if !open && self.page.blocks.get(i)?.kind == Kind::Markdown {
+                    self.raw = Some(self.keys[i]);
+                    (self.focus, self.slash) = (Some(i), None);
+                    return Some(i);
+                }
+            }
+            Msg::Tick(i, line) => {
+                let b = self.page.blocks.get(i).filter(|b| b.kind == Kind::Markdown)?;
+                let text = kanban_core::parts::tick(&b.text, line)?.replace("\r\n", "\n");
+                self.set_text(i, text, Vec::new(), 0);
+            }
+            Msg::Write(i, md) => {
+                self.page.blocks.get(i)?;
+                self.clear_slash();
+                self.set_kind(i, Kind::Markdown);
+                self.set_text(i, md.into(), Vec::new(), md.len());
+                return self.update(Msg::Raw(i));
             }
             Msg::CalloutTitle(i, v) => {
                 if let Some(Kind::Callout { title, .. }) = self.page.blocks.get_mut(i).map(|b| &mut b.kind) {
@@ -857,13 +934,20 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block, marks: Ve
         Kind::Divider => container(container(Space::new().height(3).width(Fill)).style(crate::theme::fill(tok().line, 2.0))).padding([9, 4]).into(),
         Kind::Markdown if b.text.trim().is_empty() => Space::new().height(0).into(),
         Kind::Embed | Kind::YouTube => super::media_view::view(app, i, b),
-        Kind::Markdown => {
-            container(column![text("Markdown (kept as written)").size(ts(11.0)).color(tok().muted), text(b.text.as_str()).font(MONO).size(ts(12.0)).color(SOFT)].spacing(6))
-                .padding([10, 12])
-                .width(Fill)
-                .style(boxed)
-                .into()
+        Kind::Markdown if e.raw(i) => {
+            let editor = text_editor(&e.contents[i])
+                .id(block_id(i))
+                .on_action(move |a| emsg(Msg::Edit(i, a)))
+                .font(MONO)
+                .size(ts(code::SIZE))
+                .padding([2, 4])
+                .style(plain)
+                .key_binding(move |k| bind(i, k, true));
+            let done = crate::widgets::controls::action("check", "Done").on_press(emsg(Msg::Raw(i)));
+            let top = row![text("Markdown").size(ts(11.0)).color(tok().muted).width(Fill), done].align_y(iced::Alignment::Center);
+            container(column![top, carets(editor, &b.text, Vec::new(), ts(code::SIZE), MONO, true, marks)].spacing(6)).padding([8, 12]).style(code_box).into()
         }
+        Kind::Markdown => super::written::view(i, &b.text),
     }
 }
 

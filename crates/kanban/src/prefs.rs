@@ -199,6 +199,10 @@ pub struct Prefs {
     pub welcomed: bool,
     /// Cloud was showing last.
     pub cloud: bool,
+    /// Looks for new versions.
+    pub updates: bool,
+    /// Where the project of a board is on this computer, by the board's id.
+    pub projects: std::collections::BTreeMap<String, PathBuf>,
 }
 
 impl Default for Prefs {
@@ -219,6 +223,8 @@ impl Default for Prefs {
             tray: false,
             welcomed: false,
             cloud: false,
+            updates: true,
+            projects: Default::default(),
         }
     }
 }

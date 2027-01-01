@@ -365,7 +365,13 @@ impl App {
                 }
                 return self.play_cue(then);
             }
-            Msg::Focus(on) => self.alerts.focused = on,
+            Msg::Focus(on) => {
+                self.alerts.focused = on;
+                // Someone may have worked on the project meanwhile.
+                if on {
+                    return self.read_branches();
+                }
+            }
             Msg::Clicked(target) => {
                 let there = self.open_target(target);
                 return Task::batch([there, self.show()]);

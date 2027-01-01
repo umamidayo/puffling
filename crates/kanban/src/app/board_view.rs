@@ -154,7 +154,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let top = container(super::top_bar::view(app, b)).padding(Padding::ZERO.right(18));
     let on_board = app.tab == BoardTab::Board;
     if !on_board {
-        let body = if app.tab == BoardTab::Docs { super::docs::pages::view(app) } else { super::archive_view::view(app) };
+        let body = match app.tab {
+            BoardTab::Docs => super::docs::pages::view(app),
+            BoardTab::Branches => super::branches::view(app),
+            _ => super::archive_view::view(app),
+        };
         return column![top, paged(app, body, now)].spacing(14).padding(around).into();
     }
 
@@ -738,9 +742,13 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
     }
     if let [link] = &card.links[..] {
         rest += ts(11.0) + 8.0;
-        let to = if is_web(link) { super::docs::Msg::OpenLink(link.clone()) } else { super::docs::Msg::Open(link.clone()) };
+        let to = match () {
+            _ if is_web(link) => super::docs::Msg::OpenLink(link.clone()),
+            _ if crate::linked::is_file(link) => super::docs::Msg::Go(super::docs::editor::Goal::File(link.clone())),
+            _ => super::docs::Msg::Open(link.clone()),
+        };
         let open = button(icons::ui(super::details::link_icon(link), 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(to));
-        right = right.push(hint(open, link.as_str(), Position::Top));
+        right = right.push(hint(open, super::details::link_name(link), Position::Top));
     } else if !card.links.is_empty() {
         rest += ts(21.0) + 11.0;
         right = right.push(row![icons::ui("link", 11.0, SOFT), text(card.links.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));

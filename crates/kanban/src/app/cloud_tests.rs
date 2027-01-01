@@ -292,7 +292,7 @@ fn only_the_owner_deletes_boards() {
     };
     open(&mut d);
     let labels = |d: &Desk| d.app.menu_groups(&d.app.menu.as_ref().unwrap().id).remove(0).strips.into_iter().map(|s| s.label).collect::<Vec<_>>();
-    assert_eq!(labels(&d), ["Rename", "Color and icon", "Copy to this computer"]);
+    assert_eq!(labels(&d), ["Rename", "Color and icon", "Choose project folder", "Copy to this computer"]);
     crate::app::team::tests::make_owner(&mut d.app, "robin");
     click(&mut d, "Delete board");
     assert!(orders.all.try_recv().is_err());

@@ -7,11 +7,13 @@ pub mod pages;
 pub mod spans;
 pub mod toolbar;
 pub mod video;
+mod written;
 
 use super::anim::Glide;
 use super::menus::{MenuId, Target};
 use super::{App, BoardTab, Message, Modal, blocking};
 use crate::code::{self, Lang};
+use crate::linked;
 use crate::media::{self, Loaded, Paste, Shape};
 use iced::Task;
 use iced::widget::text_editor::{Action, Edit};
@@ -67,9 +69,9 @@ impl State {
         self.files.iter().any(|f| f.eq_ignore_ascii_case(name))
     }
 
-    /// For another board: only the sounds' shapes are still good.
+    /// For another board: only the sounds' shapes are still good, and the list stays as it was.
     pub fn fresh(&mut self) -> State {
-        State { shapes: std::mem::take(&mut self.shapes), ..State::default() }
+        State { shapes: std::mem::take(&mut self.shapes), list_open: self.list_open, ..State::default() }
     }
 
     /// How long a sound is: what the file says, or else what playing it through showed.
@@ -118,6 +120,9 @@ pub enum Msg {
     Undo(bool),
     /// Insert → Code file, or a media file (`true`), and the file picked for that page (by title).
     PickFile(bool),
+    /// Asks for a file, or a folder (`true`), and links to it where the typing is.
+    PickLink(bool),
+    LinkPicked(String, Option<PathBuf>),
     FilePicked(String, Option<PathBuf>),
     /// A file dropped on the window.
     Dropped(PathBuf),
@@ -172,6 +177,15 @@ pub(super) fn free_name(pages: &[String], base: &str) -> String {
         n += 1;
     }
     name
+}
+
+/// Windows' own window to choose a file or folder, starting at `from`.
+pub(super) fn pick_path(folder: bool, from: Option<PathBuf>, then: impl Fn(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
+    let mut d = rfd::AsyncFileDialog::new().set_title(if folder { "Choose a folder" } else { "Choose a file" });
+    if let Some(from) = from {
+        d = d.set_directory(from);
+    }
+    Task::perform(async move { if folder { d.pick_folder().await } else { d.pick_file().await } }, move |f| then(f.map(|f| f.path().to_path_buf())))
 }
 
 impl App {
@@ -383,7 +397,7 @@ impl App {
             Ok(text) => {
                 let id = self.current.as_ref().and_then(|b| self.store.page_id(b, title));
                 let mut open = editor::Editor::load(title, &text);
-                open.id = id;
+                (open.id, open.project) = (id, self.project());
                 self.docs.open = Some(open);
             }
             Err(e) => self.error(e),
@@ -504,11 +518,43 @@ impl App {
 
     /// Adds a file to the open page: media is copied into the board, text becomes a named snippet.
     fn add_file(&mut self, path: PathBuf) -> Task<Message> {
+        if path.is_dir() {
+            return self.link_path(&path);
+        }
         if media_kind(&path.to_string_lossy()).is_some() {
             return self.import(move |dir| media::import(&path, dir));
         }
         self.add_code_file(&path);
         Task::none()
+    }
+
+    /// Whether the open list covers part of the page, as there's no room beside it.
+    pub(super) fn list_over_page(&self) -> bool {
+        self.docs.list_open && !crate::widgets::aside::beside(self.main_width())
+    }
+
+    /// Puts a link to a file or folder where the typing is, or on a line of its own.
+    fn link_path(&mut self, path: &Path) -> Task<Message> {
+        let link = linked::link_to(path, self.project().as_deref());
+        let Some(open) = &mut self.docs.open else { return Task::none() };
+        let at = open.line_to_type_on();
+        let words = markdown::link_label(&linked::name(&link));
+        let words = if words.is_empty() { "link".into() } else { words };
+        let m = editor::Msg::Mention(at, markdown::Style::Link(link), words);
+        open.update(m).map_or_else(Task::none, |i| iced::widget::operation::focus(editor::block_id(i)))
+    }
+
+    /// Opens the file or folder a link names.
+    pub(super) fn open_linked(&mut self, link: &str) {
+        let path = linked::path_of(link, self.project().as_deref());
+        // `[x](Other%20page.md)`, as AIs write it, is the page of that name.
+        if !path.as_ref().is_ok_and(|p| p.exists()) && let Some(p) = linked::name(link).strip_suffix(".md").and_then(|p| self.page_named(p)).map(String::from) {
+            let _ = self.docs_msg(Msg::Open(p));
+            return;
+        }
+        if let Err(e) = path.and_then(|p| linked::open(&p)) {
+            self.error(e);
+        }
     }
 
     fn add_code_file(&mut self, path: &Path) {
@@ -540,7 +586,7 @@ impl App {
                 }
                 self.tab = BoardTab::Docs;
                 self.menu = None;
-                self.docs.list_open = false;
+                self.docs.list_open &= !self.list_over_page();
                 self.open_doc(&title);
             }
             Msg::List(open) => {
@@ -553,7 +599,7 @@ impl App {
                 }
                 let name = free_name(&self.docs.pages, "Untitled");
                 if self.run_op(Op::WriteDoc { title: name.clone(), text: Some(String::new()) }).is_some() {
-                    self.docs.list_open = false;
+                    self.docs.list_open &= !self.list_over_page();
                     self.open_doc(&name);
                 }
             }
@@ -604,6 +650,18 @@ impl App {
                 let title = if self.page_named(&p).is_none() { p.split('#').next().unwrap_or_default().to_string() } else { p };
                 return self.docs_msg(Msg::Open(title));
             }
+            Msg::Go(editor::Goal::File(link)) => self.open_linked(&link),
+            Msg::PickLink(folder) => {
+                let Some(open) = &mut self.docs.open else { return Task::none() };
+                open.clear_slash();
+                let title = open.title.clone();
+                return pick_path(folder, self.project(), move |p| msg(Msg::LinkPicked(title.clone(), p)));
+            }
+            Msg::LinkPicked(title, path) => {
+                if let Some(path) = path.filter(|_| self.docs.open.as_ref().is_some_and(|e| e.title == title)) {
+                    return self.link_path(&path);
+                }
+            }
             Msg::Go(editor::Goal::Web(url)) => return self.docs_msg(Msg::OpenLink(url)),
             Msg::Go(editor::Goal::Card(id)) => {
                 if self.card(&id).is_some() {
@@ -643,7 +701,7 @@ impl App {
                     }
                     let Some(open) = &mut self.docs.open else { return Task::none() };
                     // A card or page opens at a click; an address needs Ctrl, so its words can be clicked into.
-                    if let Some(goal) = clicked.and_then(|i| open.link_here(i)).filter(|g| self.ctrl || !matches!(g, editor::Goal::Web(_))) {
+                    if let Some(goal) = clicked.and_then(|i| open.link_here(i)).filter(|g| self.ctrl || !matches!(g, editor::Goal::Web(_) | editor::Goal::File(_))) {
                         return self.docs_msg(Msg::Go(goal));
                     }
                     // On a line of its own it becomes the picture.
@@ -1605,8 +1663,16 @@ mod tests {
         assert!(app.docs.list_open, "nothing is open yet, so it shows the pages");
         act(&mut app, |ui| drop(ui.click("Two").unwrap()));
         assert_eq!(app.docs.open.as_ref().map(|e| e.title.as_str()), Some("Two"));
-        assert!(!app.docs.list_open && see(&app).find("New page").is_err(), "picking a page slides it back");
+        assert!(app.docs.list_open && see(&app).find("New page").is_ok(), "the list stays");
         assert_eq!(app.docs.lit.map(|l| l.target()), Some(1.0));
+        act(&mut app, |ui| drop(ui.click("One").unwrap()));
+        let _ = app.update(Message::Tab(BoardTab::Board));
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        assert!(app.docs.list_open && app.docs.open.as_ref().is_some_and(|e| e.title == "One"));
+        // Where it would cover the page, picking one slides it back.
+        app.size = iced::Size::new(480.0, 400.0);
+        act(&mut app, |ui| drop(ui.click("Two").unwrap()));
+        assert!(!app.docs.list_open && see(&app).find("New page").is_err());
         act(&mut app, |ui| drop(ui.click(iced::widget::Id::new(crate::widgets::aside::HANDLE)).unwrap()));
         assert!(app.docs.list_open && see(&app).find("New page").is_ok());
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
@@ -1622,6 +1688,100 @@ mod tests {
     }
 
     #[test]
+    fn what_is_kept_as_written_reads_well_and_can_be_edited() {
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        let (_d, mut app) = test_app();
+        let md = "Hi\n\n### Small\n\n| Name | Note |\n|---|---|\n| a **b** | `c` |\n\n- [ ] Buy seeds\n- [x] Dig\n";
+        write(&mut app, "P", md);
+        let _ = app.update(Message::Docs(Msg::Open("P".into())));
+        drop(see(&app));
+        // Only the ticked line changes.
+        press(&mut app, editor::Msg::Tick(3, 0));
+        assert!(app.flush_doc());
+        assert_eq!(file(&app, "P"), md.replace("[ ]", "[x]"));
+        // The table's Markdown, in place: nothing typed there turns into something else.
+        press(&mut app, editor::Msg::Raw(2));
+        press(&mut app, editor::Msg::Edit(2, Action::Move(Motion::DocumentEnd)));
+        press(&mut app, editor::Msg::Enter(2));
+        for c in "| **x** | 1 |".chars() {
+            press(&mut app, editor::Msg::Edit(2, Action::Edit(Edit::Insert(c))));
+        }
+        assert!(app.docs.open.as_ref().unwrap().raw(2));
+        assert!(app.flush_doc());
+        assert!(file(&app, "P").contains("| a **b** | `c` |\n| **x** | 1 |\n\n- [x]"), "{}", file(&app, "P"));
+        // Going on elsewhere draws it again, and so does Escape.
+        press(&mut app, editor::Msg::Edit(0, Action::Move(Motion::DocumentEnd)));
+        assert!(!app.docs.open.as_ref().unwrap().raw(2));
+        press(&mut app, editor::Msg::Raw(2));
+        let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
+        assert!(!app.docs.open.as_ref().unwrap().raw(2));
+        // Emptied, it's a line to type on.
+        press(&mut app, editor::Msg::Raw(1));
+        press(&mut app, editor::Msg::Edit(1, Action::SelectAll));
+        press(&mut app, editor::Msg::Edit(1, Action::Edit(Edit::Delete)));
+        press(&mut app, editor::Msg::Raw(1));
+        assert_eq!(app.docs.open.as_ref().unwrap().page.blocks[1].kind, Kind::Text);
+        // Windows line ends stay whole.
+        write(&mut app, "W", "- [ ] a\r\n- [ ] b\r\n");
+        let _ = app.update(Message::Docs(Msg::Open("W".into())));
+        press(&mut app, editor::Msg::Tick(1, 0));
+        assert!(app.flush_doc());
+        assert_eq!(file(&app, "W"), "- [ ] a\r\n- [x] b\r\n");
+        // What's typed under them is a paragraph of its own.
+        press(&mut app, editor::Msg::Edit(2, Action::Edit(Edit::Insert('z'))));
+        assert!(app.flush_doc());
+        assert_eq!(file(&app, "W"), "- [ ] a\r\n- [x] b\r\n\r\nz\r\n");
+    }
+
+    #[test]
+    fn a_chosen_or_dropped_folder_is_linked() {
+        let (d, mut app) = test_app();
+        let id = app.current.clone().unwrap();
+        let _ = app.update(Message::Branches(crate::app::branches::Msg::Chosen(id, Some(d.path().into()))));
+        std::fs::create_dir(d.path().join("my src")).unwrap();
+        std::fs::write(d.path().join("my src/a.py"), "x").unwrap();
+        write(&mut app, "P", "See");
+        write(&mut app, "Other page", "x");
+        let _ = app.update(Message::Docs(Msg::Open("P".into())));
+        press(&mut app, editor::Msg::Edit(0, iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd)));
+        let _ = app.update(msg(Msg::Dropped(d.path().join("my src"))));
+        let _ = app.update(msg(Msg::LinkPicked("P".into(), Some(d.path().join("my src/a.py")))));
+        assert!(app.flush_doc());
+        assert_eq!(file(&app, "P").trim_end(), "See[my src](file:my%20src) [a.py](file:my%20src/a.py)");
+        let go = |app: &mut App, link: &str| {
+            app.toasts.items.clear();
+            let _ = app.update(msg(Msg::Go(editor::Goal::File(link.into()))));
+            app.toasts.items.len()
+        };
+        assert_eq!(go(&mut app, "file:my%20src/a.py"), 0);
+        assert_eq!(go(&mut app, "my%20src/gone.py"), 1, "it says so");
+        assert_eq!(go(&mut app, "Other%20page.md"), 0);
+        assert_eq!(app.docs.open.as_ref().unwrap().title, "Other page");
+    }
+
+    /// `DOC=<file> cargo test --release -p kanban written_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures"]
+    fn written_speed() {
+        let (_d, mut app) = test_app();
+        write(&mut app, "P", &std::fs::read_to_string(std::env::var_os("DOC").unwrap()).unwrap());
+        let _ = app.update(Message::Docs(Msg::Open("P".into())));
+        let t = Instant::now();
+        for _ in 0..20 {
+            drop(app.view());
+        }
+        println!("view: {:?}", t.elapsed() / 20);
+        let t = Instant::now();
+        let mut ui = see(&app);
+        println!("first layout: {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..20 {
+            ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: iced::Point::new(500.0, 400.0) })]);
+        }
+        println!("a move of the mouse: {:?}", t.elapsed() / 20);
+    }
+
+    #[test]
     fn a_slash_opens_the_round_choices() {
         use iced::widget::text_editor::{Action, Edit};
         let (_d, mut app) = test_app();
@@ -1631,7 +1791,7 @@ mod tests {
         press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Insert('/'))));
         assert!(app.menu_open(&slash));
         let names: Vec<_> = app.menu_groups(&slash).into_iter().flat_map(|g| g.strips).map(|s| s.label).collect();
-        assert!(names.len() == 14 && names.contains(&"Code file".into()) && names.contains(&"Media file".into()), "{names:?}");
+        assert!(names.len() == 18 && names.contains(&"Code file".into()) && names.contains(&"Media file".into()), "{names:?}");
         press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Insert('x'))));
         assert!(app.menu.is_none(), "typing on closes it");
         press(&mut app, editor::Msg::Edit(0, Action::Edit(Edit::Backspace)));

@@ -99,7 +99,13 @@ pub fn strips(e: &Editor, menu: Menu) -> Vec<Strip<Message>> {
         })
         .collect();
     if matches!(menu, Menu::Slash(_)) {
+        let write = |md| menus::pick(emsg(Msg::Write(i, md)));
+        v.push(Strip::new("Table", Badge::new("table", resolve("green")), write("| Name | Notes |\n|---|---|\n|  |  |")));
+        v.push(Strip::new("To-do", Badge::new("list-checks", resolve("green")), write("- [ ] ")));
         v.push(Strip::new("Card or page", Badge::new("link", resolve("blue")), menus::pick(Message::Docs(super::Msg::AskMention(i)))));
+        for (name, icon, folder) in [("Link a file", "file-symlink", false), ("Link a folder", "folder-symlink", true)] {
+            v.push(Strip::new(name, Badge::new(icon, resolve("blue")), menus::pick(Message::Docs(super::Msg::PickLink(folder)))));
+        }
         for (name, icon, color, media) in [("Code file", "file-code", "violet", false), ("Media file", "image", "pink", true)] {
             v.push(Strip::new(name, Badge::new(icon, resolve(color)), menus::pick(Message::Docs(super::Msg::PickFile(media)))));
         }
@@ -160,7 +166,7 @@ pub fn with_tools<'a>(app: &'a App, e: &'a Editor, i: usize, block: Element<'a, 
     let more = MenuId::Doc(Menu::Kind(i));
     let mention = MenuId::Mention(i);
     let id = if app.menu_open(&more) { more } else if app.menu_open(&mention) { mention } else { MenuId::Doc(Menu::Slash(i)) };
-    let bar = if app.menu.is_none() && !app.docs.list_open { bar(e, i) } else { None };
+    let bar = if app.menu.is_none() && !app.list_over_page() { bar(e, i) } else { None };
     app.with_menu(id, At::Below, above(block, bar))
 }
 

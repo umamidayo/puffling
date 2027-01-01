@@ -177,7 +177,7 @@ fn fetch_thumbnail(path: &Path) -> Result<(), String> {
 }
 
 /// Fetches `url` with the curl of Windows, only over `protocols` and no further than `seconds` and `bytes`.
-fn curl(url: &str, protocols: &str, to: &Path, seconds: u32, bytes: u64) -> Result<(), String> {
+pub fn curl(url: &str, protocols: &str, to: &Path, seconds: u32, bytes: u64) -> Result<(), String> {
     let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\curl.exe");
     let mut cmd = std::process::Command::new(curl);
     cmd.args(["--silent", "--fail", "--location", "--globoff", "--proto", protocols, "--proto-redir", protocols, "--max-time", &seconds.to_string(), "--max-filesize", &bytes.to_string(), "-o"])
