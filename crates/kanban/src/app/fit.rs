@@ -596,6 +596,26 @@ mod tests {
         shot(&mut app, "written");
         let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Raw(1))));
         shot(&mut app, "written-raw");
+        // What links lead to, with the pointer on them: in a table, and in text.
+        if "written-link".contains(only.as_str()) {
+            let hover = |app: &App, name: &str, at: iced::Point| {
+                let mut ui = ui(app);
+                ui.point_at(at);
+                let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at })]);
+                assert!(ui.snapshot(&crate::theme::app_theme()).unwrap().matches_image(dir.join(format!("{name}.png"))).unwrap());
+            };
+            let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Raw(1))));
+            resize(&mut app, 900.0, 640.0);
+            app.docs.list_open = true;
+            hover(&app, "written-link-table", iced::Point::new(715.0, 256.0));
+            app.run_op(kanban_core::ops::Op::WriteDoc { title: "Links".into(), text: Some("See [[Trip guide]] and [the notes](file:///C:/Work/game/docs/notes.md) here\n".into()) }).unwrap();
+            let _ = app.update(Message::Docs(docs::Msg::Open("Links".into())));
+            app.docs.list_open = true;
+            let b = ui(&app).find(iced::widget::Id::new("doc-block-0")).unwrap().bounds();
+            hover(&app, "written-link-page", iced::Point::new(b.x + 50.0, b.y + 12.0));
+            hover(&app, "written-link-file", iced::Point::new(b.x + 145.0, b.y + 12.0));
+            let _ = app.update(Message::Docs(docs::Msg::Open("Written".into())));
+        }
         let _ = app.update(Message::Docs(docs::Msg::Editor(docs::editor::Msg::Cell(1, Some(kanban_core::parts::Cell { line: 3, col: 1, cols: 4 })))));
         shot(&mut app, "written-cell");
         for name in ["Engine - Render", "Engine - Sound"] {
@@ -614,7 +634,7 @@ mod tests {
         let _ = app.update(Message::Branches(crate::app::branches::Msg::Chosen(board_id, Some(folder.clone()))));
         let _ = app.update(Message::Tab(BoardTab::Branches));
         let b = |name: &str, current, folder: bool, apart| crate::git::Branch { name: name.into(), current, commit: "1a2b3c4".into(), subject: "Draw the shadows once for both eyes".into(), when: 1_798_000_000, folder: folder.then(|| "C:\\Work\\game".into()), apart, loose: folder.then_some(2) };
-        let repo = crate::git::Repo { main: "main".into(), branches: vec![b("feature/shadows", true, true, Some((3, 1))), b("main", false, false, Some((0, 0))), b("old", false, false, Some((0, 9)))] };
+        let repo = crate::git::Repo { main: "main".into(), branches: vec![b("feature/shadows", true, true, Some((3, 1))), b("main", false, false, Some((0, 0))), b("old", false, false, Some((0, 9)))], ..Default::default() };
         let _ = app.update(Message::Branches(crate::app::branches::Msg::Read(folder, Ok(repo))));
         let card = app.ctx.as_ref().unwrap().board.columns[0].cards[0].id.clone();
         let patch = kanban_core::ops::CardPatch { links: Some(vec!["branch:feature/shadows".into(), "commit:1a2b3c4".into()]), ..Default::default() };

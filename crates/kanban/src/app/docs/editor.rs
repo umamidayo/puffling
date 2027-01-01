@@ -5,7 +5,7 @@ use crate::app::menus::Target;
 use crate::app::{App, Message};
 use crate::code::{self, CodeHl, Lang, lang_for};
 use crate::media;
-use crate::widgets::carets::{Mark, carets};
+use crate::widgets::carets::{Link, Mark, carets};
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, code_box, mix, tok, ts};
 use iced::widget::{Space, column, container, mouse_area, responsive, row, stack, text, text_editor, text_input};
 use iced::{Border, Color, Element, Fill, Font, Padding, Theme};
@@ -926,10 +926,20 @@ pub fn boxed(t: &Theme) -> container::Style {
     crate::theme::fill(tok().tool, 18.0)(t)
 }
 
-fn edit(e: &Editor, i: usize, size: f32, font: Font, marks: Vec<Mark>) -> Element<'_, Message> {
+fn edit<'a>(app: &'a App, e: &'a Editor, i: usize, size: f32, font: Font, marks: Vec<Mark>) -> Element<'a, Message> {
     let b = &e.page.blocks[i];
     let here = b.kind == Kind::Text && (e.focus == Some(i) || e.page.blocks.len() == 1);
-    let spans = line_spans(&b.text, &spans::with_addresses(&b.text, &b.spans));
+    let all = spans::with_addresses(&b.text, &b.spans);
+    let links = all.iter().filter_map(|s| {
+        let goal = goal(&s.style).or_else(|| code_goal(&b.text[s.range.clone()], &s.style))?;
+        let opens = app.opens_at_click(&goal);
+        let lead = Box::new(move || {
+            let (icon, words) = app.leads_to(&goal);
+            (icon, if opens { words } else { format!("{words}  ·  Ctrl+click to open") })
+        });
+        Some(Link { range: s.range.clone(), opens, lead })
+    }).collect();
+    let spans = line_spans(&b.text, &all);
     let editor = text_editor(&e.contents[i])
         .id(block_id(i))
         .placeholder(if here { "Write something, or type / for more" } else { "" })
@@ -940,7 +950,7 @@ fn edit(e: &Editor, i: usize, size: f32, font: Font, marks: Vec<Mark>) -> Elemen
         .padding([2, 4])
         .style(plain)
         .key_binding(move |k| bind(i, k, false));
-    carets(editor, &b.text, spans, ts(size), font, true, marks)
+    carets(editor, &b.text, spans, ts(size), font, true, marks, links)
 }
 
 /// Block keys: Enter, Backspace and Up/Down at the edges work across blocks; Ctrl+B / I / E toggle a
@@ -999,7 +1009,7 @@ fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize, marks: Vec
             .wrapping(text::Wrapping::None)
             .style(plain)
             .key_binding(move |k| bind(i, k, true));
-        code::scroll(carets(code, &e.page.blocks[i].text, Vec::new(), ts(code::SIZE), MONO, false, marks.clone()))
+        code::scroll(carets(code, &e.page.blocks[i].text, Vec::new(), ts(code::SIZE), MONO, false, marks.clone(), Vec::new()))
     });
     row![container(code::numbers(lines)).width(nums), code.height(iced::Shrink)].into()
 }
@@ -1007,10 +1017,10 @@ fn code_editor<'a>(e: &'a Editor, i: usize, lang: Lang, lines: usize, marks: Vec
 fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block, marks: Vec<Mark>) -> Element<'a, Message> {
     let body = Font::with_name("Segoe UI");
     match &b.kind {
-        Kind::Text => edit(e, i, 14.0, body, marks),
-        Kind::Heading => container(edit(e, i, 21.0, SEMIBOLD, marks)).padding(Padding::ZERO.top(8)).into(),
-        Kind::Subheading => container(edit(e, i, 17.0, SEMIBOLD, marks)).padding(Padding::ZERO.top(4)).into(),
-        Kind::Bullet => row![text("•").size(ts(14.0)).color(SOFT), edit(e, i, 14.0, body, marks)].spacing(6).padding(Padding::ZERO.left(8)).into(),
+        Kind::Text => edit(app, e, i, 14.0, body, marks),
+        Kind::Heading => container(edit(app, e, i, 21.0, SEMIBOLD, marks)).padding(Padding::ZERO.top(8)).into(),
+        Kind::Subheading => container(edit(app, e, i, 17.0, SEMIBOLD, marks)).padding(Padding::ZERO.top(4)).into(),
+        Kind::Bullet => row![text("•").size(ts(14.0)).color(SOFT), edit(app, e, i, 14.0, body, marks)].spacing(6).padding(Padding::ZERO.left(8)).into(),
         Kind::Callout { title, .. } => {
             let color = mix(look(&b.kind).1, tok().text, 0.25);
             let title = text_input("Title", title)
@@ -1026,7 +1036,7 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block, marks: Ve
                     value: color,
                     selection: alpha(tok().accent, 0.4),
                 });
-            let words = container(column![title, edit(e, i, 14.0, body, marks)].spacing(2)).width(Fill).padding(Padding::new(12.0).top(14).left(30)).style(boxed);
+            let words = container(column![title, edit(app, e, i, 14.0, body, marks)].spacing(2)).width(Fill).padding(Padding::new(12.0).top(14).left(30)).style(boxed);
             // The badge sticks out over the corner.
             let out = container(words).padding(Padding::ZERO.top(12).left(12));
             container(stack![out, super::toolbar::box_badge(app, i, &b.kind)]).padding(Padding::ZERO.top(8).bottom(4)).into()
@@ -1060,9 +1070,9 @@ fn block_view<'a>(app: &'a App, e: &'a Editor, i: usize, b: &'a Block, marks: Ve
                 .key_binding(move |k| bind(i, k, true));
             let done = crate::widgets::controls::action("check", "Done").on_press(emsg(Msg::Raw(i)));
             let top = row![text("Markdown").size(ts(11.0)).color(tok().muted).width(Fill), done].align_y(iced::Alignment::Center);
-            container(column![top, carets(editor, &b.text, Vec::new(), ts(code::SIZE), MONO, true, marks)].spacing(6)).padding([8, 12]).style(code_box).into()
+            container(column![top, carets(editor, &b.text, Vec::new(), ts(code::SIZE), MONO, true, marks, Vec::new())].spacing(6)).padding([8, 12]).style(code_box).into()
         }
-        Kind::Markdown => super::written::view(i, &b.text, e.cell(i)),
+        Kind::Markdown => super::written::view(app, i, &b.text, e.cell(i)),
     }
 }
 

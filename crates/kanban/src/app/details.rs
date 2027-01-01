@@ -429,10 +429,23 @@ impl App {
                 return hint(p, "See what it changed", iced::widget::tooltip::Position::Bottom);
             }
             let p = piece(if web { "Web page" } else if file { "Linked file" } else { "Linked page" }, Some(now), open, keyed, false).on_press(if opens { Message::Detail(Pick::Open(l.clone())) } else { toggle.clone() });
-            hint(p, if web { l.clone() } else if file { crate::linked::path_of(l, self.project().as_deref()).map_or_else(|e| e, |p| p.display().to_string()) } else if opens { "Open this page".into() } else { "This page is gone".into() }, iced::widget::tooltip::Position::Bottom)
+            hint(p, self.link_told(l), iced::widget::tooltip::Position::Bottom)
         });
         let change = round_in("pencil", "Change the links", SOFT, 26.0, Some(toggle.clone()));
         self.with_menu(id, At::Below, row(all).push(change).align_y(Alignment::Center).wrap())
+    }
+
+    /// What one of a card's links leads to.
+    pub(super) fn link_told(&self, l: &str) -> String {
+        use super::docs::editor::Goal;
+        let goal = match () {
+            _ if is_web(l) => Goal::Web(l.into()),
+            _ if crate::linked::is_file(l) => Goal::File(l.into()),
+            _ if let Some(b) = crate::linked::branch(l) => Goal::Branch(b.into()),
+            _ if let Some(c) = crate::linked::commit(l) => Goal::Commit(c.into()),
+            _ => Goal::Page(l.into()),
+        };
+        self.leads_to(&goal).1
     }
 
     /// A small round button for a detail of the blank card.

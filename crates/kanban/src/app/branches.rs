@@ -494,7 +494,7 @@ mod tests {
         let _ = app.update(Message::Tab(BoardTab::Branches));
         let _ = app.view();
         let b = |name: &str, apart| Branch { name: name.into(), current: false, commit: "abc".into(), subject: "s".into(), when: 1, folder: None, apart, loose: Some(2) };
-        let repo = Repo { main: "main".into(), branches: vec![b("main", Some((0, 0))), b("x", Some((2, 3)))] };
+        let repo = Repo { main: "main".into(), branches: vec![b("main", Some((0, 0))), b("x", Some((2, 3)))], ..Default::default() };
         let _ = app.update(msg(Msg::Read(d.path().into(), Ok(repo.clone()))));
         assert!(app.git.reading && app.git.loose, "again, with what isn't committed");
         let _ = app.update(msg(Msg::Read(d.path().into(), Ok(repo))));

@@ -26,6 +26,25 @@ pub struct Repo {
     pub main: String,
     /// Newest commit first.
     pub branches: Vec<Branch>,
+    /// The files git knows in the project's folder, from there, with `/`.
+    pub files: Vec<String>,
+}
+
+impl Repo {
+    /// Where `path` is, when only its end may be written: files, or else a folder from the top.
+    pub fn places(&self, path: &str) -> Vec<&str> {
+        let path = path.replace('\\', "/");
+        let path = path.trim_matches('/');
+        if let Some(f) = self.files.iter().find(|f| *f == path) {
+            return vec![f];
+        }
+        let found: Vec<&str> = self.files.iter().filter(|f| f.strip_suffix(path).is_some_and(|s| s.ends_with('/'))).map(String::as_str).collect();
+        if !found.is_empty() {
+            return found;
+        }
+        let folder = self.files.iter().find(|f| f.strip_prefix(path).is_some_and(|s| s.starts_with('/')));
+        folder.map(|f| &f[..path.len()]).into_iter().collect()
+    }
 }
 
 const FIELDS: &str = "%(refname:lstrip=2)%00%(HEAD)%00%(objectname:short)%00%(committerdate:unix)%00%(worktreepath)%00%(contents:subject)";
@@ -85,7 +104,8 @@ pub fn read(folder: &Path, loose: bool) -> Result<Repo, String> {
             }
         });
     }
-    Ok(Repo { main, branches })
+    let files = git(folder, &["ls-files", "-z"]).unwrap_or_default().split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
+    Ok(Repo { main, branches, files })
 }
 
 /// What can be looked at.
@@ -288,6 +308,11 @@ mod tests {
         assert_eq!(l.loose, [File { path: "a b.txt".into(), lines: Some((1, 0)) }, File { path: "new.txt".into(), lines: None }]);
         assert!(patch(p, &what, false, "a b.txt").unwrap().ends_with("+1"));
         assert!(patch(&l.folder, &what, true, "a b.txt").unwrap().ends_with(" 1\n+2"));
+        for (path, at) in [("a b.txt", vec!["a b.txt"]), ("b.txt", vec![]), ("new.txt", vec![])] {
+            assert_eq!(r.places(path), at, "{path}");
+        }
+        let far = Repo { files: ["src/a/x.rs", "src/b/x.rs", "src/b/y.rs"].map(String::from).into(), ..Repo::default() };
+        assert_eq!((far.places("x.rs").len(), far.places("b\\y.rs"), far.places("src/b/"), far.places("sr")), (2, vec!["src/b/y.rs"], vec!["src/b"], vec![]));
         let three = look(p, &What::Commit(l.commits[0].hash.clone())).unwrap();
         assert_eq!((three.says.as_str(), three.files.len(), three.commits.len()), ("Three\n\nWhy", 1, 1));
         assert_eq!(look(p, &What::Branch("main".into())).unwrap().commits.len(), 1);

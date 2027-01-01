@@ -1,20 +1,21 @@
-//! Others' cursors and what they just wrote, over a text block that's being edited.
+//! Others' cursors and what they just wrote, over a text block that's being edited, and the links in it, which iced's
+//! editor doesn't know.
 use super::live::Paint;
 use crate::app::anim;
 use crate::app::docs::spans::{LineSpans, SpanHl, format, position_of};
-use crate::theme::{SEMIBOLD, alpha, on, ts};
+use super::lead::{Lead, label};
+use crate::theme::{SEMIBOLD, alpha, on, resolve, ts};
 use iced::advanced::text::highlighter::Highlighter;
-use iced::advanced::text::{self, Editor as _, Paragraph as _, editor::Selection};
+use iced::advanced::text::{self, Editor as _, editor::Selection};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::widget::text::Wrapping;
 use iced::widget::text_editor::Cursor;
-use iced::{Animation, Border, Color, Element, Event, Font, Length, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector, alignment, window};
+use iced::{Animation, Border, Color, Element, Event, Font, Length, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector, window};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 type Editor = <Renderer as text::Renderer>::Editor;
-type Paragraph = <Renderer as text::Renderer>::Paragraph;
 
 /// How long new words shine.
 pub const SHINE: Duration = Duration::from_millis(1600);
@@ -29,6 +30,13 @@ pub enum Mark {
     Wash { range: Range<usize>, color: Color, since: Instant },
 }
 
+/// A link in the text. `opens`: at a plain click; others need Ctrl.
+pub struct Link<'a> {
+    pub range: Range<usize>,
+    pub opens: bool,
+    pub lead: Lead<'a>,
+}
+
 struct Carets<'a, M> {
     content: Element<'a, M>,
     text: &'a str,
@@ -37,11 +45,12 @@ struct Carets<'a, M> {
     font: Font,
     wraps: bool,
     marks: Vec<Mark>,
+    links: Vec<Link<'a>>,
 }
 
 /// `content`: a text editor that shows `text`, 4 px in from its sides, and 2 px from above if it `wraps`.
-pub fn carets<'a, M: 'a>(content: impl Into<Element<'a, M>>, text: &'a str, spans: LineSpans, size: f32, font: Font, wraps: bool, marks: Vec<Mark>) -> Element<'a, M> {
-    Element::new(Carets { content: content.into(), text, spans, size, font, wraps, marks })
+pub fn carets<'a, M: 'a>(content: impl Into<Element<'a, M>>, text: &'a str, spans: LineSpans, size: f32, font: Font, wraps: bool, marks: Vec<Mark>, links: Vec<Link<'a>>) -> Element<'a, M> {
+    Element::new(Carets { content: content.into(), text, spans, size, font, wraps, marks, links })
 }
 
 /// Where a mark is, from the block's corner.
@@ -54,11 +63,22 @@ struct State {
     /// The same text laid out once more, as iced doesn't tell where a place in its editor is.
     twin: Option<(String, LineSpans, f32, f32, Editor)>,
     places: Vec<Place>,
+    /// Where each link is, and the one under the pointer.
+    links: Vec<Vec<Rectangle>>,
+    over: Option<usize>,
     /// The names, by whose they are.
     flags: Vec<(String, Animation<bool>)>,
     hover: Option<usize>,
     begun: Instant,
     now: Instant,
+}
+
+impl State {
+    fn link_at(&self, layout: Layout<'_>, cursor: mouse::Cursor) -> Option<usize> {
+        let p = cursor.position_in(layout.bounds())?;
+        // A click at the very edge goes beside the link.
+        self.links.iter().position(|all| all.iter().any(|r| r.contains(p) && p.x > r.x + 3.0 && p.x < r.x + r.width - 3.0))
+    }
 }
 
 fn floor(text: &str, mut at: usize) -> usize {
@@ -75,21 +95,30 @@ impl<M> Carets<'_, M> {
     }
 
     fn places(&self, s: &mut State, width: f32) -> Vec<Place> {
-        if self.marks.is_empty() {
+        if self.marks.is_empty() && self.links.is_empty() {
             s.twin = None;
+            s.links.clear();
             return Vec::new();
         }
-        if !s.twin.as_ref().is_some_and(|t| t.0 == self.text && t.1 == self.spans && (t.2, t.3) == (width, self.size)) {
+        let inset = Vector::new(4.0, if self.wraps { 2.0 } else { 0.0 });
+        let place = |at: usize| position_of(self.text, floor(self.text, at));
+        let same = s.links.len() == self.links.len();
+        if !same || !s.twin.as_ref().is_some_and(|t| t.0 == self.text && t.1 == self.spans && (t.2, t.3) == (width, self.size)) {
             let mut e = Editor::with_text(self.text);
             let mut spans = SpanHl::new(&self.spans);
             let wrap = if self.wraps { Wrapping::default() } else { Wrapping::None };
             e.update(Size::new(width - 8.0, f32::INFINITY), self.font, self.size.into(), Default::default(), wrap, &mut spans);
             e.highlight(self.font, &mut spans, |h| format(h, &Theme::Dark));
+            s.links = self.links.iter().map(|l| {
+                e.move_to(Cursor { position: place(l.range.end), selection: Some(place(l.range.start)) });
+                match e.selection() {
+                    Selection::Range(all) => all.into_iter().map(|r| r + inset).collect(),
+                    Selection::Caret(_) => Vec::new(),
+                }
+            }).collect();
             s.twin = Some((self.text.into(), self.spans.clone(), width, self.size, e));
         }
         let Some((.., twin)) = &mut s.twin else { return Vec::new() };
-        let inset = Vector::new(4.0, if self.wraps { 2.0 } else { 0.0 });
-        let place = |at: usize| position_of(self.text, floor(self.text, at));
         self.marks.iter().map(|m| match m {
             Mark::Caret { at, name, .. } => {
                 twin.perform(text::editor::Action::Move(text::editor::Motion::DocumentStart));
@@ -98,7 +127,7 @@ impl<M> Carets<'_, M> {
                     Selection::Caret(p) => p + inset,
                     Selection::Range(_) => Point::ORIGIN,
                 };
-                Place::Caret { at, name: measure(name) }
+                Place::Caret { at, name: super::lead::measure(name, ts(FLAG)) }
             }
             Mark::Wash { range, .. } => {
                 twin.move_to(Cursor { position: place(range.end), selection: Some(place(range.start)) });
@@ -131,28 +160,13 @@ impl<M> Carets<'_, M> {
     }
 }
 
-fn measure(name: &str) -> f32 {
-    let line = text::Text {
-        content: name,
-        bounds: Size::INFINITE,
-        size: ts(FLAG).into(),
-        line_height: Default::default(),
-        font: SEMIBOLD,
-        align_x: Default::default(),
-        align_y: alignment::Vertical::Top,
-        shaping: text::Shaping::Advanced,
-        wrapping: Wrapping::None,
-    };
-    Paragraph::with_text(line).min_width()
-}
-
 impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
     fn state(&self) -> tree::State {
         let now = Instant::now();
-        tree::State::new(State { twin: None, places: Vec::new(), flags: Vec::new(), hover: None, begun: now, now })
+        tree::State::new(State { twin: None, places: Vec::new(), links: Vec::new(), over: None, flags: Vec::new(), hover: None, begun: now, now })
     }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
@@ -177,10 +191,17 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
     }
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, M>, viewport: &Rectangle) {
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        let s = tree.state.downcast_mut::<State>();
+        if matches!(event, Event::Mouse(_)) && !(self.links.is_empty() && s.over.is_none()) {
+            let over = s.link_at(layout, cursor);
+            if over != s.over {
+                s.over = over;
+                shell.request_redraw();
+            }
+        }
         if self.marks.is_empty() {
             return;
         }
-        let s = tree.state.downcast_mut::<State>();
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
                 s.now = *now;
@@ -203,6 +224,11 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
         }
     }
     fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
+        // Under a menu or window the pointer isn't here.
+        let over = tree.state.downcast_ref::<State>().link_at(layout, cursor);
+        if over.and_then(|i| self.links.get(i)).is_some_and(|l| l.opens) {
+            return mouse::Interaction::Pointer;
+        }
         self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
     fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
@@ -210,6 +236,13 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
         let s = tree.state.downcast_ref::<State>();
         let (b, line) = (layout.bounds(), self.line());
         let corner = b.position() - Point::ORIGIN;
+        let over = s.over.filter(|_| cursor.position().is_some()).and_then(|i| s.links.get(i));
+        if let Some(all) = over {
+            let mut p = Paint::new(renderer, b, *viewport);
+            for r in all {
+                p.fill(Rectangle::new(Point::new(r.x + corner.x, r.y + corner.y + r.height - 2.0), Size::new(r.width, 1.0)), 0.0, resolve("blue"));
+            }
+        }
         let mut flags = s.flags.iter();
         for (m, place) in self.marks.iter().zip(&s.places) {
             match (m, place) {
@@ -256,6 +289,10 @@ impl<M> Widget<M, Theme, Renderer> for Carets<'_, M> {
         }
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        let s = tree.state.downcast_ref::<State>();
+        if let Some((link, all)) = s.over.and_then(|i| Some((self.links.get(i)?, s.links.get(i)?.first()?))) {
+            return Some(label(*all + (layout.position() - Point::ORIGIN) + translation, &link.lead));
+        }
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
     }
 }
@@ -305,7 +342,7 @@ mod tests {
         let spans = line_spans(TEXT, spans);
         let body = Font::with_name("Segoe UI");
         let editor = text_editor(&content).highlight_with::<SpanHl>(spans.clone(), format).font(body).size(14.0).padding([2, 4]);
-        let mut c: Carets<'_, ()> = Carets { content: editor.into(), text: TEXT, spans, size: 14.0, font: body, wraps: true, marks };
+        let mut c: Carets<'_, ()> = Carets { content: editor.into(), text: TEXT, spans, size: 14.0, font: body, wraps: true, marks, links: Vec::new() };
         let mut tree = Tree::new(&c as &dyn Widget<(), Theme, Renderer>);
         let renderer = iced_test::futures::futures::executor::block_on(<Renderer as iced::advanced::renderer::Headless>::new(body, 14.0.into(), None)).unwrap();
         let limits = layout::Limits::new(Size::ZERO, Size::new(300.0, 1000.0));
@@ -354,6 +391,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_link_that_opens_at_a_click_has_the_hand() {
+        let content = text_editor::Content::with_text(TEXT);
+        let body = Font::with_name("Segoe UI");
+        let hands = |opens: bool| {
+            let editor = text_editor(&content).font(body).size(14.0).padding([2, 4]).on_action(|_| ());
+            let links = vec![Link { range: 4..10, opens, lead: Box::new(|| ("", String::new())) }];
+            let mut c: Carets<'_, ()> = Carets { content: editor.into(), text: TEXT, spans: vec![], size: 14.0, font: body, wraps: true, marks: vec![], links };
+            let mut tree = Tree::new(&c as &dyn Widget<(), Theme, Renderer>);
+            let renderer = iced_test::futures::futures::executor::block_on(<Renderer as iced::advanced::renderer::Headless>::new(body, 14.0.into(), None)).unwrap();
+            let node = c.layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, Size::new(300.0, 1000.0)));
+            (0..300).filter(|x| {
+                let at = mouse::Cursor::Available(Point::new(*x as f32, 10.0));
+                let look = c.mouse_interaction(&tree, Layout::new(&node), at, &Rectangle::INFINITE, &renderer);
+                assert!(matches!(look, mouse::Interaction::Pointer | mouse::Interaction::Text));
+                look == mouse::Interaction::Pointer
+            }).collect::<Vec<_>>()
+        };
+        let on = hands(true);
+        // "server", after "The ".
+        assert!((15..40).contains(&on[0]) && (20..50).contains(&on.len()), "{on:?}");
+        assert!(hands(false).is_empty());
+    }
+
+    #[test]
     fn new_words_shine_where_they_are() {
         let wash = |range| Mark::Wash { range, color: Color::WHITE, since: Instant::now() };
         // After a cursor, as its place is worked out with the same text.
@@ -370,8 +431,8 @@ mod tests {
         let t0 = Instant::now();
         let later = t0 + Duration::from_secs(10);
         let busy = |marks: Vec<Mark>, now| {
-            let c: Carets<'_, ()> = Carets { content: container("").into(), text: TEXT, spans: vec![], size: 14.0, font: SEMIBOLD, wraps: true, marks };
-            let mut s = State { twin: None, places: vec![], flags: vec![], hover: None, begun: t0, now: t0 };
+            let c: Carets<'_, ()> = Carets { content: container("").into(), text: TEXT, spans: vec![], size: 14.0, font: SEMIBOLD, wraps: true, marks, links: Vec::new() };
+            let mut s = State { twin: None, places: vec![], links: vec![], over: None, flags: vec![], hover: None, begun: t0, now: t0 };
             c.settle_flags(&mut s, t0);
             c.busy(&s, now)
         };
@@ -387,8 +448,8 @@ mod tests {
     #[test]
     fn a_name_stays_for_a_moment_after_the_last_key() {
         let t0 = Instant::now();
-        let with = |typing| Carets::<'_, ()> { content: container("").into(), text: TEXT, spans: vec![], size: 14.0, font: SEMIBOLD, wraps: true, marks: vec![mark(0, typing)] };
-        let mut s = State { twin: None, places: vec![], flags: vec![], hover: None, begun: t0, now: t0 };
+        let with = |typing| Carets::<'_, ()> { content: container("").into(), text: TEXT, spans: vec![], size: 14.0, font: SEMIBOLD, wraps: true, marks: vec![mark(0, typing)], links: Vec::new() };
+        let mut s = State { twin: None, places: vec![], links: vec![], over: None, flags: vec![], hover: None, begun: t0, now: t0 };
         with(true).settle_flags(&mut s, t0);
         with(false).settle_flags(&mut s, t0);
         assert!(with(false).busy(&s, t0 + Duration::from_millis(100)));

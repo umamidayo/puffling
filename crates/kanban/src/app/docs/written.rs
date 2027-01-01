@@ -2,9 +2,10 @@
 //! they say, and lets their Markdown be edited in place.
 use super::editor::{self, Goal, Msg};
 use super::spans::{format, with_addresses};
-use crate::app::Message;
+use crate::app::{App, Message};
 use crate::theme::{MONO, SEMIBOLD, SOFT, alpha, code_box, mix, on, tok, ts};
 use crate::widgets::controls::round;
+use crate::widgets::lead::{Lead, told};
 use crate::widgets::live::{glyph, live};
 use iced::widget::{Space, column, container, mouse_area, rich_text, row, span, stack, text};
 use iced::{Color, Element, Fill, Font, Length, Padding, Theme, alignment};
@@ -16,13 +17,15 @@ fn emsg(m: Msg) -> Message {
     Message::Docs(super::Msg::Editor(m))
 }
 
-fn words<'a>(w: &Words, size: f32, font: Font) -> Element<'a, Message> {
+fn words<'a>(app: &'a App, w: &Words, size: f32, font: Font) -> Element<'a, Message> {
     let styles = with_addresses(&w.text, &w.spans);
     let mut cuts: Vec<usize> = styles.iter().flat_map(|s| [s.range.start, s.range.end]).chain([0, w.text.len()]).collect();
     cuts.sort_unstable();
     cuts.dedup();
     let mut out: Vec<text::Span<'a, Goal, Font>> = Vec::new();
+    let mut leads: Vec<Option<Lead<'a>>> = Vec::new();
     for at in cuts.windows(2) {
+        let mut to = None;
         let mut s = span(w.text[at[0]..at[1]].to_string());
         let mut f = font;
         for style in styles.iter().filter(|s| s.range.start <= at[0] && at[1] <= s.range.end) {
@@ -32,12 +35,19 @@ fn words<'a>(w: &Words, size: f32, font: Font) -> Element<'a, Message> {
             }
             s = s.color_maybe(look.color);
             if let Some(g) = editor::goal(&style.style).or_else(|| editor::code_goal(&w.text[style.range.clone()], &style.style)) {
-                s = s.link(g);
+                s = s.link(g.clone());
+                to = Some(g);
             }
         }
         out.push(s.font(f));
+        leads.push(to.map(|g| Box::new(move || app.leads_to(&g)) as Lead<'a>));
     }
-    rich_text(out).size(ts(size)).font(font).wrapping(text::Wrapping::WordOrGlyph).on_link_click(|g| Message::Docs(super::Msg::Go(g))).into()
+    let linked = leads.iter().any(Option::is_some).then(|| out.clone());
+    let shown = rich_text(out).size(ts(size)).font(font).wrapping(text::Wrapping::WordOrGlyph).on_link_click(|g| Message::Docs(super::Msg::Go(g)));
+    match linked {
+        Some(spans) => told(shown, spans, leads, ts(size), font),
+        None => shown.into(),
+    }
 }
 
 /// A column of numbers or the like has just the room it needs. The others share the rest by what their longest text
@@ -61,7 +71,7 @@ fn widths(head: &[Words], rows: &[Vec<Words>]) -> Vec<Length> {
 /// The cell that's typed in, and what's typed.
 type Typed<'a> = Option<(Cell, &'a str)>;
 
-fn table<'a>(i: usize, first: usize, align: &[Align], head: &[Words], rows: &[Vec<Words>], typed: Typed<'_>) -> Element<'a, Message> {
+fn table<'a>(app: &'a App, i: usize, first: usize, align: &[Align], head: &[Words], rows: &[Vec<Words>], typed: Typed<'_>) -> Element<'a, Message> {
     let wide = widths(head, rows);
     let line = |cells: &[Words], font: Font, line: usize| {
         row(cells.iter().enumerate().map(|(c, w)| {
@@ -75,7 +85,7 @@ fn table<'a>(i: usize, first: usize, align: &[Align], head: &[Words], rows: &[Ve
                 let input = text_input("", v).id(editor::CELL_ID).on_input(|v| emsg(Msg::CellInput(v))).on_submit(emsg(Msg::CellNext)).size(ts(13.0)).padding([5, 8]).style(crate::theme::text_input_style);
                 return container(container(input).style(crate::theme::fill(crate::theme::alpha(tok().accent, 0.28), 8.0))).width(wide[c]).padding([2, 2]).into();
             }
-            mouse_area(container(words(w, 13.0, font)).width(wide[c]).padding([7, 10]).align_x(x)).on_press(emsg(Msg::Cell(i, Some(at)))).into()
+            mouse_area(container(words(app, w, 13.0, font)).width(wide[c]).padding([7, 10]).align_x(x)).on_press(emsg(Msg::Cell(i, Some(at)))).into()
         }))
     };
     let mut col = column![container(line(head, SEMIBOLD, first)).width(Fill).style(|_| {
@@ -109,41 +119,41 @@ fn tick<'a>(i: usize, done: bool, line: usize) -> Element<'a, Message> {
     .into()
 }
 
-fn part<'a>(i: usize, p: &Part, typed: Typed<'_>) -> Element<'a, Message> {
+fn part<'a>(app: &'a App, i: usize, p: &Part, typed: Typed<'_>) -> Element<'a, Message> {
     let body = Font::with_name("Segoe UI");
     match p {
-        Part::Heading(level, w) => container(words(w, [21.0, 17.0, 15.0][usize::from(*level - 1).min(2)], SEMIBOLD)).padding(Padding::new(2.0).top(6).left(4)).into(),
-        Part::Text(w) => container(words(w, 14.0, body)).padding([2, 4]).into(),
+        Part::Heading(level, w) => container(words(app, w, [21.0, 17.0, 15.0][usize::from(*level - 1).min(2)], SEMIBOLD)).padding(Padding::new(2.0).top(6).left(4)).into(),
+        Part::Text(w) => container(words(app, w, 14.0, body)).padding([2, 4]).into(),
         Part::Item { depth, mark, words: w } => {
             let sign: Element<'a, Message> = match mark {
                 Mark::Dot => text(if depth % 2 == 0 { "•" } else { "◦" }).size(ts(14.0)).color(SOFT).into(),
                 Mark::Number(n) => text(n.clone()).size(ts(14.0)).color(SOFT).into(),
                 Mark::Task { done, line } => tick(i, *done, *line),
             };
-            row![sign, container(words(w, 14.0, body)).width(Fill)].spacing(8).padding(Padding::new(2.0).left(8.0 + 22.0 * (*depth).min(8) as f32)).into()
+            row![sign, container(words(app, w, 14.0, body)).width(Fill)].spacing(8).padding(Padding::new(2.0).left(8.0 + 22.0 * (*depth).min(8) as f32)).into()
         }
         Part::Quote(inner) => {
             let bar = container(Space::new().width(3).height(Fill)).style(|t| crate::theme::fill(alpha(tok().accent, 0.6), 2.0)(t));
             // The bar is as high as the words, which lay the stack out.
-            let words = container(all(i, inner, None)).width(Fill).padding(Padding::ZERO.left(14));
+            let words = container(all(app, i, inner, None)).width(Fill).padding(Padding::ZERO.left(14));
             container(stack![words, bar]).padding(Padding::new(4.0).left(6)).into()
         }
-        Part::Table { line, align, head, rows } => table(i, *line, align, head, rows, typed),
+        Part::Table { line, align, head, rows } => table(app, i, *line, align, head, rows, typed),
         Part::Divider => container(container(Space::new().height(3).width(Fill)).style(|t| crate::theme::fill(tok().line, 2.0)(t))).padding([9, 4]).into(),
         Part::Raw(s) => container(text(s.clone()).font(MONO).size(ts(12.0)).color(SOFT)).padding([10, 12]).width(Fill).style(code_box).into(),
     }
 }
 
-fn all<'a>(i: usize, parts: &[Part], typed: Typed<'_>) -> Element<'a, Message> {
-    column(parts.iter().map(|p| part(i, p, typed))).spacing(4).width(Fill).into()
+fn all<'a>(app: &'a App, i: usize, parts: &[Part], typed: Typed<'_>) -> Element<'a, Message> {
+    column(parts.iter().map(|p| part(app, i, p, typed))).spacing(4).width(Fill).into()
 }
 
 /// Block `i` as it reads. A click on its words edits them, like the page's other text, and one on a cell of a table
 /// types in it; `typed` is that cell. A pencil shows a table's Markdown.
-pub fn view<'a>(i: usize, md: &str, typed: Typed<'_>) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, i: usize, md: &str, typed: Typed<'_>) -> Element<'a, Message> {
     let parts = parts(md);
     let big = parts.iter().any(|p| matches!(p, Part::Table { .. } | Part::Raw(_)));
-    let shown = all(i, &parts, typed);
+    let shown = all(app, i, &parts, typed);
     if !big {
         return mouse_area(shown).on_press(emsg(Msg::Raw(i))).into();
     }

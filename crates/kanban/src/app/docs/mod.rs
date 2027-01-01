@@ -607,6 +607,53 @@ impl App {
         }
     }
 
+    /// A card, page, branch or commit opens at a click; an address or file needs Ctrl, so its words can be clicked into.
+    fn opens_at_click(&self, g: &editor::Goal) -> bool {
+        match g {
+            editor::Goal::Web(_) | editor::Goal::File(_) => self.ctrl,
+            editor::Goal::Code(c) => self.ctrl || crate::git::is_hash(c) || self.branch_named(c).is_some(),
+            _ => true,
+        }
+    }
+
+    /// What a link leads to, with an icon: a page by its name, a file by its whole path.
+    pub(super) fn leads_to(&self, g: &editor::Goal) -> (&'static str, String) {
+        use editor::Goal;
+        let path = |link: &str| {
+            let project = self.project();
+            // Without the project's folder, what's written is all there is to tell.
+            let at = crate::linked::path_of(link, Some(project.as_deref().unwrap_or(Path::new(""))));
+            at.map_or_else(|e| e, |p| if project.is_none() && !p.has_root() { format!("{}  ·  Choose the project folder in Board settings to open it", p.display()) } else { p.display().to_string() })
+        };
+        match g {
+            Goal::Page(p) => match self.page_named(p).or_else(|| self.page_named(p.split('#').next().unwrap_or_default())) {
+                Some(t) => ("file-text", format!("Doc page: {t}")),
+                None => ("file-x", format!("There's no doc page called “{p}”")),
+            },
+            Goal::Card(id) => ("sticky-note", self.card_words(id).map_or_else(|| "This card is gone".into(), |w| format!("Card: {w}"))),
+            Goal::Web(u) => ("globe", u.clone()),
+            Goal::File(link) => ("file-symlink", path(link)),
+            Goal::Branch(b) => ("git-branch", format!("Git branch: {b}")),
+            Goal::Commit(c) => ("git-commit-horizontal", format!("Git commit: {c}")),
+            Goal::Code(words) => {
+                if let Some(b) = self.branch_named(words) {
+                    return ("git-branch", format!("Git branch: {b}"));
+                }
+                if crate::git::is_hash(words) {
+                    return ("git-commit-horizontal", format!("Git commit: {words}"));
+                }
+                let (Some(folder), Some(repo), Ok(at)) = (self.project(), self.branches(), crate::linked::path_of(words, self.project().as_deref())) else { return ("file-symlink", path(words)) };
+                // Outside the project it's written in full.
+                let Ok(end) = at.strip_prefix(&folder) else { return ("file-symlink", at.display().to_string()) };
+                match &repo.places(&end.to_string_lossy())[..] {
+                    [] => ("file-question-mark", format!("Not in the project's git files: {}", at.display())),
+                    [one] => ("file-symlink", folder.join(one.replace('/', "\\")).display().to_string()),
+                    all => ("files", format!("{} files have this name: {}", all.len(), all.iter().take(3).copied().collect::<Vec<_>>().join(", "))),
+                }
+            }
+        }
+    }
+
     pub(super) fn docs_msg(&mut self, m: Msg) -> Task<Message> {
         match m {
             // Also how a card's linked-doc icon gets here, from the Board tab.
@@ -782,13 +829,7 @@ impl App {
                         }
                     }
                     let Some(open) = &mut self.docs.open else { return Task::none() };
-                    // A card, page, branch or commit opens at a click; an address or file needs Ctrl, so its words can be
-                    // clicked into.
-                    let goal = clicked.and_then(|i| open.link_here(i)).filter(|g| match g {
-                        editor::Goal::Web(_) | editor::Goal::File(_) => self.ctrl,
-                        editor::Goal::Code(c) => self.ctrl || crate::git::is_hash(c) || self.branch_named(c).is_some(),
-                        _ => true,
-                    });
+                    let goal = clicked.and_then(|i| open.link_here(i)).filter(|g| self.opens_at_click(g));
                     let Some(open) = &mut self.docs.open else { return Task::none() };
                     if let Some(goal) = goal {
                         return self.docs_msg(Msg::Go(goal));
@@ -1823,6 +1864,34 @@ mod tests {
         press(&mut app, editor::Msg::Edit(2, Action::Edit(Edit::Insert('z'))));
         assert!(app.flush_doc());
         assert_eq!(file(&app, "W"), "- [ ] a\r\n- [x] b\r\n\r\nz\r\n");
+    }
+
+    #[test]
+    fn a_link_says_what_it_leads_to() {
+        use editor::Goal;
+        let (d, mut app) = test_app();
+        write(&mut app, "Work log", "x");
+        app.refresh_docs();
+        assert!(app.leads_to(&Goal::Code("src/a.rs:3".into())).1.starts_with("src\\a.rs  ·  Choose"));
+        let _ = app.update(Message::Branches(super::super::branches::Msg::Chosen(app.current.clone().unwrap(), Some(d.path().into()))));
+        let repo = crate::git::Repo { files: vec!["crates/mcp/src/guard.rs".into(), "a/lib.rs".into(), "b/lib.rs".into()], ..Default::default() };
+        let _ = app.update(Message::Branches(super::super::branches::Msg::Read(d.path().into(), Ok(repo))));
+        let whole = |p: &str| d.path().join(p).display().to_string();
+        for (goal, words) in [
+            (Goal::Page("work log#Part".into()), "Doc page: Work log".to_string()),
+            (Goal::Page("Nope".into()), "There's no doc page called “Nope”".into()),
+            (Goal::File("src/a%20b.rs#L3".into()), whole("src\\a b.rs")),
+            (Goal::Code("mcp/src/guard.rs:104".into()), whole("crates\\mcp\\src\\guard.rs")),
+            (Goal::Code("lib.rs".into()), "2 files have this name: a/lib.rs, b/lib.rs".into()),
+            (Goal::Code("6b83fef".into()), "Git commit: 6b83fef".into()),
+        ] {
+            let (icon, said) = app.leads_to(&goal);
+            assert_eq!(said, words);
+            assert!(crate::icons::builtin(icon).is_some(), "{icon}");
+        }
+        for icon in ["sticky-note", "globe", "git-branch", "file-question-mark"] {
+            assert!(crate::icons::builtin(icon).is_some(), "{icon}");
+        }
     }
 
     #[test]

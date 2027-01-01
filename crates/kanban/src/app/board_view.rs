@@ -762,7 +762,7 @@ pub fn card_face<'a>(app: &'a App, b: &'a Board, card: &'a Card, width: f32, dir
             _ => super::docs::Msg::Open(link.clone()),
         };
         let open = button(icons::ui(super::details::link_icon(link), 11.0, SOFT)).padding(0).style(theme::button_ghost).on_press(Message::Docs(to));
-        right = right.push(hint(open, super::details::link_name(link), Position::Top));
+        right = right.push(hint(open, app.link_told(link), Position::Top));
     } else if !links.is_empty() {
         rest += ts(21.0) + 11.0;
         right = right.push(row![icons::ui("link", 11.0, SOFT), text(links.len()).size(ts(10.0)).color(SOFT)].spacing(3).align_y(Alignment::Center));

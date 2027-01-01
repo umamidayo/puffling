@@ -31,7 +31,9 @@ The list of pages stays open until you close it with the small handle. Only in a
 - **In a page:** type `/` and pick **Link a file** or **Link a folder**, or right-click the text. Dropping a folder on the page links it too. You can also select words, press Ctrl+K and paste a path such as `C:\Work\notes.txt`.
 - **On a card:** open **Links**, then pick **A file…** or **A folder…**, or paste a path.
 
-In a page, hold Ctrl and click the link, or right-click it and pick **Open link**. In tables, lists and quotes, a plain click is enough.
+In a page, hold Ctrl and click the link, or right-click it and pick **Open link**. Links to pages, cards, branches and commits open at a plain click. In tables, lists and quotes, a plain click is enough.
+
+Point at a link to see what it leads to: a doc page by its name, a file by its whole path, and whether it needs Ctrl.
 
 | The link leads to | A click |
 |---|---|
@@ -76,6 +78,7 @@ The Branches tab reads what is on this computer. It is read again when you open 
 | Reading Markdown to draw it, and changing a table's cells | `crates/kanban-core/src/parts.rs` |
 | Drawing it | `crates/kanban/src/app/docs/written.rs` |
 | Links to files, and what a click may do | `crates/kanban/src/linked.rs` |
+| What a link says it leads to | `leads_to` in `crates/kanban/src/app/docs/mod.rs`, shown by `widgets/lead.rs` |
 | Git | `crates/kanban/src/git.rs`, shown by `app/branches.rs` |
 | New versions | `crates/kanban/src/app/update.rs`, installed by `setup/` |
 
