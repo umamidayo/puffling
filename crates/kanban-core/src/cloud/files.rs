@@ -43,7 +43,7 @@ struct SnapshotRef<'a> {
 }
 
 fn empty(id: &str) -> Space {
-    let board = Board { id: id.into(), name: String::new(), icon: None, color: None, settings: Default::default(), layout: Layout::default(), columns: Vec::new() };
+    let board = Board { id: id.into(), name: String::new(), icon: None, color: None, settings: Default::default(), layout: Layout::default(), looks: Default::default(), columns: Vec::new() };
     Space::new(BoardCtx { board, archive: Vec::new(), docs_dir: PathBuf::new() }, Memory::default())
 }
 

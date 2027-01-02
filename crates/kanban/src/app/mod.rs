@@ -44,9 +44,10 @@ use iced::{Alignment, Color, Element, Event, Fill, Point, Subscription, Task, Ve
 use kanban_core::activity::ActivityEntry;
 use kanban_core::ids::new_id;
 use kanban_core::markdown::{MediaKind, media_kind};
-use kanban_core::model::{Author, Card, Column, EntryKind, PALETTE};
+use kanban_core::model::{Author, Card, Column, DocLook, EntryKind, PALETTE};
 use crate::prefs::Prefs;
 use crate::widgets::{color_picker, icon_picker};
+use kanban_core::ops::docs::look_key;
 use kanban_core::ops::files::files_dir;
 use kanban_core::ops::{BoardCtx, CardPatch, ColumnPatch, Op};
 use kanban_core::presets::Template;
@@ -97,9 +98,11 @@ pub enum PickTarget {
     Column(String),
     Card(String),
     Entry(EntryKind, String),
+    /// A doc page by its title, or a folder by its `folder_key`.
+    Doc(String),
 }
 
-/// Boards, columns and entries (on any board, readable ones) that show this icon.
+/// Boards, columns, doc pages, their folders and entries (on any board, readable ones) that show this icon.
 fn icon_uses(store: &Store, icon_ref: &str) -> usize {
     let Ok((boards, _)) = store.list_boards_lenient() else { return 0 };
     let is = |i: &Option<String>| i.as_deref() == Some(icon_ref);
@@ -107,7 +110,7 @@ fn icon_uses(store: &Store, icon_ref: &str) -> usize {
         .iter()
         .map(|b| {
             let entries = [EntryKind::Type, EntryKind::Priority, EntryKind::Tag].iter().flat_map(|k| b.settings.list(*k).iter()).filter(|e| is(&e.icon)).count();
-            usize::from(is(&b.icon)) + b.columns.iter().filter(|c| is(&c.icon)).count() + entries
+            usize::from(is(&b.icon)) + b.columns.iter().filter(|c| is(&c.icon)).count() + b.looks.values().filter(|l| is(&l.icon)).count() + entries
         })
         .sum()
 }
@@ -1188,13 +1191,19 @@ impl App {
             (PickTarget::Board(id), _) => self.board_look(id),
             (PickTarget::Column(id), _) => b.and_then(|b| b.columns.iter().find(|c| c.id == *id)).map(|c| (Some(c.color.clone()), c.icon.clone())),
             (PickTarget::Entry(kind, id), _) => b.and_then(|b| b.settings.list(*kind).iter().find(|e| e.id == *id)).map(|e| (Some(e.color.clone()), e.icon.clone())),
+            (PickTarget::Doc(name), _) => b.map(|b| b.looks.get(&look_key(name)).cloned().unwrap_or_default()).map(|l| (l.color, l.icon)),
         };
         let Some((color, icon)) = current else { return };
         let color = Some(color_picker::State::new(color.as_deref()));
-        let icon = matches!(target, PickTarget::Board(_) | PickTarget::Column(_) | PickTarget::Entry(..)).then(|| icon_picker::State::new(icons::list_custom(self.store.data_dir()), icon));
+        let icon = matches!(target, PickTarget::Board(_) | PickTarget::Column(_) | PickTarget::Entry(..) | PickTarget::Doc(_)).then(|| icon_picker::State::new(icons::list_custom(self.store.data_dir()), icon));
         self.menu = None;
         let back = self.take_back();
         self.modal = Modal::Picker { target, color, icon, back };
+    }
+
+    /// The look of a page, or of a folder by its `folder_key`.
+    fn doc_look(&self, name: &str) -> DocLook {
+        self.ctx.as_ref().and_then(|c| c.board.looks.get(&look_key(name))).cloned().unwrap_or_default()
     }
 
     /// The color and icon chosen for board `id`, if there is such a board.
@@ -1260,6 +1269,10 @@ impl App {
             PickTarget::Board(board_id) => self.run_op_on(&board_id, Op::SetBoardIcon { icon: icon.clone() }),
             PickTarget::Column(column_id) => self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { icon: Some(icon.clone()), ..Default::default() } }),
             PickTarget::Entry(kind, entry_id) => self.run_op(Op::UpdateEntry { kind, entry_id, name: None, color: None, icon: Some(icon.clone()) }),
+            PickTarget::Doc(name) => {
+                let look = DocLook { icon: icon.clone(), ..self.doc_look(&name) };
+                self.run_op(Op::SetDocLook { name, look })
+            }
             PickTarget::Accent | PickTarget::Card(_) => None,
         };
         if let (Some(_), Modal::Picker { icon: Some(picker), .. }) = (done, &mut self.modal) {
@@ -1314,6 +1327,11 @@ impl App {
                 let ok = self.run_op_on(&id, Op::SetBoardColor { color }).is_some();
                 return self.color_saved(ok, picked);
             }
+            (PickTarget::Doc(name), color) => {
+                // Dragging in the color square has shown a color, but the icon is as saved.
+                let look = DocLook { color, ..self.doc_look(&name) };
+                Op::SetDocLook { name, look }
+            }
             (PickTarget::Card(card_id), color) => Op::UpdateCard { card_id, patch: CardPatch { color: Some(color), ..Default::default() } },
             (PickTarget::Column(column_id), Some(c)) => Op::UpdateColumn { column_id, patch: ColumnPatch { color: Some(c), ..Default::default() } },
             (PickTarget::Entry(kind, entry_id), Some(c)) => Op::UpdateEntry { kind, entry_id, name: None, color: Some(c), icon: None },
@@ -1352,6 +1370,7 @@ impl App {
             PickTarget::Column(id) => b.columns.iter_mut().filter(|c| c.id == *id).for_each(|c| c.color = v.into()),
             PickTarget::Entry(kind, id) => b.settings.list_mut(*kind).iter_mut().filter(|e| e.id == *id).for_each(|e| e.color = v.into()),
             PickTarget::Card(id) => b.columns.iter_mut().flat_map(|c| &mut c.cards).filter(|c| c.id == *id).for_each(|c| c.color = Some(v.into())),
+            PickTarget::Doc(name) => b.looks.entry(look_key(name)).or_default().color = Some(v.into()),
             PickTarget::Board(_) => {}
         }
     }
@@ -1462,7 +1481,7 @@ impl App {
             Modal::Picker { target, color, icon, .. } => {
                 let clear = match target {
                     PickTarget::Card(_) => Some("No color"),
-                    PickTarget::Accent => Some("The theme's own"),
+                    PickTarget::Accent | PickTarget::Doc(_) => Some("The theme's own"),
                     PickTarget::Board(_) => Some("Automatic"),
                     _ => None,
                 };
@@ -2160,7 +2179,7 @@ impl App {
             }
             Item::Page { id } => {
                 let w = wide(220.0);
-                (container(docs::pages::held(id)).width(w).style(theme::lifted).into(), w)
+                (container(docs::pages::held(self, id)).width(w).style(theme::lifted).into(), w)
             }
             Item::Board { id, .. } => {
                 let (id, name) = self.boards.iter().find(|(b, _)| b == id)?;
@@ -3212,7 +3231,7 @@ mod review_fixes {
         app.refresh_docs();
         let _ = app.update(Message::Docs(docs::Msg::List(true)));
         right_click(&mut app, "Two");
-        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Move to folder…", "Show in Explorer", "Delete"]);
+        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Color and icon", "Move to folder…", "Show in Explorer", "Delete"]);
         right_click(&mut app, "trip.mp4");
         assert_eq!(labels(&app), ["Open", "Delete"]);
         let _ = app.update(Message::Docs(docs::Msg::Open("One".into())));

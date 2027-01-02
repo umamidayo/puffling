@@ -1,6 +1,7 @@
 //! Doc pages: one Markdown file per page in the board's `docs/` folder.
 use super::{BoardCtx, Op, OpError};
 use crate::shelf::{Shelf, same};
+use crate::model::DocLook;
 use std::path::{Path, PathBuf};
 
 const RESERVED: [&str; 22] = [
@@ -48,6 +49,26 @@ pub fn own_name(title: &str) -> &str {
 pub fn moved_to(title: &str, folder: Option<&str>) -> String {
     let name = own_name(title);
     folder.map_or_else(|| name.into(), |f| format!("{f}{IN}{name}"))
+}
+
+/// Under what name a folder's look is kept. No page can have it: a title never ends in a space.
+pub fn folder_key(folder: &str) -> String {
+    format!("{folder}{IN}")
+}
+
+/// A page's title, or a [`folder_key`], as the board's looks know it (Windows names ignore case).
+pub fn look_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Gives a page or folder another look; the plain one isn't kept.
+pub(super) fn set_look(ctx: &mut BoardCtx, name: &str, look: &DocLook) -> Result<Option<Op>, OpError> {
+    if let Some(c) = &look.color {
+        super::check_color(c)?;
+    }
+    let looks = &mut ctx.board.looks;
+    let was = if *look == DocLook::default() { looks.remove(&look_key(name)) } else { looks.insert(look_key(name), look.clone()) };
+    Ok(Some(Op::SetDocLook { name: name.into(), look: was.unwrap_or_default() }))
 }
 
 /// What was typed, as a folder's name: it can't hold what ends one.
@@ -217,6 +238,9 @@ pub(super) fn rename_doc(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, from: &str, 
     }
     let name = free_title(shelf, to, Some(from));
     shelf.move_page(from, &name)?;
+    if let Some(look) = ctx.board.looks.remove(&look_key(from)) {
+        ctx.board.looks.insert(look_key(&name), look);
+    }
     for card in ctx.board.columns.iter_mut().flat_map(|c| c.cards.iter_mut()) {
         card.links.iter_mut().filter(|l| *l == from).for_each(|l| *l = name.clone());
     }
@@ -232,6 +256,21 @@ pub(super) fn rename_doc(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, from: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_follows_its_page() {
+        let mut c = ctx_with_docs();
+        let look = DocLook { icon: Some("builtin:bug".into()), color: Some("red".into()) };
+        let mut run = |op: Op| apply(&mut c, &op, Author::User, now()).map(|inv| (c.board.looks.clone(), inv.unwrap()));
+        run(Op::WriteDoc { title: "Plan".into(), text: Some("x".into()) }).unwrap();
+        let (looks, undo) = run(Op::SetDocLook { name: "Plan".into(), look: look.clone() }).unwrap();
+        assert_eq!(looks["plan"], look);
+        let (looks, back) = run(Op::RenameDoc { from: "Plan".into(), to: "Work - Plan".into() }).unwrap();
+        assert_eq!(looks.into_iter().collect::<Vec<_>>(), [("work - plan".to_string(), look.clone())]);
+        run(back).unwrap();
+        assert!(run(undo).unwrap().0.is_empty());
+        assert!(run(Op::SetDocLook { name: "Plan".into(), look: DocLook { color: Some("no such".into()), icon: None } }).is_err());
+    }
 
     #[test]
     fn a_folder_is_part_of_the_name() {

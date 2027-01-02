@@ -248,8 +248,21 @@ pub struct Board {
     pub settings: Settings,
     #[serde(default)]
     pub layout: Layout,
+    /// How pages and folders of pages look in the list, by `look_key`. What isn't here looks plain.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub looks: std::collections::BTreeMap<String, DocLook>,
     #[serde(default)]
     pub columns: Vec<Column>,
+}
+
+/// The icon and color of a doc page or a folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocLook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// A palette name or `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 impl Board {
@@ -334,7 +347,7 @@ mod tests {
         let mut b = Board {
             id: "b1".into(), name: "x".into(), icon: None, color: None,
             settings: crate::presets::Preset::Software.settings(),
-            layout: Layout::default(),
+            layout: Layout::default(), looks: Default::default(),
             columns: crate::presets::default_columns(),
         };
         b.columns[0].cards.push(Card::new("hello", now));

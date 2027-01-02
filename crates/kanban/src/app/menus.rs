@@ -13,7 +13,7 @@ use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Color, Element, Length, Point, Task};
 use kanban_core::markdown::{CARD, Kind, Style};
 use kanban_core::model::{CardHeight, CardWidth, Entry, LaneBy, Layout, LayoutMode, is_web};
-use kanban_core::ops::docs::folder;
+use kanban_core::ops::docs::{folder, folder_key};
 use kanban_core::search::DueFilter;
 use super::docs::same_folder;
 
@@ -354,6 +354,7 @@ impl App {
         let mut v = vec![
             item("New page", "plus", Message::Docs(docs::Msg::New)),
             item("Rename", "pencil", Message::Docs(docs::Msg::StartRename(title.into()))),
+            item("Color and icon", "palette", Message::OpenPicker(super::PickTarget::Doc(title.into()))),
             item("Move to folder…", "folder-input", Message::Menu(Msg::Toggle(MenuId::Context(Target::Move(title.into()))))),
             item("Show in Explorer", "folder-open", Message::Docs(docs::Msg::Show(title.into()))),
             item("Delete", "trash-2", Message::Docs(docs::Msg::AskDelete(title.into()))).danger(),
@@ -371,6 +372,7 @@ impl App {
         let mut v = vec![
             item("New page here", "plus", Message::Docs(docs::Msg::NewIn(name.into()))),
             item("Rename", "pencil", Message::Docs(docs::Msg::NameFolder(name.into()))),
+            item("Color and icon", "palette", Message::OpenPicker(super::PickTarget::Doc(folder_key(name)))),
             item("New folder", "folder-plus", Message::Docs(docs::Msg::NewFolder(None))),
         ];
         v.push(item("Remove folder, keep pages", "folder-x", Message::Docs(docs::Msg::Unfold(name.into()))));

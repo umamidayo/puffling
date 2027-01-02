@@ -269,7 +269,7 @@ impl<S: Shelf> Space<S> {
 
     /// The same for everyone who has the same board. It finds mistakes; it doesn't protect from anyone.
     pub fn checksum(&self) -> String {
-        let board = crate::model::Board { layout: Layout::default(), ..self.ctx.board.clone() };
+        let board = crate::model::Board { layout: Layout::default(), looks: Default::default(), ..self.ctx.board.clone() };
         let titles = self.shelf.titles().unwrap_or_default();
         let pages: Vec<_> = titles.iter().map(|t| (t, self.shelf.page(t).unwrap_or_default())).collect();
         let names = [&self.pages, &self.files].map(|m| m.iter().map(|(id, k)| (id, &k.name, k.gone)).collect::<Vec<_>>());

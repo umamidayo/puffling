@@ -130,6 +130,8 @@ pub enum Op {
     /// Changes some lines of a page. Only in the log of a board on this computer, in place of a `WriteDoc`.
     PatchDoc { title: String, lines: Vec<lines::Lines> },
     RenameDoc { from: String, to: String },
+    /// The icon and color of a page, by its title, or of a folder, by its `folder_key`.
+    SetDocLook { name: String, look: crate::model::DocLook },
     /// A file added to a shared board; `hash` is its content's SHA-256.
     AddFile { name: String, size: u64, hash: String },
     RemoveFile { name: String },
@@ -172,6 +174,7 @@ pub fn still_current(ctx: &BoardCtx, op: &Op) -> bool {
             .find(|e| e.id == *entry_id)
             .is_none_or(|e| name.as_ref().is_none_or(|v| *v == e.name) && color.as_ref().is_none_or(|v| *v == e.color) && icon.as_ref().is_none_or(|v| *v == e.icon)),
         Op::SetLayout { layout } => ctx.board.layout == *layout,
+        Op::SetDocLook { name, look } => ctx.board.looks.get(&docs::look_key(name)).unwrap_or(&Default::default()) == look,
         Op::SetSettings { settings } => ctx.board.settings == *settings,
         Op::PatchDoc { title, lines } => docs::read_doc(&ctx.docs_dir, title).is_ok_and(|t| lines::patched(&t, &lines::reversed(lines)).is_some()),
         Op::Batch { ops } => ops.iter().all(|o| still_current(ctx, o)),
@@ -267,6 +270,7 @@ fn apply_inner(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stamp
         PatchDoc { title, lines } => lines::patch_doc(shelf, title, lines),
         WriteDoc { title, text } => docs::write_doc(shelf, title, text.as_deref()),
         RenameDoc { from, to } => docs::rename_doc(ctx, shelf, from, to),
+        SetDocLook { name, look } => docs::set_look(ctx, name, look),
         AddFile { name, .. } => files::add_file(shelf, name),
         RemoveFile { name } => files::remove_file(shelf, name),
         RestoreFile { name } => files::restore_file(shelf, name),
@@ -316,7 +320,7 @@ pub(crate) mod test_util {
             name: "Board".into(),
             icon: None, color: None,
             settings: Preset::Software.settings(),
-            layout: Layout::default(),
+            layout: Layout::default(), looks: Default::default(),
             columns: default_columns(),
         };
         board.columns[0].cards = vec![card("a"), card("b")];

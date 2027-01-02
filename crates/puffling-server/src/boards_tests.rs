@@ -15,7 +15,7 @@ pub fn board(id: &str) -> BoardCtx {
     let column = |id: &str, cards| Column { id: id.into(), name: id.into(), color: "blue".into(), icon: None, wip_limit: None, cards };
     let columns = vec![column("todo", vec![card]), column("done", vec![])];
     let (settings, layout) = (Settings::default(), Layout::default());
-    let board = Board { id: id.into(), name: "Plans".into(), icon: None, color: None, settings, layout, columns };
+    let board = Board { id: id.into(), name: "Plans".into(), icon: None, color: None, settings, layout, looks: Default::default(), columns };
     BoardCtx { board, archive: vec![], docs_dir: Default::default() }
 }
 

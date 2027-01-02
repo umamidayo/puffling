@@ -37,7 +37,7 @@ pub fn share(from: &Store, board: &str) -> Result<Vec<Ask>, String> {
 /// The requests that make a new board.
 pub fn blank(name: &str, t: Template) -> Vec<Ask> {
     let id = new_id();
-    let board = Board { id: id.clone(), name: name.into(), icon: None, color: None, settings: t.preset().settings(), layout: Default::default(), columns: columns(t) };
+    let board = Board { id: id.clone(), name: name.into(), icon: None, color: None, settings: t.preset().settings(), layout: Default::default(), looks: Default::default(), columns: columns(t) };
     let ctx = BoardCtx { board, archive: Vec::new(), docs_dir: Default::default() };
     vec![Ask::StartBoard { board: Box::new(ctx), pages: Vec::new(), files: Vec::new() }, Ask::FinishBoard { id }]
 }

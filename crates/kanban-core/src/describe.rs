@@ -1,6 +1,6 @@
 //! Human-readable activity text for an op, worded from the board as it was before the op.
 use crate::model::EntryKind;
-use crate::ops::docs::{folder, own_name};
+use crate::ops::docs::{IN, folder, own_name};
 use crate::ops::{BoardCtx, Op};
 use crate::shelf::{Folder, Shelf};
 
@@ -110,7 +110,15 @@ pub fn describe_on(op: &Op, before: &BoardCtx, shelf: &dyn Shelf) -> (String, Op
         RemoveFile { name } => (format!("Removed file {name}"), None),
         RestoreFile { name } => (format!("Restored file {name}"), None),
         Batch { ops } if !ops.is_empty() && ops.iter().all(|o| matches!(o, ArchiveCard { .. })) => (format!("Archived {} card{}", ops.len(), if ops.len() == 1 { "" } else { "s" }), None),
-        Batch { ops } if !ops.is_empty() && ops.iter().all(|o| matches!(o, RenameDoc { .. })) => (format!("Moved {} doc{}", ops.len(), if ops.len() == 1 { "" } else { "s" }), None),
+        SetDocLook { name, .. } => (match name.strip_suffix(IN) {
+            Some(f) => format!("Changed the look of folder {f}"),
+            None => format!("Changed the look of doc {name}"),
+        }, None),
+        // A folder's look goes with its pages.
+        Batch { ops } if matches!(ops[..], [RenameDoc { .. }, ..]) && ops.iter().all(|o| matches!(o, RenameDoc { .. } | SetDocLook { .. })) => {
+            let n = ops.iter().filter(|o| matches!(o, RenameDoc { .. })).count();
+            (format!("Moved {n} doc{}", if n == 1 { "" } else { "s" }), None)
+        }
         Batch { ops } => (format!("{} changes", ops.len()), None),
     }
 }

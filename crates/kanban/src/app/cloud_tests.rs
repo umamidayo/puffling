@@ -52,7 +52,7 @@ pub fn desk() -> Desk {
     let session = Session::welcomed(folder.clone(), aside, "http://127.0.0.1:1", hello).unwrap().0.unwrap();
 
     let columns = default_columns();
-    let mut board = Board { id: "b".into(), name: "Team".into(), icon: None, color: None, settings: Preset::Simple.settings(), layout: Default::default(), columns };
+    let mut board = Board { id: "b".into(), name: "Team".into(), icon: None, color: None, settings: Preset::Simple.settings(), layout: Default::default(), looks: Default::default(), columns };
     board.columns[0].id = "todo".into();
     let ctx = BoardCtx { board, archive: vec![], docs_dir: Default::default() };
     let mut d = Desk { app: App::open(prefs.clone(), prefs.clone()).0, _dir: dir, session, server: Referee::new(Space::new(ctx, Memory::default()), 0), records: HashMap::new(), told: 0 };
@@ -561,6 +561,31 @@ fn a_page_renamed_by_someone_is_followed() {
         assert_eq!((d.page("Handbook"), d.page("Guide")), ("one!\n\ntwo\n\nthree\n", "another\n"));
         assert_eq!(d.app.docs.pages, ["Guide", "Handbook", "Plan"]);
     }
+}
+
+#[test]
+fn folders_and_looks_are_shared() {
+    use crate::app::docs::Msg;
+    use kanban_core::ops::docs::folder_key;
+    let mut d = desk();
+    d.open("Guide");
+    let look = kanban_core::model::DocLook { icon: Some("builtin:bug".into()), color: Some("red".into()) };
+    for m in [Msg::MoveTo("Guide".into(), Some("A".into())), Msg::MoveTo("Plan".into(), Some("A".into()))] {
+        d.msg(m);
+        d.send();
+    }
+    for name in [folder_key("A"), "A - Plan".into()] {
+        d.app.run_op(Op::SetDocLook { name, look: look.clone() }).unwrap();
+    }
+    for m in [Msg::NameFolder("A".into()), Msg::RenameInput("B".into()), Msg::CommitRename] {
+        d.msg(m);
+    }
+    d.send();
+    d.see();
+    assert_eq!(d.app.docs.pages, ["B - Guide", "B - Plan"]);
+    assert_eq!(typed(&d).title, "B - Guide");
+    let looks: Vec<_> = d.server.space.ctx.board.looks.clone().into_iter().collect();
+    assert_eq!(looks, [("b - ".to_string(), look.clone()), ("b - plan".into(), look)]);
 }
 
 #[test]

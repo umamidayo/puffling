@@ -34,10 +34,16 @@ The list of pages stays open until you close it with the small handle. Only in a
 
 - **Move a page:** drag it onto a folder in the list, or right-click it and pick **Move to folder…**. To take it out, drag it onto **No folder**.
 - **Make a folder:** click the folder button beside **New page**. An empty folder is gone once you switch boards or close Puffling; it stays when it has a page.
-- **Right-click a folder** to add a page to it, rename it, or remove it and keep its pages. Each is one step to undo.
+- **Right-click a folder** to add a page to it, rename it, or remove it and keep its pages. Each is one step to undo; on a shared board, one step for each page.
 - Click a folder to close or open it. Puffling remembers that for each board on this computer.
 
 A folder is only the start of its pages' names: `Engine - Sound` is the page Sound in the folder Engine, and its file is `Engine - Sound.md`. So a page already named like that shows in a folder, and there are no folders within folders. Links follow a page that moves. Its name without the folder still finds it, for people and AIs, as long as only one page has that name. AIs move pages with `rename_doc`.
+
+## Icons and colors for pages and folders
+
+Click the icon beside a page's title, or right-click a page or folder in the list and pick **Color and icon**. Choose a built-in icon or your own picture, and a color. **No icon** and **The theme's own** bring the plain look back. The look follows a page or folder that is renamed or moved, and can be undone. On a shared board everyone sees it, but a picture of your own shows only on your computer.
+
+For developers: looks are in `board.json` under `looks`, by the page's title in lower case, or the folder's name with ` - ` after it. They change with the `SetDocLook` op. A Puffling older than 0.5.0 drops them when it saves the board, so restart AI apps after an update.
 
 ## Give a page to someone
 

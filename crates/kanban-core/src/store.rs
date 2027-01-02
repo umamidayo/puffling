@@ -330,7 +330,7 @@ impl Store {
     }
 
     fn create(&self, name: &str, settings: Settings, columns: Vec<Column>) -> Result<String, StoreError> {
-        let board = Board { id: new_id(), name: name.into(), icon: None, color: None, settings, layout: Default::default(), columns };
+        let board = Board { id: new_id(), name: name.into(), icon: None, color: None, settings, layout: Default::default(), looks: Default::default(), columns };
         self.add(&board)?;
         Ok(board.id)
     }

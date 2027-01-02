@@ -17,10 +17,10 @@ use crate::linked;
 use crate::media::{self, Loaded, Paste, Shape};
 use iced::Task;
 use iced::widget::text_editor::{Action, Edit};
-use kanban_core::model::{Author, is_web};
+use kanban_core::model::{Author, DocLook, is_web};
 use kanban_core::markdown::{self, Kind, MediaKind, embed_file, media_kind, youtube_id};
 use kanban_core::ops::Op;
-use kanban_core::ops::docs::{find, folder, folder_name, list_docs, moved_to, read_doc};
+use kanban_core::ops::docs::{find, folder, folder_key, folder_name, list_docs, moved_to, read_doc};
 use kanban_core::ops::files::{files_dir, list_files};
 use kanban_core::store::StoreError;
 use kanban_core::sync::mirror::Seen;
@@ -726,25 +726,26 @@ impl App {
         }
     }
 
-    /// Gives pages other names, in one step to undo. Links follow.
-    fn move_pages(&mut self, mut moves: Vec<(String, String)>) -> bool {
+    /// Gives pages other names, and folders their looks, in one step to undo. Links follow.
+    fn move_pages(&mut self, mut moves: Vec<(String, String)>, looks: Vec<Op>) -> bool {
         moves.retain(|(from, to)| from != to);
         // Saved under the old name first; the rename then moves it.
-        if moves.is_empty() || !self.settle_doc() {
+        if moves.is_empty() && looks.is_empty() || !self.settle_doc() {
             return false;
         }
         // Held aside: the reload inside run_op would close a page whose old name is gone.
         let mut held = self.docs.open.take_if(|e| moves.iter().any(|m| m.0 == e.title));
-        let mut ops: Vec<Op> = moves.into_iter().map(|(from, to)| Op::RenameDoc { from, to }).collect();
-        let entry = self.run_op(if ops.len() == 1 { ops.remove(0) } else { Op::Batch { ops } });
-        let done = entry.is_some();
+        let mut ops: Vec<Op> = moves.into_iter().map(|(from, to)| Op::RenameDoc { from, to }).chain(looks).collect();
+        // A shared board takes a page's change only by itself.
+        if ops.len() > 1 && !self.shows_cloud() {
+            ops = vec![Op::Batch { ops }];
+        }
+        let wanted = ops.len();
+        let done: Vec<_> = ops.into_iter().map_while(|o| self.run_op(o)).collect();
         // The inverse names the page's new file (sanitized, maybe with a suffix).
-        let back = match entry.and_then(|e| e.inverse) {
-            Some(Op::Batch { ops }) => ops,
-            one => one.into_iter().collect(),
-        };
+        let (all, back) = (done.len() == wanted, done.into_iter().filter_map(|e| e.inverse).flat_map(|o| if let Op::Batch { ops } = o { ops } else { vec![o] }));
         if let Some(open) = &mut held
-            && let Some(new) = back.into_iter().find_map(|o| if let Op::RenameDoc { from, to } = o { (to == open.title).then_some(from) } else { None })
+            && let Some(new) = { back }.find_map(|o| if let Op::RenameDoc { from, to } = o { (to == open.title).then_some(from) } else { None })
         {
             open.title = new;
         }
@@ -753,7 +754,7 @@ impl App {
             // The page may name itself, which the rename changed.
             self.refresh_docs();
         }
-        done
+        all
     }
 
     pub(super) fn docs_msg(&mut self, m: Msg) -> Task<Message> {
@@ -802,7 +803,16 @@ impl App {
                 if let Some((from, typed)) = self.docs.naming.take() {
                     let Some(to) = folder_name(&typed).filter(|t| *t != from) else { return Task::none() };
                     let moves: Vec<_> = self.docs.inside(&from).map(|p| (p.clone(), moved_to(p, Some(&to)))).collect();
-                    if moves.is_empty() || self.move_pages(moves) {
+                    // Its look goes along, unless it joins a folder that has its own.
+                    let look = self.doc_look(&folder_key(&from));
+                    let mut looks = Vec::new();
+                    if look != DocLook::default() {
+                        looks.push(Op::SetDocLook { name: folder_key(&from), look: DocLook::default() });
+                        if same_folder(&from, &to) || self.doc_look(&folder_key(&to)) == DocLook::default() {
+                            looks.push(Op::SetDocLook { name: folder_key(&to), look });
+                        }
+                    }
+                    if moves.is_empty() && looks.is_empty() || self.move_pages(moves, looks) {
                         self.docs.empty.iter_mut().filter(|f| same_folder(f, &from)).for_each(|f| *f = to.clone());
                         if let Some(shut) = self.current.as_ref().and_then(|b| self.prefs.shut.get_mut(b))
                             && shut.remove(&from.to_lowercase())
@@ -815,7 +825,7 @@ impl App {
                 }
                 let Some((from, to)) = self.docs.rename.take() else { return Task::none() };
                 if !to.trim().is_empty() {
-                    self.move_pages(vec![(from, to)]);
+                    self.move_pages(vec![(from, to)], vec![]);
                 }
             }
             Msg::TitleInput(v) => {
@@ -905,14 +915,14 @@ impl App {
             }
             Msg::MoveTo(title, to) => {
                 let name = moved_to(&title, to.as_deref());
-                self.move_pages(vec![(title, name)]);
+                self.move_pages(vec![(title, name)], vec![]);
             }
             Msg::NewFolder(page) => {
                 let name = free_name(&self.docs.folders(), "New folder");
                 match page {
                     Some(title) => {
                         let to = moved_to(&title, Some(&name));
-                        if !self.move_pages(vec![(title, to)]) {
+                        if !self.move_pages(vec![(title, to)], vec![]) {
                             return Task::none();
                         }
                     }
@@ -929,7 +939,7 @@ impl App {
             Msg::Unfold(name) => {
                 self.docs.empty.retain(|f| !same_folder(f, &name));
                 let moves = self.docs.inside(&name).map(|p| (p.clone(), moved_to(p, None))).collect();
-                self.move_pages(moves);
+                self.move_pages(moves, vec![]);
             }
             Msg::PickLink(folder) => {
                 let Some(open) = &mut self.docs.open else { return Task::none() };
@@ -2158,14 +2168,26 @@ mod tests {
         assert_eq!(app.docs.pages, ["Engine - Plan", "Engine - Sound", "Home"]);
         // A closed folder is remembered, also under its new name, and still shows the open page.
         let _ = app.update(msg(Msg::Shut("Engine".into())));
+        let pick = |app: &mut App, name: &str, color, icon: &str| {
+            use crate::widgets::{color_picker, icon_picker};
+            let _ = app.update(Message::OpenPicker(crate::app::PickTarget::Doc(name.into())));
+            let _ = app.update(Message::Color(color_picker::Msg::Palette(color)));
+            let _ = app.update(Message::Icon(icon_picker::Msg::Pick(icon.into())));
+            let _ = see(app);
+            let _ = app.update(Message::CloseModal);
+            DocLook { icon: Some(icon.into()), color: Some(color.into()) }
+        };
+        let (page, whole) = (pick(&mut app, "Engine - Sound", "red", "builtin:bug"), pick(&mut app, &folder_key("Engine"), "cyan", "builtin:cog"));
         let _ = app.update(msg(Msg::NameFolder("Engine".into())));
         let _ = app.update(msg(Msg::RenameInput("The engine".into())));
         let _ = app.update(msg(Msg::CommitRename));
         let shut = app.prefs.shut[app.current.as_ref().unwrap()].clone();
         let shown = |title, folder: Option<&str>| Row::Page { title, folder: folder.map(String::from) };
         assert_eq!(app.docs.rows(Some(&shut)), [Row::Folder { name: "The engine".into(), count: 2, shut: true }, shown("The engine - Sound", Some("The engine")), shown("Home", None)]);
+        assert_eq!((app.doc_look("The engine - Sound"), app.doc_look(&folder_key("the engine"))), (page.clone(), whole.clone()));
         // One undo takes the whole rename back.
         let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
+        assert_eq!((app.doc_look("Engine - Sound"), app.doc_look(&folder_key("Engine"))), (page, whole));
         assert_eq!(app.docs.pages, ["Engine - Plan", "Engine - Sound", "Home"]);
         let _ = app.update(msg(Msg::Unfold("Engine".into())));
         assert_eq!(app.docs.pages, ["Home", "Plan", "Sound"]);

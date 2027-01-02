@@ -3,8 +3,8 @@ use super::{FIND_ID, Msg, PAGE_ID, RENAME_ID, Row, editor, msg, same_folder};
 use crate::app::drag::{Event as DragEvent, Item, Target as Drop};
 use crate::app::menus::Target;
 use crate::app::people::faces;
-use crate::app::{App, Message};
-use crate::icons;
+use crate::app::{App, Message, PickTarget};
+use crate::icons::{self, IconHandle};
 use crate::theme::{self, SEMIBOLD, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::aside::aside;
 use crate::widgets::carry::carry;
@@ -14,9 +14,9 @@ use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::border::radius;
 use iced::widget::{MouseArea, Space, button, column, container, mouse_area, row, scrollable, text, text_input, tooltip};
-use iced::{Alignment, Element, Fill, Padding, Point, Rectangle};
+use iced::{Alignment, Color, Element, Fill, Padding, Point, Rectangle};
 use kanban_core::markdown::{MediaKind, media_kind};
-use kanban_core::ops::docs::{folder, own_name};
+use kanban_core::ops::docs::{folder, folder_key, own_name};
 use std::time::Instant;
 
 /// Every row of the list, so the light knows where to glide.
@@ -24,8 +24,23 @@ const ROW_H: f32 = 42.0;
 const BADGE: f32 = 28.0;
 
 /// A page in the hand.
-pub fn held(title: &str) -> Element<'_, Message> {
-    row_face("file-text", own_name(title), None, None)
+pub fn held<'a>(app: &App, title: &str) -> Element<'a, Message> {
+    row_face(face(app, title, "file-text"), own_name(title), None, None)
+}
+
+/// An icon with its color; `None` is the theme's.
+struct Face(Option<IconHandle>, Option<Color>);
+
+impl From<&str> for Face {
+    fn from(icon: &str) -> Face {
+        Face(glyph(icon), None)
+    }
+}
+
+/// How a page looks, or a folder by its `folder_key`. An icon that isn't on this computer is the plain one.
+fn face(app: &App, name: &str, plain: &str) -> Face {
+    let look = app.doc_look(name);
+    Face(look.icon.and_then(|i| icons::handle(&i, app.store.data_dir())).or_else(|| glyph(plain)), look.color.map(|c| resolve(&c)))
 }
 
 /// A small line of the list: a heading of the open page, or a line that was found.
@@ -49,7 +64,7 @@ fn found(app: &App) -> Element<'_, Message> {
             continue;
         }
         none = false;
-        list = list.push(row_face("file-text", p, None, Some(msg(Msg::Open(p.clone())))));
+        list = list.push(row_face(face(app, p, "file-text"), p, None, Some(msg(Msg::Open(p.clone())))));
         list = list.extend(hits.into_iter().map(|h| small_line(h.text.clone(), 45.0, msg(Msg::OpenAt(p.clone(), h.line)))));
     }
     if none {
@@ -59,21 +74,23 @@ fn found(app: &App) -> Element<'_, Message> {
 }
 
 /// A round badge and a name; `light` is how many rows away its light still is, if it has it.
-fn row_face<'a>(icon: &str, name: impl Into<String>, light: Option<f32>, press: Option<Message>) -> Element<'a, Message> {
-    let (h, d, g, name) = (ts(ROW_H), ts(BADGE), glyph(icon), name.into());
+fn row_face<'a>(face: impl Into<Face>, name: impl Into<String>, light: Option<f32>, press: Option<Message>) -> Element<'a, Message> {
+    let Face(g, color) = face.into();
+    let (h, d, name) = (ts(ROW_H), ts(BADGE), name.into());
     // One line: a long name is cut off, not wrapped.
     let name = cut(container(text(name.clone()).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true), name, ts(13.0), iced::Font::with_name("Segoe UI"));
     let body = row![Space::new().width(d), name].spacing(10).align_y(Alignment::Center).padding([0, 7]).height(h);
     let on = light.is_some();
     live(body, move |p, l| {
         let t = tok();
+        let c = color.unwrap_or(t.accent);
         if let Some(rows) = light {
-            p.fill(Rectangle::new(Point::new(p.bounds.x, p.bounds.y + rows * h), p.bounds.size()), 14.0, alpha(t.accent, 0.25));
+            p.fill(Rectangle::new(Point::new(p.bounds.x, p.bounds.y + rows * h), p.bounds.size()), 14.0, alpha(c, 0.25));
         }
         p.fill(p.bounds, 14.0, alpha(t.text, 0.05 * l.hover));
         let (at, lit) = (Point::new(p.bounds.x + 7.0 + d / 2.0, p.bounds.center_y()), if on { 1.0 } else { l.hover });
-        p.circle(at, d, mix(mix(t.bg, t.accent, 0.3), t.accent, lit));
-        p.icon(&g, at, d * 0.52, mix(mix(t.accent, t.text, 0.5), theme::on(t.accent), lit), 0.0);
+        p.circle(at, d, mix(mix(t.bg, c, 0.3), c, lit));
+        p.icon(&g, at, d * 0.52, mix(mix(c, t.text, 0.5), theme::on(c), lit), 0.0);
     })
     .ink(move |l| mix(SOFT, tok().text, if on { 1.0 } else { 0.4 + 0.6 * l.hover }))
     .on_press_maybe(press)
@@ -112,7 +129,7 @@ fn list(app: &App) -> Element<'_, Message> {
                     continue;
                 }
                 let light = goes.as_ref().is_some_and(|g| g.as_deref().is_some_and(|g| same_folder(g, &name))).then_some(0.0);
-                let face = row_face(if shut { "folder" } else { "folder-open" }, name.clone(), light, Some(msg(Msg::Shut(name.clone()))));
+                let face = row_face(face(app, &folder_key(&name), if shut { "folder" } else { "folder-open" }), name.clone(), light, Some(msg(Msg::Shut(name.clone()))));
                 let count = container(text(count).size(ts(12.0)).color(tok().muted)).padding([0, 10]);
                 let area = mouse_area(row![face, count].align_y(Alignment::Center)).on_right_press(Message::Context(Target::Folder(name.clone())));
                 list = list.push(line(over(drags, area, Some(&name)).into()));
@@ -148,7 +165,7 @@ fn list(app: &App) -> Element<'_, Message> {
             let here = app.at_page(p);
             let light = open.then(|| d.lit.map_or(0.0, |l| l.at(now) - n as f32));
             row![
-                mouse_area(carry(row_face("file-text", shown, light, None), |g| Message::Grab(g, false)).key(p))
+                mouse_area(carry(row_face(face(app, p, "file-text"), shown, light, None), |g| Message::Grab(g, false)).key(p))
                     .on_press(Message::Drag(DragEvent::Press(Item::Page { id: p.into() })))
                     .on_release(Message::Drag(DragEvent::Release))
                     .on_double_click(msg(Msg::StartRename(p.into())))
@@ -267,7 +284,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 slot = container(bar).padding(Padding::ZERO.bottom(10)).into();
             }
             let show = crate::widgets::controls::round("folder-open", "Show the file in Explorer", Some(msg(Msg::Show(e.title.clone()))));
-            let title = row![title, show].spacing(8).align_y(Alignment::Center);
+            let Face(icon, color) = face(app, &e.title, "file-text");
+            let badge = live(Space::new().width(ts(38.0)).height(ts(38.0)), move |p, l| {
+                let t = tok();
+                let c = color.unwrap_or(t.accent);
+                p.circle(p.bounds.center(), p.bounds.width, mix(mix(t.bg, c, 0.3), c, l.hover));
+                p.icon(&icon, p.bounds.center(), p.bounds.width * 0.52, mix(mix(c, t.text, 0.5), theme::on(c), l.hover), 0.0);
+            });
+            let badge = hint(badge.on_press(Message::OpenPicker(PickTarget::Doc(e.title.clone()))), "Color and icon", tooltip::Position::Bottom);
+            let title = row![badge, title, show].spacing(8).align_y(Alignment::Center);
             let body = column![title, column![linked_from(app, &e.title), slot, editor::view(app, e)]].spacing(10).max_width(1000);
             let right = if app.main_width() < 700.0 { 20.0 } else { 44.0 };
             scroll(scrollable(container(body).padding(Padding::new(20.0).left(44).right(right))).id(PAGE_ID).auto_scroll(true).height(Fill).width(Fill))

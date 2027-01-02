@@ -628,6 +628,10 @@ mod tests {
             app.run_op(kanban_core::ops::Op::WriteDoc { title: name.into(), text: Some("x".into()) }).unwrap();
         }
         let _ = app.update(Message::Docs(docs::Msg::Shut("Art".into())));
+        for (name, icon, color) in [("Art - ", "palette", "pink"), ("Engine - ", "cog", "cyan"), ("Engine - Render", "sun", "yellow"), ("Trip guide", "plane", "green")] {
+            let look = kanban_core::model::DocLook { icon: Some(format!("builtin:{icon}")), color: Some(color.into()) };
+            app.run_op(kanban_core::ops::Op::SetDocLook { name: name.into(), look }).unwrap();
+        }
         shot(&mut app, "written-folders");
         let _ = app.update(Message::Docs(docs::Msg::NameFolder("Art".into())));
         shot(&mut app, "written-folders-name");
@@ -643,6 +647,9 @@ mod tests {
         let _ = app.update(Message::Drag(crate::app::drag::Event::HoverFolder(Some("Art".into()))));
         shot(&mut app, "written-folders-drag");
         let _ = app.update(Message::Drag(crate::app::drag::Event::Cancel));
+        let _ = app.update(Message::OpenPicker(crate::app::PickTarget::Doc("Engine - Render".into())));
+        shot(&mut app, "written-folders-pick");
+        let _ = app.update(Message::CloseModal);
         let _ = app.update(Message::Docs(docs::Msg::Find("shadow".into())));
         app.docs.hits = kanban_core::ops::docs::search(&app.ctx.as_ref().unwrap().docs_dir, "shadow").unwrap();
         shot(&mut app, "written-search");

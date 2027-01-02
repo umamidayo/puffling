@@ -26,7 +26,7 @@ use tokio::time::{sleep, timeout};
 
 fn board() -> BoardCtx {
     let columns = ["todo", "done"].map(|id| Column { id: id.into(), name: id.into(), color: "blue".into(), icon: None, wip_limit: None, cards: vec![] });
-    let board = Board { id: "b".into(), name: "Plans".into(), icon: None, color: None, settings: Default::default(), layout: Default::default(), columns: columns.into() };
+    let board = Board { id: "b".into(), name: "Plans".into(), icon: None, color: None, settings: Default::default(), layout: Default::default(), looks: Default::default(), columns: columns.into() };
     BoardCtx { board, archive: vec![], docs_dir: Default::default() }
 }
 
