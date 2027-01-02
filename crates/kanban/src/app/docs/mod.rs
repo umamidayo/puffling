@@ -20,7 +20,7 @@ use iced::widget::text_editor::{Action, Edit};
 use kanban_core::model::{Author, is_web};
 use kanban_core::markdown::{self, Kind, MediaKind, embed_file, media_kind, youtube_id};
 use kanban_core::ops::Op;
-use kanban_core::ops::docs::{list_docs, read_doc};
+use kanban_core::ops::docs::{find, folder, folder_name, list_docs, moved_to, read_doc};
 use kanban_core::ops::files::{files_dir, list_files};
 use kanban_core::store::StoreError;
 use kanban_core::sync::mirror::Seen;
@@ -70,12 +70,28 @@ pub struct State {
     pub jump: Option<usize>,
     /// The open page's headings are folded away.
     pub folded: bool,
-    /// The groups whose pages are folded away.
-    pub shut: std::collections::HashSet<String>,
+    /// (folder being renamed, the new name typed so far).
+    pub naming: Option<(String, String)>,
+    /// New folders without a page yet. Nothing of them is saved.
+    pub empty: Vec<String>,
     /// How the longer tables are looked through. Nothing of it is saved.
     pub tables: HashMap<TableKey, TableLook>,
     /// The light in the list on its way to the open page, in rows. `None`: no page is open.
     pub lit: Option<Glide>,
+}
+
+/// The closed folders, in lower case.
+pub type Shut = std::collections::BTreeSet<String>;
+
+#[derive(Debug, PartialEq)]
+pub enum Row<'a> {
+    Folder { name: String, count: usize, shut: bool },
+    Page { title: &'a str, folder: Option<String> },
+}
+
+/// Windows names ignore case.
+pub fn same_folder(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// Which table: its page and heads, its block, and its line in that.
@@ -108,6 +124,11 @@ impl State {
         }
     }
 
+    /// The pages in a folder.
+    fn inside<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a String> {
+        self.pages.iter().filter(move |p| folder(p).is_some_and(|f| same_folder(f.0, name)))
+    }
+
     /// Starts a search, or ends it with nothing to find.
     pub fn look_for(&mut self, words: String) {
         self.find = words;
@@ -116,9 +137,36 @@ impl State {
         }
     }
 
+    /// The folders by name, with the spelling of their first page.
+    pub fn folders(&self) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        for f in self.pages.iter().filter_map(|p| Some(folder(p)?.0)).chain(self.empty.iter().map(String::as_str)) {
+            if !all.iter().any(|a| same_folder(a, f)) {
+                all.push(f.into());
+            }
+        }
+        all.sort_by_key(|f| f.to_lowercase());
+        all
+    }
+
+    /// The list from top to bottom: the folders with their pages, then the pages in none. Of a closed folder only the
+    /// open page shows.
+    pub fn rows(&self, shut: Option<&Shut>) -> Vec<Row<'_>> {
+        let mut rows = Vec::new();
+        for name in self.folders() {
+            let inside: Vec<&str> = self.pages.iter().map(String::as_str).filter(|p| folder(p).is_some_and(|f| same_folder(f.0, &name))).collect();
+            let shut = shut.is_some_and(|s| s.contains(&name.to_lowercase()));
+            rows.push(Row::Folder { name: name.clone(), count: inside.len(), shut });
+            let seen = |p: &str| !shut || self.open.as_ref().is_some_and(|e| e.title == p);
+            rows.extend(inside.into_iter().filter(|p| seen(p)).map(|title| Row::Page { title, folder: Some(name.clone()) }));
+        }
+        rows.extend(self.pages.iter().filter(|p| folder(p).is_none()).map(|title| Row::Page { title, folder: None }));
+        rows
+    }
+
     /// Sends the light in the list to the open page.
-    pub fn follow(&mut self, now: Instant) {
-        let row = self.open.as_ref().and_then(|e| self.pages.iter().position(|p| *p == e.title));
+    pub fn follow(&mut self, shut: Option<&Shut>, now: Instant) {
+        let row = self.open.as_ref().and_then(|e| self.rows(shut).iter().position(|r| matches!(r, Row::Page { title, .. } if *title == e.title)));
         self.lit = row.map(|r| {
             let mut g = self.lit.unwrap_or_default();
             g.go(r as f32, if self.lit.is_some() { 200 } else { 0 }, now);
@@ -163,11 +211,18 @@ pub enum Msg {
     OpenAt(String, usize),
     /// Scrolls to a block of the open page.
     Jump(usize),
-    /// Shows or hides the open page's headings, and the pages of a group.
+    /// Shows or hides the open page's headings, and the pages of a folder.
     Fold,
     Shut(String),
-    /// Renames a page to be in a group.
-    Group(String),
+    /// Moves a page into a folder, or out of its own.
+    MoveTo(String, Option<String>),
+    /// Makes a folder, with this page in it, and asks for its name.
+    NewFolder(Option<String>),
+    NameFolder(String),
+    /// Takes all pages out of a folder.
+    Unfold(String),
+    /// A new page in a folder.
+    NewIn(String),
     LinkPicked(String, Option<PathBuf>),
     FilePicked(String, Option<PathBuf>),
     /// A file dropped on the window.
@@ -368,9 +423,9 @@ impl App {
         self.save_doc(&title, text)
     }
 
-    /// The page with this name, in the spelling of the list (Windows names ignore case).
+    /// The page with this name, in the spelling of the list. Its name without the folder will do if it's the only one.
     pub(super) fn page_named(&self, title: &str) -> Option<&str> {
-        self.docs.pages.iter().find(|p| p.eq_ignore_ascii_case(title)).map(String::as_str)
+        find(&self.docs.pages, title)
     }
 
     /// How a page names a card: its title and where it is.
@@ -671,6 +726,36 @@ impl App {
         }
     }
 
+    /// Gives pages other names, in one step to undo. Links follow.
+    fn move_pages(&mut self, mut moves: Vec<(String, String)>) -> bool {
+        moves.retain(|(from, to)| from != to);
+        // Saved under the old name first; the rename then moves it.
+        if moves.is_empty() || !self.settle_doc() {
+            return false;
+        }
+        // Held aside: the reload inside run_op would close a page whose old name is gone.
+        let mut held = self.docs.open.take_if(|e| moves.iter().any(|m| m.0 == e.title));
+        let mut ops: Vec<Op> = moves.into_iter().map(|(from, to)| Op::RenameDoc { from, to }).collect();
+        let entry = self.run_op(if ops.len() == 1 { ops.remove(0) } else { Op::Batch { ops } });
+        let done = entry.is_some();
+        // The inverse names the page's new file (sanitized, maybe with a suffix).
+        let back = match entry.and_then(|e| e.inverse) {
+            Some(Op::Batch { ops }) => ops,
+            one => one.into_iter().collect(),
+        };
+        if let Some(open) = &mut held
+            && let Some(new) = back.into_iter().find_map(|o| if let Op::RenameDoc { from, to } = o { (to == open.title).then_some(from) } else { None })
+        {
+            open.title = new;
+        }
+        if held.is_some() {
+            self.docs.open = held;
+            // The page may name itself, which the rename changed.
+            self.refresh_docs();
+        }
+        done
+    }
+
     pub(super) fn docs_msg(&mut self, m: Msg) -> Task<Message> {
         match m {
             // Also how a card's linked-doc icon gets here, from the Board tab.
@@ -691,11 +776,12 @@ impl App {
                 self.docs.list_open = open;
                 self.docs.delete_ask = None;
             }
-            Msg::New => {
+            Msg::New | Msg::NewIn(_) => {
                 if !self.leave_doc() {
                     return Task::none();
                 }
-                let name = free_name(&self.docs.pages, "Untitled");
+                let folder = if let Msg::NewIn(f) = m { Some(f) } else { None };
+                let name = free_name(&self.docs.pages, &moved_to("Untitled", folder.as_deref()));
                 if self.run_op(Op::WriteDoc { title: name.clone(), text: Some(String::new()) }).is_some() {
                     self.docs.list_open &= !self.list_over_page();
                     self.open_doc(&name);
@@ -703,34 +789,33 @@ impl App {
             }
             Msg::StartRename(title) => {
                 self.docs.list_open = true;
+                self.docs.naming = None;
                 self.docs.rename = Some((title.clone(), title));
                 return iced::widget::operation::focus(RENAME_ID);
             }
             Msg::RenameInput(v) => {
-                if let Some(r) = &mut self.docs.rename {
+                if let Some(r) = self.docs.naming.as_mut().or(self.docs.rename.as_mut()) {
                     r.1 = v;
                 }
             }
             Msg::CommitRename => {
+                if let Some((from, typed)) = self.docs.naming.take() {
+                    let Some(to) = folder_name(&typed).filter(|t| *t != from) else { return Task::none() };
+                    let moves: Vec<_> = self.docs.inside(&from).map(|p| (p.clone(), moved_to(p, Some(&to)))).collect();
+                    if moves.is_empty() || self.move_pages(moves) {
+                        self.docs.empty.iter_mut().filter(|f| same_folder(f, &from)).for_each(|f| *f = to.clone());
+                        if let Some(shut) = self.current.as_ref().and_then(|b| self.prefs.shut.get_mut(b))
+                            && shut.remove(&from.to_lowercase())
+                        {
+                            shut.insert(to.to_lowercase());
+                            self.save_prefs();
+                        }
+                    }
+                    return Task::none();
+                }
                 let Some((from, to)) = self.docs.rename.take() else { return Task::none() };
-                if to.trim().is_empty() || to == from {
-                    return Task::none();
-                }
-                // Saved under the old name first; the rename then moves it.
-                if !self.settle_doc() {
-                    return Task::none();
-                }
-                // Held aside: the reload inside run_op would close a page whose old name is gone.
-                let mut held = self.docs.open.take_if(|e| e.title == from);
-                let entry = self.run_op(Op::RenameDoc { from, to });
-                // The inverse names the page's new file (sanitized, maybe with a suffix).
-                if let (Some(open), Some(Op::RenameDoc { from: new, .. })) = (held.as_mut(), entry.and_then(|e| e.inverse)) {
-                    open.title = new;
-                }
-                if held.is_some() {
-                    self.docs.open = held;
-                    // The page may name itself, which the rename changed.
-                    self.refresh_docs();
+                if !to.trim().is_empty() {
+                    self.move_pages(vec![(from, to)]);
                 }
             }
             Msg::TitleInput(v) => {
@@ -805,17 +890,46 @@ impl App {
                 return super::card_editor::reveal(PAGE_ID, JUMP_ID, true);
             }
             Msg::Fold => self.docs.folded = !self.docs.folded,
-            Msg::Shut(group) => {
-                if !self.docs.shut.remove(&group) {
-                    self.docs.shut.insert(group);
+            Msg::Shut(folder) => {
+                let Some(board) = self.current.clone() else { return Task::none() };
+                let all: Vec<String> = self.docs.folders().iter().map(|f| f.to_lowercase()).collect();
+                let shut = self.prefs.shut.entry(board.clone()).or_default();
+                if !shut.remove(&folder.to_lowercase()) {
+                    shut.insert(folder.to_lowercase());
                 }
+                shut.retain(|f| all.contains(f));
+                if shut.is_empty() {
+                    self.prefs.shut.remove(&board);
+                }
+                self.save_prefs();
             }
-            Msg::Group(title) => {
-                let name = pages::group(&title).map_or(title.as_str(), |g| g.1);
-                let to = format!("Group{}{name}", pages::IN);
-                let task = self.docs_msg(Msg::StartRename(title.clone()));
-                self.docs.rename = Some((title, to));
-                return task;
+            Msg::MoveTo(title, to) => {
+                let name = moved_to(&title, to.as_deref());
+                self.move_pages(vec![(title, name)]);
+            }
+            Msg::NewFolder(page) => {
+                let name = free_name(&self.docs.folders(), "New folder");
+                match page {
+                    Some(title) => {
+                        let to = moved_to(&title, Some(&name));
+                        if !self.move_pages(vec![(title, to)]) {
+                            return Task::none();
+                        }
+                    }
+                    None => self.docs.empty.push(name.clone()),
+                }
+                return self.docs_msg(Msg::NameFolder(name));
+            }
+            Msg::NameFolder(name) => {
+                self.docs.list_open = true;
+                self.docs.rename = None;
+                self.docs.naming = Some((name.clone(), name));
+                return Task::batch([iced::widget::operation::focus(RENAME_ID), iced::widget::operation::select_all(RENAME_ID)]);
+            }
+            Msg::Unfold(name) => {
+                self.docs.empty.retain(|f| !same_folder(f, &name));
+                let moves = self.docs.inside(&name).map(|p| (p.clone(), moved_to(p, None))).collect();
+                self.move_pages(moves);
             }
             Msg::PickLink(folder) => {
                 let Some(open) = &mut self.docs.open else { return Task::none() };
@@ -2006,10 +2120,60 @@ mod tests {
         assert_eq!(app.docs.jump, Some(4));
         let _ = app.update(Message::Key(crate::app::keys::Action::Escape));
         assert!(app.docs.find.is_empty() && app.docs.hits.is_empty());
-        // Into a group: the name is ready to type on.
-        let _ = app.update(msg(Msg::Group("Notes".into())));
+    }
+
+    #[test]
+    fn pages_go_into_folders() {
+        use crate::app::drag::{Event as Drag, Item};
+        let (_d, mut app) = test_app();
+        write(&mut app, "Sound", "a");
+        write(&mut app, "Home", "See [[Sound]]");
+        write(&mut app, "Plan", "x");
+        let _ = app.update(Message::Tab(BoardTab::Docs));
+        let _ = app.update(msg(Msg::Open("Sound".into())));
+        press(&mut app, editor::Msg::Edit(0, iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('z'))));
+        // Into a new folder, named right away. The open page stays open and keeps its typing.
+        let _ = app.update(msg(Msg::NewFolder(Some("Sound".into()))));
+        let _ = app.update(msg(Msg::RenameInput("Engine".into())));
         let _ = app.update(msg(Msg::CommitRename));
-        assert!(app.docs.pages.contains(&"Group - Notes".to_string()));
+        assert_eq!(app.docs.pages, ["Engine - Sound", "Home", "Plan"]);
+        assert_eq!(app.docs.open.as_ref().unwrap().title, "Engine - Sound");
+        assert!(file(&app, "Engine - Sound").contains('z'));
+        assert_eq!(file(&app, "Home"), "See [[Engine - Sound]]");
+        assert_eq!(app.page_named("sound"), Some("Engine - Sound"), "an old name still finds it");
+        // Dragged in, and dropped nowhere.
+        let drag = |app: &mut App, page: &str, over: Drag| {
+            let _ = app.update(Message::Drag(Drag::Press(Item::Page { id: page.into() })));
+            for x in [0.0, 30.0] {
+                let _ = app.update(Message::Drag(Drag::Move(iced::Point::new(x, 0.0))));
+            }
+            let _ = app.update(Message::Drag(Drag::HoverFolder(Some("Engine".into()))));
+            let _ = app.update(Message::Drag(over));
+            let _ = see(app);
+            let _ = app.update(Message::Drag(Drag::Release));
+        };
+        drag(&mut app, "Plan", Drag::LeaveFolders);
+        assert!(app.docs.pages.contains(&"Plan".to_string()));
+        drag(&mut app, "Plan", Drag::HoverFolder(Some("Engine".into())));
+        assert_eq!(app.docs.pages, ["Engine - Plan", "Engine - Sound", "Home"]);
+        // A closed folder is remembered, also under its new name, and still shows the open page.
+        let _ = app.update(msg(Msg::Shut("Engine".into())));
+        let _ = app.update(msg(Msg::NameFolder("Engine".into())));
+        let _ = app.update(msg(Msg::RenameInput("The engine".into())));
+        let _ = app.update(msg(Msg::CommitRename));
+        let shut = app.prefs.shut[app.current.as_ref().unwrap()].clone();
+        let shown = |title, folder: Option<&str>| Row::Page { title, folder: folder.map(String::from) };
+        assert_eq!(app.docs.rows(Some(&shut)), [Row::Folder { name: "The engine".into(), count: 2, shut: true }, shown("The engine - Sound", Some("The engine")), shown("Home", None)]);
+        // One undo takes the whole rename back.
+        let _ = app.update(Message::Key(crate::app::keys::Action::Undo));
+        assert_eq!(app.docs.pages, ["Engine - Plan", "Engine - Sound", "Home"]);
+        let _ = app.update(msg(Msg::Unfold("Engine".into())));
+        assert_eq!(app.docs.pages, ["Home", "Plan", "Sound"]);
+        let _ = app.update(msg(Msg::NewFolder(None)));
+        let _ = app.update(msg(Msg::CommitRename));
+        assert_eq!(app.docs.folders(), ["New folder"]);
+        let _ = app.update(msg(Msg::NewIn("New folder".into())));
+        assert_eq!(app.docs.open.as_ref().unwrap().title, "New folder - Untitled");
     }
 
     #[test]

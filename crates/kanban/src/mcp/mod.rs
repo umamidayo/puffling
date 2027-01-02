@@ -41,7 +41,7 @@ Puffling is the user's own board app: boards with cards, and doc pages beside th
 - Start with get_board. Move a card as its work goes on, tick its checklist, and put details in its description or a comment, not in the title.
 - When a card's work is on a git branch, add \"branch:<name>\" to the card's links, and \"commit:<hash>\" for what it ended in, so the user can open them from the card.
 - To change part of a page, use edit_doc (one table row, one line) or append_to_doc. write_doc replaces the whole page, and is refused when the page changed since you read it.
-- Keep a page to one subject and short enough to read. Split a table that grows past about 50 rows, and put pages that belong together in a group by naming them \"Group - Name\".
+- Keep a page to one subject and short enough to read. Split a table that grows past about 50 rows, and put pages that belong together in a folder by naming them \"Folder - Name\"; rename_doc moves a page.
 - In a page, link to pages with [[Title]], and write branches, commits and file paths as `code`: they become links.
 - Archive finished cards instead of deleting them.";
 
@@ -259,7 +259,7 @@ mod tests {
         let (d, _) = seeded();
         let all = Server::new(d.path().to_path_buf(), d.path().to_path_buf()).unwrap().all_tool_names();
         assert!(all.iter().all(|n| access::allowed(Level::Full, n)));
-        assert_eq!(all.len(), 36);
+        assert_eq!(all.len(), 37);
     }
 
     #[tokio::test]

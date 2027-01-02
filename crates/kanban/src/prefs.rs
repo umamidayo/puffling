@@ -205,6 +205,8 @@ pub struct Prefs {
     pub projects: std::collections::BTreeMap<String, PathBuf>,
     /// After how many days a board's last column archives its cards, by the board's id.
     pub tidy: std::collections::BTreeMap<String, u16>,
+    /// The doc folders that are closed, by the board's id.
+    pub shut: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl Default for Prefs {
@@ -227,6 +229,7 @@ impl Default for Prefs {
             cloud: false,
             updates: true,
             projects: Default::default(),
+            shut: Default::default(),
             tidy: Default::default(),
         }
     }

@@ -13,7 +13,9 @@ use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Color, Element, Length, Point, Task};
 use kanban_core::markdown::{CARD, Kind, Style};
 use kanban_core::model::{CardHeight, CardWidth, Entry, LaneBy, Layout, LayoutMode, is_web};
+use kanban_core::ops::docs::folder;
 use kanban_core::search::DueFilter;
+use super::docs::same_folder;
 
 pub const SEARCH: &str = "menu-search";
 const LIST: &str = "menu-list";
@@ -39,6 +41,9 @@ pub enum Target {
     Page(String),
     /// Where the pages are, beside them.
     Pages,
+    Folder(String),
+    /// Which folder a page should go to.
+    Move(String),
     File(String),
 }
 
@@ -162,7 +167,9 @@ impl App {
             MenuId::Context(Target::Text { block, selected }) => one(self.text_strips(*block, *selected)),
             MenuId::Context(Target::Block(i)) => one(self.block_strips(*i)),
             MenuId::Context(Target::Page(title)) => one(self.page_strips(title)),
-            MenuId::Context(Target::Pages) => one(vec![item("New page", "plus", Message::Docs(docs::Msg::New))]),
+            MenuId::Context(Target::Pages) => one(vec![item("New page", "plus", Message::Docs(docs::Msg::New)), item("New folder", "folder-plus", Message::Docs(docs::Msg::NewFolder(None)))]),
+            MenuId::Context(Target::Folder(name)) => one(self.folder_strips(name)),
+            MenuId::Context(Target::Move(title)) => one(self.move_strips(title)),
             MenuId::Context(Target::File(name)) => one(self.file_strips(name)),
             MenuId::View => self.ctx.as_ref().map_or_else(Vec::new, |c| view_groups(&c.board.layout)),
             MenuId::Filter => self.filter_groups(),
@@ -347,12 +354,39 @@ impl App {
         let mut v = vec![
             item("New page", "plus", Message::Docs(docs::Msg::New)),
             item("Rename", "pencil", Message::Docs(docs::Msg::StartRename(title.into()))),
-            item("Put in a group", "folder-input", Message::Docs(docs::Msg::Group(title.into()))),
+            item("Move to folder…", "folder-input", Message::Menu(Msg::Toggle(MenuId::Context(Target::Move(title.into()))))),
             item("Show in Explorer", "folder-open", Message::Docs(docs::Msg::Show(title.into()))),
             item("Delete", "trash-2", Message::Docs(docs::Msg::AskDelete(title.into()))).danger(),
         ];
         if self.docs.open.as_ref().is_none_or(|e| e.title != title) {
             v.insert(0, item("Open", "file-text", Message::Docs(docs::Msg::Open(title.into()))));
+        }
+        v
+    }
+
+    fn folder_strips(&self, name: &str) -> Vec<Strip<Message>> {
+        if !self.docs.folders().iter().any(|f| f == name) {
+            return Vec::new();
+        }
+        let mut v = vec![
+            item("New page here", "plus", Message::Docs(docs::Msg::NewIn(name.into()))),
+            item("Rename", "pencil", Message::Docs(docs::Msg::NameFolder(name.into()))),
+            item("New folder", "folder-plus", Message::Docs(docs::Msg::NewFolder(None))),
+        ];
+        v.push(item("Remove folder, keep pages", "folder-x", Message::Docs(docs::Msg::Unfold(name.into()))));
+        v
+    }
+
+    fn move_strips(&self, title: &str) -> Vec<Strip<Message>> {
+        if !self.docs.pages.iter().any(|p| p == title) {
+            return Vec::new();
+        }
+        let now = folder(title).map(|f| f.0);
+        let to = |f: Option<&str>| Message::Docs(docs::Msg::MoveTo(title.into(), f.map(String::from)));
+        let mut v: Vec<_> = self.docs.folders().iter().map(|f| item(f.clone(), "folder", to(Some(f))).on(now.is_some_and(|n| same_folder(n, f)))).collect();
+        v.push(item("New folder", "folder-plus", Message::Docs(docs::Msg::NewFolder(Some(title.into())))));
+        if now.is_some() {
+            v.push(item("No folder", "folder-output", to(None)));
         }
         v
     }

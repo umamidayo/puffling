@@ -624,6 +624,25 @@ mod tests {
         let _ = app.update(Message::Docs(docs::Msg::Open("Engine - Render".into())));
         app.docs.list_open = true;
         shot(&mut app, "written-groups");
+        for name in ["Art - Trees", "Art - Water"] {
+            app.run_op(kanban_core::ops::Op::WriteDoc { title: name.into(), text: Some("x".into()) }).unwrap();
+        }
+        let _ = app.update(Message::Docs(docs::Msg::Shut("Art".into())));
+        shot(&mut app, "written-folders");
+        let _ = app.update(Message::Docs(docs::Msg::NameFolder("Art".into())));
+        shot(&mut app, "written-folders-name");
+        app.docs.naming = None;
+        let _ = app.update(Message::Menu(menus::Msg::Toggle(menus::MenuId::Context(menus::Target::Move("Engine - Render".into())))));
+        shot(&mut app, "written-folders-menu");
+        app.menu = None;
+        let _ = app.update(Message::Drag(crate::app::drag::Event::Press(crate::app::drag::Item::Page { id: "Engine - Sound".into() })));
+        for x in [90.0, 130.0] {
+            let _ = app.update(Message::Pointer(iced::Point::new(x, 300.0)));
+            let _ = app.update(Message::Drag(crate::app::drag::Event::Move(iced::Point::new(x, 300.0))));
+        }
+        let _ = app.update(Message::Drag(crate::app::drag::Event::HoverFolder(Some("Art".into()))));
+        shot(&mut app, "written-folders-drag");
+        let _ = app.update(Message::Drag(crate::app::drag::Event::Cancel));
         let _ = app.update(Message::Docs(docs::Msg::Find("shadow".into())));
         app.docs.hits = kanban_core::ops::docs::search(&app.ctx.as_ref().unwrap().docs_dir, "shadow").unwrap();
         shot(&mut app, "written-search");

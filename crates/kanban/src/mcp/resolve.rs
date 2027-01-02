@@ -48,9 +48,12 @@ pub fn archived(archive: &[kanban_core::model::ArchivedCard], key: &str) -> Resu
     pick("archived card", key, archive.iter().map(|a| (a.card.id.as_str(), a.card.title.as_str())))
 }
 
-/// A doc page's exact title.
+/// A doc page's exact title. Its name without the folder will do when only one page has it.
 pub fn doc(titles: &[String], key: &str) -> Result<String, String> {
-    pick("doc", key, titles.iter().map(|t| (t.as_str(), t.as_str())))
+    match kanban_core::ops::docs::find(titles, key) {
+        Some(t) => Ok(t.into()),
+        None => pick("doc", key, titles.iter().map(|t| (t.as_str(), t.as_str()))),
+    }
 }
 
 pub fn entry(s: &Settings, kind: EntryKind, key: &str) -> Result<String, String> {

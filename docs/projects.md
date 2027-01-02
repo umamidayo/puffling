@@ -24,11 +24,20 @@ The file is kept exactly as it was written, except for the parts you change.
 
 - **Search the pages**, above the list, finds words inside every page (Ctrl+F). Click a line that was found to go to it.
 - Under the open page are its headings. Click one to go there.
-- Pages called `Group - Name` are listed together once a group has two. Right-click a page and pick **Put in a group**.
+- Put pages in **folders**, as told below.
 
 The list of pages stays open until you close it with the small handle. Only in a narrow window does it make way for the page.
 
 - **Long tables** (8 rows or more) have a box that filters the rows, and arrows beside the headings that sort them. This only changes what you see, never the page.
+
+## Folders for pages
+
+- **Move a page:** drag it onto a folder in the list, or right-click it and pick **Move to folder…**. To take it out, drag it onto **No folder**.
+- **Make a folder:** click the folder button beside **New page**. An empty folder is gone once you switch boards or close Puffling; it stays when it has a page.
+- **Right-click a folder** to add a page to it, rename it, or remove it and keep its pages. Each is one step to undo.
+- Click a folder to close or open it. Puffling remembers that for each board on this computer.
+
+A folder is only the start of its pages' names: `Engine - Sound` is the page Sound in the folder Engine, and its file is `Engine - Sound.md`. So a page already named like that shows in a folder, and there are no folders within folders. Links follow a page that moves. Its name without the folder still finds it, for people and AIs, as long as only one page has that name. AIs move pages with `rename_doc`.
 
 ## Give a page to someone
 

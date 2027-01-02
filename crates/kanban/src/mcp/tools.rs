@@ -268,6 +268,16 @@ pub struct EditDocArg {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct RenameDocArg {
+    /// Board id or name.
+    pub board: String,
+    /// Page title.
+    pub title: String,
+    /// The whole new title. "Folder - Name" puts the page in that folder, "Name" in none.
+    pub new_title: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct FindDocArg {
     /// Board id or name.
     pub board: String,
@@ -380,7 +390,7 @@ impl Server {
         json(&v)
     }
 
-    #[tool(description = "The board's doc page titles.")]
+    #[tool(description = "The board's doc page titles. \"Folder - Name\" is a page in a folder; its name alone finds it too, when only one page has it.")]
     async fn list_docs(&self, Parameters(a): Parameters<BoardArg>) -> ToolResult {
         let (_, ctx) = self.board(&a.board)?;
         json(&docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?)
@@ -582,7 +592,7 @@ impl Server {
         self.delete_entry(EntryKind::Tag, a)
     }
 
-    #[tool(description = "Write a whole doc page as Markdown (creates it if new). An existing page must be read with read_doc first, and is not replaced when it changed since. For a small change use edit_doc. Link to another page with [[Page title]] to a card with [words](card:<card id>), and to a file or folder with [words](src/main.rs), which starts at the board's project folder, or [words](file:///C:/a%20b.txt), [words](branch:feature/x) to a git branch, [words](commit:1a2b3c4) to a commit. Pages called \"Group - Name\" are listed together. Tables, numbered and nested lists, tasks (- [ ]) and ### headings are shown formatted.")]
+    #[tool(description = "Write a whole doc page as Markdown (creates it if new). An existing page must be read with read_doc first, and is not replaced when it changed since. For a small change use edit_doc. Link to another page with [[Page title]] to a card with [words](card:<card id>), and to a file or folder with [words](src/main.rs), which starts at the board's project folder, or [words](file:///C:/a%20b.txt), [words](branch:feature/x) to a git branch, [words](commit:1a2b3c4) to a commit. A page called \"Folder - Name\" is shown in that folder. Tables, numbered and nested lists, tasks (- [ ]) and ### headings are shown formatted.")]
     async fn write_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
         let (id, title, was) = self.doc_title(&a.board, &a.title)?;
         if let Some(now) = &was {
@@ -615,6 +625,26 @@ impl Server {
             Some(old) if !old.is_empty() => format!("{old}\n\n{}", a.markdown),
             _ => a.markdown.clone(),
         }))
+    }
+
+    #[tool(description = "Rename a doc page, or move it: a page called \"Folder - Name\" is shown in that folder. Links to it follow. Returns the title it has now.")]
+    async fn rename_doc(&self, Parameters(a): Parameters<RenameDocArg>) -> ToolResult {
+        let (id, from, was) = self.doc_title(&a.board, &a.title)?;
+        let Some(was) = was else { return Err(format!("There's no page called \"{from}\"")) };
+        if a.new_title.trim().is_empty() {
+            return Err("A doc page needs a title".into());
+        }
+        let known = self.pages.lock().unwrap_or_else(|e| e.into_inner()).get(&page_key(&id, &from)) == Some(&fingerprint(&was));
+        let e = self.exec(&id, Op::RenameDoc { from, to: a.new_title.trim().into() })?;
+        // A taken name got a number.
+        let title = match &e.inverse {
+            Some(Op::RenameDoc { from, .. }) => from.clone(),
+            _ => a.new_title.trim().into(),
+        };
+        if known {
+            self.knows(&id, &title, &was);
+        }
+        done(&e, serde_json::json!({"title": title}))
     }
 
     #[tool(description = "Delete a card for good (undoable from the app's activity). Prefer archive_card.")]
@@ -940,10 +970,10 @@ mod t5_tests {
     }
 
     #[tokio::test]
-    async fn router_has_36_tools() {
+    async fn router_has_37_tools() {
         let (d, _) = seeded();
         let all = super::super::Server::new(d.path().to_path_buf(), d.path().to_path_buf()).unwrap().all_tool_names();
-        assert_eq!(all.len(), 36, "{all:?}");
+        assert_eq!(all.len(), 37, "{all:?}");
         let classified = |n: &String| super::super::access::READ_TOOLS.contains(&n.as_str()) || super::super::access::DELETE_TOOLS.contains(&n.as_str());
         assert_eq!(all.iter().filter(|n| classified(n)).count(), 15);
     }
@@ -1009,6 +1039,21 @@ mod t5_tests {
         call(&c, "write_doc", write("mine again")).await.unwrap();
         let log = user.activity(&id).unwrap();
         assert!(log.last().unwrap().ai.is_some(), "signed with the app's name");
+    }
+
+    #[tokio::test]
+    async fn rename_doc_moves_into_a_folder_and_the_old_name_still_works() {
+        let (d, _) = seeded();
+        let c = test_client(d.path()).await;
+        call(&c, "write_doc", json!({"board": "Work", "title": "Log", "markdown": "one"})).await.unwrap();
+        call(&c, "write_doc", json!({"board": "Work", "title": "Home", "markdown": "[[Log]]"})).await.unwrap();
+        let to = call(&c, "rename_doc", json!({"board": "Work", "title": "log", "new_title": "Engine - Log"})).await.unwrap();
+        assert_eq!(to["title"], "Engine - Log");
+        assert_eq!(call(&c, "read_doc", json!({"board": "Work", "title": "Home"})).await.unwrap()["markdown"], "[[Engine - Log]]");
+        // It knows the page, so it may still replace it, and makes no second one.
+        call(&c, "write_doc", json!({"board": "Work", "title": "Log", "markdown": "two"})).await.unwrap();
+        assert_eq!(call(&c, "list_docs", json!({"board": "Work"})).await.unwrap(), json!(["Engine - Log", "Home"]));
+        assert!(call(&c, "rename_doc", json!({"board": "Work", "title": "Gone", "new_title": "x"})).await.is_err());
     }
 
     #[tokio::test]

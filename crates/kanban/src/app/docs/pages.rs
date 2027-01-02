@@ -1,31 +1,31 @@
 //! The Docs tab layout: the open page over the whole area, and the list of pages and files under it.
-use super::{FIND_ID, Msg, PAGE_ID, RENAME_ID, editor, msg};
+use super::{FIND_ID, Msg, PAGE_ID, RENAME_ID, Row, editor, msg, same_folder};
+use crate::app::drag::{Event as DragEvent, Item, Target as Drop};
 use crate::app::menus::Target;
 use crate::app::people::faces;
 use crate::app::{App, Message};
 use crate::icons;
 use crate::theme::{self, SEMIBOLD, SOFT, alpha, mix, resolve, tok, ts};
 use crate::widgets::aside::aside;
+use crate::widgets::carry::carry;
 use crate::widgets::controls::{action, hint, nothing, round, well};
 use crate::widgets::cut::cut;
 use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::border::radius;
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, text_input, tooltip};
+use iced::widget::{MouseArea, Space, button, column, container, mouse_area, row, scrollable, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Point, Rectangle};
 use kanban_core::markdown::{MediaKind, media_kind};
+use kanban_core::ops::docs::{folder, own_name};
 use std::time::Instant;
 
 /// Every row of the list, so the light knows where to glide.
 const ROW_H: f32 = 42.0;
 const BADGE: f32 = 28.0;
 
-/// Between a group and the page's own name, in a title.
-pub const IN: &str = " - ";
-
-/// The group of a page and its own name: `Engine - Sound`.
-pub fn group(title: &str) -> Option<(&str, &str)> {
-    title.split_once(IN).map(|(g, n)| (g.trim(), n.trim())).filter(|(g, n)| !g.is_empty() && !n.is_empty())
+/// A page in the hand.
+pub fn held(title: &str) -> Element<'_, Message> {
+    row_face("file-text", own_name(title), None, None)
 }
 
 /// A small line of the list: a heading of the open page, or a line that was found.
@@ -59,10 +59,10 @@ fn found(app: &App) -> Element<'_, Message> {
 }
 
 /// A round badge and a name; `light` is how many rows away its light still is, if it has it.
-fn row_face<'a>(icon: &str, name: &'a str, light: Option<f32>, press: Option<Message>) -> Element<'a, Message> {
-    let (h, d, g) = (ts(ROW_H), ts(BADGE), glyph(icon));
+fn row_face<'a>(icon: &str, name: impl Into<String>, light: Option<f32>, press: Option<Message>) -> Element<'a, Message> {
+    let (h, d, g, name) = (ts(ROW_H), ts(BADGE), glyph(icon), name.into());
     // One line: a long name is cut off, not wrapped.
-    let name = cut(container(text(name).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true), name, ts(13.0), iced::Font::with_name("Segoe UI"));
+    let name = cut(container(text(name.clone()).size(ts(13.0)).wrapping(text::Wrapping::None)).width(Fill).clip(true), name, ts(13.0), iced::Font::with_name("Segoe UI"));
     let body = row![Space::new().width(d), name].spacing(10).align_y(Alignment::Center).padding([0, 7]).height(h);
     let on = light.is_some();
     live(body, move |p, l| {
@@ -80,27 +80,48 @@ fn row_face<'a>(icon: &str, name: &'a str, light: Option<f32>, press: Option<Mes
     .into()
 }
 
+/// While a page is dragged, being over `area` means going to folder `f`.
+fn over<'a>(drags: bool, area: MouseArea<'a, Message>, f: Option<&str>) -> MouseArea<'a, Message> {
+    let f = f.map(String::from);
+    if drags { area.on_move(move |_| Message::Drag(DragEvent::HoverFolder(f.clone()))) } else { area }
+}
+
 fn list(app: &App) -> Element<'_, Message> {
     let d = &app.docs;
     let now = Instant::now();
     let line = |r| container(r).height(ts(ROW_H)).align_y(Alignment::Center);
     let mut list = column![];
-    let mut before = None;
-    for (n, p) in d.pages.iter().enumerate() {
-        // A group shows by name once it has two pages.
-        let of = group(p).filter(|(g, _)| d.pages.iter().filter(|o| group(o).is_some_and(|x| x.0 == *g)).nth(1).is_some());
-        let open = d.open.as_ref().is_some_and(|e| e.title == *p);
-        if let Some((g, _)) = of {
-            let shut = d.shut.contains(g);
-            if before != Some(g) {
-                list = list.push(line(row_face(if shut { "folder" } else { "folder-open" }, g, None, Some(msg(Msg::Shut(g.into()))))));
-            }
-            before = Some(g);
-            if shut && !open {
+    let held = if let Some(Item::Page { id }) = app.drag.item() { Some(id.as_str()) } else { None };
+    // Where the page in the hand would go, if that isn't where it is.
+    let goes = match app.effective_target() {
+        Some(Drop::Folder(f)) => Some(f),
+        _ => None,
+    };
+    let drags = held.is_some();
+    for (n, r) in d.rows(app.current.as_ref().and_then(|b| app.prefs.shut.get(b))).into_iter().enumerate() {
+        let (p, of) = match r {
+            Row::Folder { name, count, shut } => {
+                if let Some((_, v)) = d.naming.as_ref().filter(|(from, _)| same_folder(from, &name)) {
+                    list = list.push(line(well(text_input("Folder name", v)
+                        .id(RENAME_ID)
+                        .on_input(|v| msg(Msg::RenameInput(v)))
+                        .on_submit(msg(Msg::CommitRename))
+                        .size(ts(13.0))
+                        .padding([8, 12])
+                        .style(theme::text_input_style), false)));
+                    continue;
+                }
+                let light = goes.as_ref().is_some_and(|g| g.as_deref().is_some_and(|g| same_folder(g, &name))).then_some(0.0);
+                let face = row_face(if shut { "folder" } else { "folder-open" }, name.clone(), light, Some(msg(Msg::Shut(name.clone()))));
+                let count = container(text(count).size(ts(12.0)).color(tok().muted)).padding([0, 10]);
+                let area = mouse_area(row![face, count].align_y(Alignment::Center)).on_right_press(Message::Context(Target::Folder(name.clone())));
+                list = list.push(line(over(drags, area, Some(&name)).into()));
                 continue;
             }
-        }
-        let shown = of.map_or(p.as_str(), |x| x.1);
+            Row::Page { title, folder } => (title, folder),
+        };
+        let open = d.open.as_ref().is_some_and(|e| e.title == *p);
+        let shown = own_name(p);
         let item: Element<'_, Message> = if let Some((_, v)) = d.rename.as_ref().filter(|(from, _)| from == p) {
             well(text_input("Page name", v)
                 .id(RENAME_ID)
@@ -109,7 +130,7 @@ fn list(app: &App) -> Element<'_, Message> {
                 .size(ts(13.0))
                 .padding([8, 12])
                 .style(theme::text_input_style), false)
-        } else if d.delete_ask.as_deref() == Some(p.as_str()) {
+        } else if d.delete_ask.as_deref() == Some(p) {
             row![
                 container(text("Delete?").size(ts(12.0)).color(resolve("red")).wrapping(text::Wrapping::None)).width(Fill).clip(true).padding(Padding::ZERO.left(8)),
                 action("trash-2", "Delete").danger().done("Deleted").on_press(msg(Msg::Delete)),
@@ -120,26 +141,32 @@ fn list(app: &App) -> Element<'_, Message> {
             .into()
         } else {
             // It has two versions, and nobody has chosen yet.
-            let two = app.said().iter().any(|s| s.page.as_ref() == Some(p) && s.notice.board == app.current).then(|| {
+            let two = app.said().iter().any(|s| s.page.as_deref() == Some(p) && s.notice.board == app.current).then(|| {
                 let dot = live(Space::new().width(16).height(16), |p, _| p.circle(p.bounds.center(), 8.0, crate::app::messages::amber()));
                 hint(dot, "Two versions: look at Messages", tooltip::Position::Bottom)
             });
             let here = app.at_page(p);
             let light = open.then(|| d.lit.map_or(0.0, |l| l.at(now) - n as f32));
             row![
-                mouse_area(row_face("file-text", shown, light, Some(msg(Msg::Open(p.clone()))))).on_double_click(msg(Msg::StartRename(p.clone()))).on_right_press(Message::Context(Target::Page(p.clone()))),
+                mouse_area(carry(row_face("file-text", shown, light, None), |g| Message::Grab(g, false)).key(p))
+                    .on_press(Message::Drag(DragEvent::Press(Item::Page { id: p.into() })))
+                    .on_release(Message::Drag(DragEvent::Release))
+                    .on_double_click(msg(Msg::StartRename(p.into())))
+                    .on_right_press(Message::Context(Target::Page(p.into())))
+                    .interaction(iced::mouse::Interaction::Pointer),
             ]
             .push(two)
             .push((!here.is_empty()).then(|| faces(&here, ts(20.0))))
             .extend([
-                round("pencil", "Rename", Some(msg(Msg::StartRename(p.clone())))),
-                round("trash-2", "Delete", Some(msg(Msg::AskDelete(p.clone())))),
+                round("pencil", "Rename", Some(msg(Msg::StartRename(p.into())))),
+                round("trash-2", "Delete", Some(msg(Msg::AskDelete(p.into())))),
             ])
             .align_y(Alignment::Center)
             .into()
         };
         let inset = if of.is_some() { 14.0 } else { 0.0 };
-        list = list.push(container(line(item)).padding(Padding::ZERO.left(inset)));
+        let row = container(line(item)).padding(Padding::ZERO.left(inset));
+        list = list.push(over(drags, mouse_area(row), of.as_deref()));
         // The open page's headings, to go to them.
         let heads = d.open.as_ref().filter(|_| open).map(|e| e.outline()).filter(|h| h.len() > 1).unwrap_or_default();
         if !heads.is_empty() {
@@ -150,7 +177,12 @@ fn list(app: &App) -> Element<'_, Message> {
             list = list.push(small_line(words, inset + 45.0, msg(Msg::Fold)));
         }
     }
-    list = list.push(row_face("plus", "New page", None, Some(msg(Msg::New))));
+    if held.is_some_and(|p| folder(p).is_some()) {
+        list = list.push(over(drags, mouse_area(row_face("folder-output", "No folder", (goes == Some(None)).then_some(0.0), None)), None));
+    } else {
+        let new = round("folder-plus", "New folder", Some(msg(Msg::NewFolder(None))));
+        list = list.push(over(drags, mouse_area(row![row_face("plus", "New page", None, Some(msg(Msg::New))), new].align_y(Alignment::Center)), None));
+    }
     if !d.files.is_empty() {
         list = list.push(container(text("Files").size(ts(12.0)).color(tok().muted)).padding(Padding::from([4, 8]).top(12)));
     }
@@ -169,7 +201,8 @@ fn list(app: &App) -> Element<'_, Message> {
     let list = if d.find.trim().is_empty() { list.into() } else { found(app) };
     let list = column![find, list].spacing(6);
     let list = scroll(scrollable(container(list).padding(Padding::new(8.0).left(0).right(14))).auto_scroll(true).height(Fill));
-    mouse_area(list).on_right_press(Message::Context(Target::Pages)).into()
+    let list = mouse_area(list).on_right_press(Message::Context(Target::Pages));
+    if held.is_some() { list.on_exit(Message::Drag(DragEvent::LeaveFolders)).into() } else { list.into() }
 }
 
 /// The cards that link to this page.

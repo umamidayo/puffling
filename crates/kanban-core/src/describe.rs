@@ -1,5 +1,6 @@
 //! Human-readable activity text for an op, worded from the board as it was before the op.
 use crate::model::EntryKind;
+use crate::ops::docs::{folder, own_name};
 use crate::ops::{BoardCtx, Op};
 use crate::shelf::{Folder, Shelf};
 
@@ -100,11 +101,16 @@ pub fn describe_on(op: &Op, before: &BoardCtx, shelf: &dyn Shelf) -> (String, Op
         WriteDoc { title, text: Some(_) } => {
             (format!("{} doc {title}", if shelf.has_page(title) { "Edited" } else { "Created" }), None)
         }
+        RenameDoc { from, to } if own_name(from) == own_name(to) => match folder(to) {
+            Some((f, name)) => (format!("Moved doc {name} to {f}"), None),
+            None => (format!("Took doc {to} out of its folder"), None),
+        },
         RenameDoc { from, to } => (format!("Renamed doc {from} to {to}"), None),
         AddFile { name, .. } => (format!("Added file {name}"), None),
         RemoveFile { name } => (format!("Removed file {name}"), None),
         RestoreFile { name } => (format!("Restored file {name}"), None),
         Batch { ops } if !ops.is_empty() && ops.iter().all(|o| matches!(o, ArchiveCard { .. })) => (format!("Archived {} card{}", ops.len(), if ops.len() == 1 { "" } else { "s" }), None),
+        Batch { ops } if !ops.is_empty() && ops.iter().all(|o| matches!(o, RenameDoc { .. })) => (format!("Moved {} doc{}", ops.len(), if ops.len() == 1 { "" } else { "s" }), None),
         Batch { ops } => (format!("{} changes", ops.len()), None),
     }
 }

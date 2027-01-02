@@ -30,6 +30,44 @@ pub fn sanitize_title(title: &str) -> String {
     name
 }
 
+/// Between a folder and the page's own name, in a title. A folder is only this part of its pages' names, so links,
+/// shared boards and the files need nothing else.
+pub const IN: &str = " - ";
+
+/// The folder of a page and its own name: `Engine - Sound`.
+pub fn folder(title: &str) -> Option<(&str, &str)> {
+    title.split_once(IN).map(|(f, n)| (f.trim(), n.trim())).filter(|(f, n)| !f.is_empty() && !n.is_empty())
+}
+
+/// A page's name without its folder.
+pub fn own_name(title: &str) -> &str {
+    folder(title).map_or(title, |f| f.1)
+}
+
+/// The title of a page once it is in `folder`, or in none.
+pub fn moved_to(title: &str, folder: Option<&str>) -> String {
+    let name = own_name(title);
+    folder.map_or_else(|| name.into(), |f| format!("{f}{IN}{name}"))
+}
+
+/// What was typed, as a folder's name: it can't hold what ends one.
+pub fn folder_name(typed: &str) -> Option<String> {
+    let name = typed.replace(IN, "-");
+    let name = name.trim_matches([' ', '-']);
+    (!name.is_empty()).then(|| sanitize_title(name))
+}
+
+/// The page with this name, whatever its case. A name without its folder will do when only one page has it, so a
+/// page is still found by its old name after it was moved.
+pub fn find<'a>(titles: &'a [String], name: &str) -> Option<&'a str> {
+    let name = name.trim().to_lowercase();
+    if let Some(t) = titles.iter().find(|t| t.to_lowercase() == name) {
+        return Some(t);
+    }
+    let mut own = titles.iter().filter(|t| own_name(t).to_lowercase() == name);
+    own.next().filter(|_| own.next().is_none()).map(String::as_str)
+}
+
 pub fn doc_path(docs_dir: &Path, title: &str) -> PathBuf {
     docs_dir.join(format!("{}.md", sanitize_title(title)))
 }
@@ -194,6 +232,16 @@ pub(super) fn rename_doc(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, from: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_part_of_the_name() {
+        assert_eq!(folder("Engine - Sound - old"), Some(("Engine", "Sound - old")));
+        assert_eq!((folder("Notes"), folder(" - Notes")), (None, None));
+        assert_eq!((moved_to("A - Notes", Some("B")), moved_to("A - Notes", None)), ("B - Notes".into(), "Notes".to_string()));
+        assert_eq!((folder_name(" A - B - "), folder_name(" - ")), (Some("A-B".into()), None));
+        let all = ["A - Notes", "B - Notes", "B - Plan"].map(String::from);
+        assert_eq!((find(&all, "plan"), find(&all, "notes"), find(&all, "a - notes")), (Some("B - Plan"), None, Some("A - Notes")));
+    }
     use crate::model::Author;
     use crate::ops::test_util::{ctx_with_docs, now};
     use crate::ops::{CardPatch, Op, apply};

@@ -382,7 +382,7 @@ impl App {
 
     /// Goes to what a notification was about, unless something is being edited.
     fn open_target(&mut self, t: Target) -> Task<Message> {
-        if !matches!(self.modal, Modal::None) || self.editing != Editing::None || self.docs.rename.is_some() || !self.drag.is_idle() || !self.leave_doc() {
+        if !matches!(self.modal, Modal::None) || self.editing != Editing::None || self.docs.rename.is_some() || self.docs.naming.is_some() || !self.drag.is_idle() || !self.leave_doc() {
             return Task::none();
         }
         let there = self.show_board(&t.board);

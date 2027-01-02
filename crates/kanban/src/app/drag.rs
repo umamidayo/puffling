@@ -6,6 +6,7 @@ use iced::Point;
 use kanban_core::lanes;
 use kanban_core::model::Board;
 use kanban_core::ops::Op;
+use kanban_core::ops::docs::moved_to;
 
 pub const THRESHOLD: f32 = 4.0;
 
@@ -16,12 +17,14 @@ pub enum Item {
     Board { id: String, from_idx: usize },
     /// A priority, type or tag in board settings.
     Entry { id: String, from_idx: usize },
+    /// A doc page; its id is its title.
+    Page { id: String },
 }
 
 impl Item {
     pub fn id(&self) -> &str {
         match self {
-            Item::Card { id, .. } | Item::Column { id, .. } | Item::Board { id, .. } | Item::Entry { id, .. } => id,
+            Item::Card { id, .. } | Item::Column { id, .. } | Item::Board { id, .. } | Item::Entry { id, .. } | Item::Page { id } => id,
         }
     }
 }
@@ -35,6 +38,8 @@ pub enum Target {
     ColumnSlot(usize),
     BoardSlot(usize),
     EntrySlot(usize),
+    /// Into a folder of pages, or out of them all.
+    Folder(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +55,9 @@ pub enum Event {
     HoverColumn { idx: usize, x: f32, width: f32 },
     HoverBoard { idx: usize, y: f32, height: f32 },
     HoverEntry { idx: usize, y: f32, height: f32 },
+    HoverFolder(Option<String>),
+    /// The pointer left the list of pages.
+    LeaveFolders,
     Release,
     Cancel,
 }
@@ -119,6 +127,7 @@ impl Drag {
             },
             (State::Idle, Event::Cancel) => (State::Idle, Outcome::None),
             (_, Event::Cancel) => (State::Idle, Outcome::Cancelled),
+            (State::Dragging { item: item @ Item::Page { .. }, .. }, Event::LeaveFolders) => (State::Dragging { item, target: None }, Outcome::None),
             (State::Dragging { item, target }, hover) => {
                 // A slot already picked in this column stays.
                 let picked = matches!((&hover, &target), (Event::HoverColumnArea { col, lane, .. }, Some(Target::CardSlot { col: c, lane: l, .. })) if c == col && (lane.is_none() || l == lane));
@@ -143,6 +152,7 @@ fn slot_for(item: &Item, ev: &Event) -> Option<Target> {
         (Item::Column { .. }, Event::HoverColumn { idx, x, width }) => Some(Target::ColumnSlot(half(*idx, *x, *width))),
         (Item::Board { .. }, Event::HoverBoard { idx, y, height }) => Some(Target::BoardSlot(half(*idx, *y, *height))),
         (Item::Entry { .. }, Event::HoverEntry { idx, y, height }) => Some(Target::EntrySlot(half(*idx, *y, *height))),
+        (Item::Page { .. }, Event::HoverFolder(f)) => Some(Target::Folder(f.clone())),
         _ => None,
     }
 }
@@ -177,6 +187,10 @@ pub fn drop_op(item: &Item, target: &Target, board: &Board) -> Option<Op> {
         }
         (Item::Column { id, from_idx }, Target::ColumnSlot(slot)) => {
             Some(Op::MoveColumn { column_id: id.clone(), to_index: board_drop_index(*from_idx, *slot)? })
+        }
+        (Item::Page { id }, Target::Folder(f)) => {
+            let to = moved_to(id, f.as_deref());
+            (to != *id).then(|| Op::RenameDoc { from: id.clone(), to })
         }
         _ => None,
     }

@@ -1030,6 +1030,11 @@ impl App {
                 }
             }
             Outcome::Click(Item::Column { .. } | Item::Entry { .. }) => {}
+            Outcome::Click(Item::Page { id }) => drop(self.docs_msg(docs::Msg::Open(id))),
+            Outcome::Drop(Item::Page { id }, Target::Folder(f)) => {
+                self.anims.clear();
+                let _ = self.docs_msg(docs::Msg::MoveTo(id, f));
+            }
             Outcome::Drop(Item::Entry { id, from_idx }, Target::EntrySlot(slot)) => {
                 self.anims.clear();
                 self.fall(id.clone(), now);
@@ -1674,8 +1679,9 @@ impl App {
                 } else if matches!(self.editing, Editing::BoardName { .. } | Editing::NewBoard { .. }) {
                     self.editing = Editing::None;
                 } else if self.close_peek() {
-                } else if self.docs.rename.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some()) {
+                } else if self.docs.rename.is_some() || self.docs.naming.is_some() || self.docs.delete_ask.is_some() || self.docs.open.as_ref().is_some_and(|e| e.link.is_some()) {
                     self.docs.rename = None;
+                    self.docs.naming = None;
                     self.docs.delete_ask = None;
                     if let Some(open) = &mut self.docs.open {
                         open.link = None;
@@ -1711,7 +1717,8 @@ impl App {
         }
         self.stop_stale_audio();
         self.name_cards();
-        self.docs.follow(Instant::now());
+        let shut = self.current.as_ref().and_then(|b| self.prefs.shut.get(b));
+        self.docs.follow(shut, Instant::now());
         self.settle_panels(false);
         self.say_where();
         Task::batch([task, self.load_media(), self.meet_project(), self.flush_alerts()])
@@ -1737,6 +1744,7 @@ impl App {
                 self.purge_ask = None;
                 self.menu = None;
                 self.docs.rename = None;
+                self.docs.naming = None;
                 self.docs.delete_ask = None;
                 return self.read_branches();
             }
@@ -2149,6 +2157,10 @@ impl App {
                     .align_y(Alignment::Center);
                 let w = wide(240.0);
                 (container(content).padding([8, 12]).width(w).style(theme::lifted).into(), w)
+            }
+            Item::Page { id } => {
+                let w = wide(220.0);
+                (container(docs::pages::held(id)).width(w).style(theme::lifted).into(), w)
             }
             Item::Board { id, .. } => {
                 let (id, name) = self.boards.iter().find(|(b, _)| b == id)?;
@@ -3200,7 +3212,7 @@ mod review_fixes {
         app.refresh_docs();
         let _ = app.update(Message::Docs(docs::Msg::List(true)));
         right_click(&mut app, "Two");
-        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Put in a group", "Show in Explorer", "Delete"]);
+        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Move to folder…", "Show in Explorer", "Delete"]);
         right_click(&mut app, "trip.mp4");
         assert_eq!(labels(&app), ["Open", "Delete"]);
         let _ = app.update(Message::Docs(docs::Msg::Open("One".into())));
