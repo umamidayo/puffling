@@ -14,6 +14,8 @@ A page is a Markdown file. These are shown formatted:
 | Tasks, `- [ ]` | a circle to tick | click the circle; click the words to edit |
 | HTML and other things | as written | the pencil beside it |
 
+**Code is colored** by the language after the ` ``` `, or by what it looks like when there is none: PowerShell, Bash, Git, Rust, JSON, Python, JavaScript and TypeScript, SQL, YAML, Lua and Luau, shaders (GLSL, WGSL, HLSL), C, C++, C#, Java and TOML. Other languages stay plain. Changes in the Branches tab are colored by the file's extension. To add a language, add a `Lang` and its `rules` in `crates/kanban/src/code.rs`.
+
 **Done**, Escape, or a click elsewhere on the page shows the formatted text again. Type `/` on an empty line to add a table or a to-do.
 
 The file is kept exactly as it was written, except for the parts you change.

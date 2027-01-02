@@ -590,7 +590,7 @@ mod tests {
         app.menu = None;
         // What's kept as written, drawn; then the branches of a project.
         let _ = app.update(Message::Docs(docs::Msg::List(true)));
-        let md = "### Status\n\n| ID | Work | Where | Done |\n|---|---|---|--:|\n| 1 | Shadow pass reads the **new** buffer, and the old path is gone from every renderer that used it | `src/render/shadow.rs` | 80% |\n| 2 | [Guide](docs/guide.md) | [[Trip guide]] | 5% |\n| 3 | Plain | list[0] | – |\n\n1. First\n2. Second\n   - inner `code`\n   - [ ] inner task\n\n- [ ] Write the page\n- [x] Read it\n\n> A quote with **bold** words\n> - and a list\n\n> [!important] Read this\n> Body\n\n<div>html</div>\n";
+        let md = "### Status\n\n| ID | Work | Where | Done |\n|---|---|---|--:|\n| 1 | Shadow pass reads the **new** buffer, and the old path is gone from every renderer that used it | `src/render/shadow.rs` | 80% |\n| 2 | [Guide](docs/guide.md) | [[Trip guide]] | 5% |\n| 3 | Plain | list[0] | – |\n\n1. First\n2. Second\n   - inner `code`\n   - [ ] inner task\n\n- [ ] Write the page\n- [x] Read it\n\n> A quote with **bold** words\n> - and a list\n\n> [!important] Read this\n> Body\n\n<div>html</div>\n\n```lua\nlocal first = material.get(self, \"palette\")[1] -- shelter\nmaterial.set(self, \"wetness\", 0)\n```\n\n- In a list\n  ```glsl\n  uniform vec3 tint : color = vec3(0.35);\n  void fragment() { ALBEDO = mix(a, b, 1.0); }\n  ```\n";
         app.run_op(kanban_core::ops::Op::WriteDoc { title: "Written".into(), text: Some(md.into()) }).unwrap();
         let _ = app.update(Message::Docs(docs::Msg::Open("Written".into())));
         shot(&mut app, "written");
@@ -649,7 +649,7 @@ mod tests {
             let _ = app.update(Message::Branches(Msg::Look(what.clone())));
             let _ = app.update(Message::Branches(Msg::Looked("C:\\Work\\game".into(), what.clone(), Ok(look))));
             let _ = app.update(Message::Branches(Msg::File(false, "src/render/shadow.rs".into())));
-            let _ = app.update(Message::Branches(Msg::Patch(what, (false, "src/render/shadow.rs".into()), Ok("@@ -1,2 +1,2 @@ fn draw()\n-    twice();\n+    once();\n     end();".into()))));
+            let _ = app.update(Message::Branches(Msg::Patch(what, (false, "src/render/shadow.rs".into()), Ok("@@ -1,4 +1,4 @@ fn draw()\n     // Both eyes\n-    let n = twice(\"old\");\n-    draw(Pass::Two, 2);\n+    let n = once(\"new\");\n+    draw(Pass::One, 1);\n     end();".into()))));
             shot(&mut app, "branches-open");
             let _ = app.update(Message::Tab(BoardTab::Board));
             shot(&mut app, "branches-board");

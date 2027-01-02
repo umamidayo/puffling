@@ -1,5 +1,6 @@
 //! A board's project folder on this computer, and the Branches tab that shows its git branches.
 use super::{App, BoardTab, Message, blocking, docs};
+use crate::code::{self, Carry, Lang};
 use crate::git::{self, Branch, Look, Repo, What};
 use crate::icons;
 use crate::theme::{self, MEDIUM, MONO, SEMIBOLD, SOFT, resolve, tok, ts};
@@ -317,7 +318,7 @@ fn many(n: usize, one: &str) -> String {
 /// Lines of a file's changes that are drawn. shortcut: the rest isn't shown, until long ones are drawn in parts.
 const LINES: usize = 800;
 
-fn patch<'a>(r: &Option<Result<String, String>>) -> Element<'a, Message> {
+fn patch<'a>(r: &Option<Result<String, String>>, path: &str) -> Element<'a, Message> {
     let say = |s: &str| container(text(s.to_string()).size(ts(12.0)).color(SOFT)).padding([8, 12]).into();
     let s = match r {
         None => return say("Reading…"),
@@ -326,20 +327,50 @@ fn patch<'a>(r: &Option<Result<String, String>>) -> Element<'a, Message> {
         Some(Ok(s)) => s,
     };
     let t = tok();
-    let mut lines: Vec<text::Span<'a, ()>> = s.lines().take(LINES).map(|l| {
-        let color = match l.as_bytes().first() {
-            Some(b'+') => resolve("green"),
-            Some(b'-') => resolve("red"),
-            Some(b'@') => t.accent,
-            _ => SOFT,
-        };
+    let lang = std::path::Path::new(path).extension().and_then(|e| Lang::from_tag(&e.to_string_lossy())).unwrap_or(Lang::Plain);
+    // What the lines before leave open, in the old file and in the new one.
+    let (mut old, mut new) = (Carry::None, Carry::None);
+    // Neighbouring lines of one kind are drawn together, on one wash of color.
+    let mut runs: Vec<(char, Vec<text::Span<'a, ()>>)> = Vec::new();
+    for l in s.lines().take(LINES) {
         // A line as long as a book (packed files) is cut.
-        span(l.chars().take(400).collect::<String>() + "\n").color(color)
-    }).collect();
-    if s.lines().nth(LINES).is_some() {
-        lines.push(span(format!("… and {} more", many(s.lines().count() - LINES, "line"))).color(t.muted));
+        let l: String = l.chars().take(400).collect();
+        let sign = l.chars().next().filter(|c| "+-@\\".contains(*c)).unwrap_or(' ');
+        let mut spans = match sign {
+            '@' | '\\' => {
+                (old, new) = if sign == '@' { Default::default() } else { (old, new) };
+                vec![span(l).color(if sign == '@' { t.accent } else { t.muted })]
+            }
+            _ => {
+                let code = l.get(1..).unwrap_or_default();
+                let (mut spans, next) = code::colored(lang, if sign == '-' { old } else { new }, code);
+                match sign {
+                    '-' => old = next,
+                    '+' => new = next,
+                    _ => (old, new) = (code::tokenize(lang, old, code).1, next),
+                }
+                spans.insert(0, span(sign.to_string()).color(match sign { '+' => resolve("green"), '-' => resolve("red"), _ => t.muted }));
+                spans
+            }
+        };
+        match runs.last_mut().filter(|r| r.0 == sign) {
+            Some((_, all)) => {
+                all.push(span("\n"));
+                all.append(&mut spans);
+            }
+            None => runs.push((sign, spans)),
+        }
     }
-    container(rich_text(lines).font(MONO).size(ts(12.0)).wrapping(text::Wrapping::WordOrGlyph)).width(Fill).padding([10, 14]).style(theme::code_box).into()
+    let more = s.lines().nth(LINES).map(|_| container(text(format!("… and {} more", many(s.lines().count() - LINES, "line"))).size(ts(12.0)).color(t.muted)).padding([0, 14]));
+    let runs = runs.into_iter().map(|(sign, spans)| {
+        let wash = match sign { '+' => Some(resolve("green")), '-' => Some(resolve("red")), _ => None };
+        container(rich_text(spans).font(MONO).size(ts(12.0)).color(t.text).wrapping(text::Wrapping::WordOrGlyph))
+            .width(Fill)
+            .padding([0, 14])
+            .style(move |_| container::Style { background: wash.map(|c| theme::alpha(c, 0.13).into()), ..Default::default() })
+            .into()
+    });
+    container(column(runs).push(more)).width(Fill).padding([10, 0]).style(theme::code_box).into()
 }
 
 fn file<'a>(o: &'a Open, f: &'a git::File, loose: bool, folder: &std::path::Path) -> Element<'a, Message> {
@@ -348,7 +379,7 @@ fn file<'a>(o: &'a Open, f: &'a git::File, loose: bool, folder: &std::path::Path
     let words = row![icons::ui(if on { "chevron-down" } else { "chevron-right" }, 14.0, SOFT), text(&f.path).font(MONO).size(ts(12.0)).width(Fill).wrapping(text::Wrapping::WordOrGlyph)].push(count).spacing(8).align_y(Alignment::Center);
     let press = live(container(words).padding([6, 10]).width(Fill), |p, l| p.fill(p.bounds, 10.0, theme::alpha(tok().text, 0.03 + 0.05 * l.hover))).on_press(msg(Msg::File(loose, f.path.clone())));
     let open = round("external-link", "Open the file", Some(msg(Msg::Open(folder.join(f.path.replace('/', "\\"))))));
-    column![row![container(press).width(Fill), open].spacing(4).align_y(Alignment::Center)].push(on.then(|| patch(&o.patch))).spacing(4).into()
+    column![row![container(press).width(Fill), open].spacing(4).align_y(Alignment::Center)].push(on.then(|| patch(&o.patch, &f.path))).spacing(4).into()
 }
 
 fn commit<'a>(c: &'a git::Commit) -> Element<'a, Message> {

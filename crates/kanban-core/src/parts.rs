@@ -39,6 +39,8 @@ pub enum Part {
     Divider,
     /// Code within a list, HTML, and the like: shown as it's written.
     Raw(String),
+    /// Fenced code inside a list or quote: the language after its fence, and the code.
+    Code(String, String),
 }
 
 /// Quotes in quotes deeper than this are shown as they're written.
@@ -87,7 +89,8 @@ fn read(lines: &[&str], from: usize, deep: usize) -> Vec<Part> {
             close(&mut out, &mut open);
             let n = lines[i + 1..].iter().position(|l| l.trim().starts_with(f)).unwrap_or(lines.len() - i - 1);
             let code = &lines[i + 1..i + 1 + n];
-            out.push(Part::Raw(code.iter().map(|l| l.get(indent..).filter(|_| l[..indent.min(l.len())].trim().is_empty()).unwrap_or(l.trim_start())).collect::<Vec<_>>().join("\n")));
+            let lang = t.trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or_default().to_string();
+            out.push(Part::Code(lang, code.iter().map(|l| l.get(indent..).filter(|_| l[..indent.min(l.len())].trim().is_empty()).unwrap_or(l.trim_start())).collect::<Vec<_>>().join("\n")));
             i += n + 1;
         } else if let Some((align, head)) = table(l, lines.get(i + 1)) {
             close(&mut out, &mut open);
@@ -326,7 +329,7 @@ mod tests {
         assert_eq!(parts("### Three\ntext"), [Part::Heading(3, plain("Three")), Part::Text(plain("text"))]);
         assert_eq!(parts("Title\n==="), [Part::Heading(1, plain("Title"))]);
         assert_eq!(parts("***"), [Part::Divider]);
-        assert_eq!(parts("- a\n  ```\n  x\n    y\n  ```")[1], Part::Raw("x\n  y".into()));
+        assert_eq!(parts("- a\n  ```lua title=\"a\"\n  x\n    y\n  ```")[1], Part::Code("lua".into(), "x\n  y".into()));
         assert_eq!(parts("<b>x</b>"), [Part::Raw("<b>x</b>".into())]);
         assert!(matches!(parts("---\na: 1\n---")[..], [Part::Raw(_)]));
         // Signs the editor doesn't model don't take the styles of the rest away.

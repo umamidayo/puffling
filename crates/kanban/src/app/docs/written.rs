@@ -140,6 +140,7 @@ fn part<'a>(app: &'a App, i: usize, p: &Part, typed: Typed<'_>) -> Element<'a, M
         }
         Part::Table { line, align, head, rows } => table(app, i, *line, align, head, rows, typed),
         Part::Divider => container(container(Space::new().height(3).width(Fill)).style(|t| crate::theme::fill(tok().line, 2.0)(t))).padding([9, 4]).into(),
+        Part::Code(lang, s) => container(crate::code::read_only(s, crate::code::lang_for(lang, s), usize::MAX)).padding([10, 12]).width(Fill).style(code_box).into(),
         Part::Raw(s) => container(text(s.clone()).font(MONO).size(ts(12.0)).color(SOFT)).padding([10, 12]).width(Fill).style(code_box).into(),
     }
 }
@@ -152,7 +153,7 @@ fn all<'a>(app: &'a App, i: usize, parts: &[Part], typed: Typed<'_>) -> Element<
 /// types in it; `typed` is that cell. A pencil shows a table's Markdown.
 pub fn view<'a>(app: &'a App, i: usize, md: &str, typed: Typed<'_>) -> Element<'a, Message> {
     let parts = parts(md);
-    let big = parts.iter().any(|p| matches!(p, Part::Table { .. } | Part::Raw(_)));
+    let big = parts.iter().any(|p| matches!(p, Part::Table { .. } | Part::Raw(_) | Part::Code(..)));
     let shown = all(app, i, &parts, typed);
     if !big {
         return mouse_area(shown).on_press(emsg(Msg::Raw(i))).into();

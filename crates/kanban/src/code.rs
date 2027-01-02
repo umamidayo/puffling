@@ -19,12 +19,18 @@ pub enum Lang {
     JavaScript,
     Sql,
     Yaml,
+    Lua,
+    Shader,
+    C,
+    Toml,
     Plain,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 10] =
-        [Lang::PowerShell, Lang::Bash, Lang::Git, Lang::Rust, Lang::Json, Lang::Python, Lang::JavaScript, Lang::Sql, Lang::Yaml, Lang::Plain];
+    pub const ALL: [Lang; 14] = [
+        Lang::PowerShell, Lang::Bash, Lang::Git, Lang::Rust, Lang::Json, Lang::Python, Lang::JavaScript, Lang::Sql, Lang::Yaml, Lang::Lua, Lang::Shader, Lang::C,
+        Lang::Toml, Lang::Plain,
+    ];
 
     /// The word written after the fence.
     pub fn tag(self) -> &'static str {
@@ -38,6 +44,10 @@ impl Lang {
             Lang::JavaScript => "javascript",
             Lang::Sql => "sql",
             Lang::Yaml => "yaml",
+            Lang::Lua => "lua",
+            Lang::Shader => "glsl",
+            Lang::C => "cpp",
+            Lang::Toml => "toml",
             Lang::Plain => "text",
         }
     }
@@ -54,6 +64,10 @@ impl Lang {
             "javascript" | "js" | "mjs" | "ts" | "jsx" | "tsx" | "typescript" => Lang::JavaScript,
             "sql" => Lang::Sql,
             "yaml" | "yml" => Lang::Yaml,
+            "lua" | "luau" => Lang::Lua,
+            "glsl" | "wgsl" | "hlsl" | "shader" | "gdshader" | "vert" | "frag" | "comp" => Lang::Shader,
+            "cpp" | "c" | "h" | "hpp" | "cc" | "c++" | "cs" | "csharp" | "c#" | "java" => Lang::C,
+            "toml" | "ini" | "cfg" => Lang::Toml,
             "text" | "txt" => Lang::Plain,
             _ => return None,
         })
@@ -72,6 +86,10 @@ impl fmt::Display for Lang {
             Lang::JavaScript => "JavaScript",
             Lang::Sql => "SQL",
             Lang::Yaml => "YAML",
+            Lang::Lua => "Lua",
+            Lang::Shader => "Shader",
+            Lang::C => "C, C++, C#",
+            Lang::Toml => "TOML",
             Lang::Plain => "Plain text",
         })
     }
@@ -142,6 +160,18 @@ pub fn detect(text: &str) -> Lang {
     }) {
         return Lang::PowerShell;
     }
+    if any(&|l| starts(l, &["#version ", "uniform ", "global uniform ", "@vertex", "@fragment", "@compute", "@group(", "var<", "void fragment()", "void vertex()"])) {
+        return Lang::Shader;
+    }
+    if any(&|l| l.starts_with("#include ") || starts(l, &["using ", "namespace "]) && l.ends_with([';', '{'])) {
+        return Lang::C;
+    }
+    if any(&|l| l.starts_with("local ") && (l.contains(" = ") || l.starts_with("local function "))) || any(&|l| l.contains("function") && l.ends_with(')')) && any(&|l| starts(l, &["end"])) {
+        return Lang::Lua;
+    }
+    if any(&|l| section(l).is_some()) && lines.iter().all(|l| l.starts_with('#') || section(l).is_some() || toml_key(l).is_some()) {
+        return Lang::Toml;
+    }
     if any(&|l| starts(l, &["fn ", "pub ", "impl ", "#["]) || l.contains("let mut ") || l.starts_with("use ") && l.contains("::")) {
         return Lang::Rust;
     }
@@ -183,6 +213,19 @@ fn yaml_key(line: &str) -> Option<Range<usize>> {
     (n > 0 && !rest[..n].contains([' ', '"', '\'', '#', '{', '[', ':'])).then_some(start..start + n)
 }
 
+/// Where a TOML line's `key` sits, if it has one.
+fn toml_key(line: &str) -> Option<Range<usize>> {
+    let start = line.len() - line.trim_start().len();
+    let key = line[start..].split_once('=')?.0.trim_end();
+    (!key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || "_-.\"".contains(c))).then_some(start..start + key.len())
+}
+
+/// Where a TOML line's `[section]` sits, if it is one.
+fn section(line: &str) -> Option<Range<usize>> {
+    let n = run(line, |c| c.is_alphanumeric() || "_-.[]".contains(c));
+    (line.starts_with('[') && line[..n].ends_with(']') && line[..n].contains(char::is_alphabetic) && (line[n..].trim().is_empty() || line[n..].trim_start().starts_with('#'))).then_some(0..n)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tok {
     Comment,
@@ -191,6 +234,8 @@ pub enum Tok {
     Keyword,
     Variable,
     Flag,
+    Type,
+    Call,
     Added,
     Removed,
 }
@@ -217,6 +262,8 @@ struct Rules {
     ignore_case: bool,
     vars: bool,
     flags: bool,
+    /// `Name` is a type and `name(` a call.
+    names: bool,
 }
 
 fn rules(lang: Lang) -> Rules {
@@ -256,6 +303,7 @@ fn rules(lang: Lang) -> Rules {
                 "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop",
                 "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
             ],
+            names: true,
             ..Rules::default()
         },
         Lang::Json => Rules { quotes: "\"", words: &["true", "false", "null"], ..Rules::default() },
@@ -267,6 +315,7 @@ fn rules(lang: Lang) -> Rules {
                 "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
                 "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "True", "False", "None", "self",
             ],
+            names: true,
             ..Rules::default()
         },
         Lang::JavaScript => Rules {
@@ -279,6 +328,7 @@ fn rules(lang: Lang) -> Rules {
                 "from", "function", "if", "import", "in", "instanceof", "interface", "let", "new", "null", "of", "return", "super", "switch", "this", "throw", "true", "try",
                 "type", "typeof", "undefined", "var", "while", "yield",
             ],
+            names: true,
             ..Rules::default()
         },
         Lang::Sql => Rules {
@@ -295,6 +345,53 @@ fn rules(lang: Lang) -> Rules {
             ..Rules::default()
         },
         Lang::Yaml => Rules { line: "#", line_at_word: true, quotes: "\"'", words: &["true", "false", "null"], ..Rules::default() },
+        Lang::Lua => Rules {
+            line: "--",
+            block: Some(("--[[", "]]")),
+            long: &[("[[", "]]"), ("`", "`")],
+            quotes: "\"'",
+            words: &[
+                "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for", "function", "goto", "if", "in", "local", "nil", "not", "or", "repeat",
+                "return", "self", "then", "true", "type", "until", "while",
+            ],
+            names: true,
+            ..Rules::default()
+        },
+        Lang::Shader => Rules {
+            line: "//",
+            block: Some(("/*", "*/")),
+            quotes: "\"",
+            words: &[
+                "attribute", "bool", "break", "case", "cbuffer", "const", "continue", "default", "discard", "do", "else", "false", "float", "float2", "float3", "float4",
+                "float4x4", "fn", "for", "global", "half", "highp", "if", "in", "inout", "int", "layout", "let", "loop", "lowp", "mat2", "mat3", "mat4", "mediump", "out",
+                "override", "precision", "return", "sampler", "sampler2D", "samplerCube", "static", "struct", "switch", "true", "uint", "uniform", "var", "varying", "vec2",
+                "vec3", "vec4", "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4", "void", "while", "array", "atomic", "f16", "f32", "i32", "u32", "mat3x3", "mat4x4",
+                "ptr", "texture_2d", "vec2f", "vec3f", "vec4f", "vec2u", "vec3u", "vec4u", "vec2i", "vec3i", "vec4i",
+            ],
+            names: true,
+            ..Rules::default()
+        },
+        Lang::C => Rules {
+            line: "//",
+            block: Some(("/*", "*/")),
+            quotes: "\"'",
+            words: &[
+                "abstract", "async", "auto", "await", "base", "bool", "break", "byte", "case", "catch", "char", "class", "const", "constexpr", "continue", "default", "delete",
+                "do", "double", "else", "enum", "explicit", "extends", "extern", "false", "final", "finally", "float", "for", "foreach", "friend", "get", "goto", "if",
+                "implements", "import", "in", "inline", "int", "interface", "internal", "is", "long", "namespace", "new", "noexcept", "null", "nullptr", "operator", "out",
+                "override", "package", "private", "protected", "public", "readonly", "ref", "return", "sealed", "set", "short", "signed", "sizeof", "static", "string", "struct",
+                "super", "switch", "template", "this", "throw", "true", "try", "typedef", "typename", "union", "unsigned", "using", "var", "virtual", "void", "volatile", "while",
+            ],
+            names: true,
+            ..Rules::default()
+        },
+        Lang::Toml => Rules {
+            line: "#",
+            long: &[("\"\"\"", "\"\"\""), ("'''", "'''")],
+            quotes: "\"'",
+            words: &["true", "false"],
+            ..Rules::default()
+        },
         Lang::Plain => Rules::default(),
     }
 }
@@ -354,6 +451,11 @@ pub fn tokenize(lang: Lang, carry: Carry, line: &str) -> (Vec<(Range<usize>, Tok
     {
         i = key.end;
         out.push((key, Tok::Variable));
+    } else if lang == Lang::Toml
+        && let Some((r, t)) = section(line).map(|r| (r, Tok::Keyword)).or_else(|| toml_key(line).map(|r| (r, Tok::Variable)))
+    {
+        i = r.end;
+        out.push((r, t));
     }
 
     let word_char = |c: char| c.is_alphanumeric() || c == '_';
@@ -385,10 +487,27 @@ pub fn tokenize(lang: Lang, carry: Carry, line: &str) -> (Vec<(Range<usize>, Tok
             i += open.len() + n;
             continue;
         }
+        // `'"'` is a letter, not the start of a string; `'a` alone is a lifetime.
+        if lang == Lang::Rust && c == '\'' {
+            let n = if rest[1..].starts_with('\\') { rest[2..].chars().next().map(|c| 2 + c.len_utf8()) } else { rest[1..].chars().next().map(|c| 1 + c.len_utf8()) };
+            let end = n.and_then(|n| rest[n..].find('\'').filter(|&e| e == 0 || rest[1..].starts_with("\\u{") || rest[1..].starts_with("\\x")).map(|e| n + e + 1));
+            if let Some(n) = end {
+                out.push((i..i + n, Tok::Str));
+            }
+            i += end.unwrap_or(1);
+            continue;
+        }
+        // `#include`, `#version`
+        if c == '#' && matches!(lang, Lang::C | Lang::Shader) && line[..i].trim().is_empty() {
+            let n = 1 + run(&rest[1..], word_char);
+            out.push((i..i + n, Tok::Keyword));
+            i += n;
+            continue;
+        }
         // `don't` in YAML isn't a string.
         if r.quotes.contains(c) && !(lang == Lang::Yaml && prev.is_some_and(char::is_alphanumeric)) {
-            // Single quotes take everything literally, except in Python and JavaScript.
-            let esc = (c == '"' || matches!(lang, Lang::Python | Lang::JavaScript)).then_some(escape);
+            // Single quotes take everything literally, except in these.
+            let esc = (c == '"' || matches!(lang, Lang::Python | Lang::JavaScript | Lang::Lua | Lang::C)).then_some(escape);
             let end = i + 1 + find_close(&rest[1..], &rest[..1], esc).unwrap_or(rest.len() - 1);
             let key = lang == Lang::Json && line[end..].trim_start().starts_with(':');
             out.push((i..end, if key { Tok::Variable } else { Tok::Str }));
@@ -431,6 +550,10 @@ pub fn tokenize(lang: Lang, carry: Carry, line: &str) -> (Vec<(Range<usize>, Tok
             let known = r.words.iter().any(|w| if r.ignore_case { w.eq_ignore_ascii_case(word) } else { *w == word });
             if known && prev != Some('.') || after_git || lang == Lang::PowerShell && is_command(word) {
                 out.push((i..i + n, Tok::Keyword));
+            } else if r.names && c.is_uppercase() {
+                out.push((i..i + n, Tok::Type));
+            } else if r.names && rest[n..].starts_with(['(', '!']) && !rest[n..].starts_with("!=") {
+                out.push((i..i + n, Tok::Call));
             }
             after_git = lang == Lang::Git && word == "git";
             i += n;
@@ -483,7 +606,8 @@ fn color(t: Tok) -> iced::Color {
         Tok::Number => resolve("orange"),
         Tok::Keyword => resolve("violet"),
         Tok::Variable => resolve("blue"),
-        Tok::Flag => resolve("cyan"),
+        Tok::Flag | Tok::Type => resolve("cyan"),
+        Tok::Call => resolve("yellow"),
         Tok::Removed => resolve("red"),
     }
 }
@@ -555,6 +679,20 @@ pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     crate::widgets::scroll::scroll(scrollable(container(content).padding(Padding::ZERO.bottom(14))).direction(scrollable::Direction::Horizontal(Default::default())).width(Fill))
 }
 
+/// One line, coloured, without its line break; and what it leaves open.
+pub fn colored<'a>(lang: Lang, carry: Carry, line: &str) -> (Vec<text::Span<'a, ()>>, Carry) {
+    let (tokens, next) = tokenize(lang, carry, line);
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for (r, t) in tokens {
+        spans.push(span(line[at..r.start].to_string()));
+        at = r.end;
+        spans.push(span(line[r].to_string()).color(color(t)));
+    }
+    spans.push(span(line[at..].to_string()));
+    (spans, next)
+}
+
 /// The first `max_lines` lines, numbered and coloured.
 pub fn read_only<'a, M: Clone + 'a>(code: &str, lang: Lang, max_lines: usize) -> Element<'a, M> {
     let mut spans: Vec<text::Span<'a, ()>> = Vec::new();
@@ -563,15 +701,9 @@ pub fn read_only<'a, M: Clone + 'a>(code: &str, lang: Lang, max_lines: usize) ->
         if n > 0 {
             spans.push(span("\n"));
         }
-        let (tokens, next) = tokenize(lang, carry, line);
+        let (line, next) = colored(lang, carry, line);
         carry = next;
-        let mut at = 0;
-        for (r, t) in tokens {
-            spans.push(span(line[at..r.start].to_string()));
-            at = r.end;
-            spans.push(span(line[r].to_string()).color(color(t)));
-        }
-        spans.push(span(line[at..].to_string()));
+        spans.extend(line);
     }
     let body = rich_text(spans).font(MONO).size(ts(SIZE)).color(tok().text).wrapping(text::Wrapping::None);
     // The numbers stay put while the code scrolls sideways.
@@ -613,6 +745,12 @@ mod tests {
             ("const a = () => 1;", Lang::JavaScript),
             ("SELECT * FROM cards WHERE id = 1", Lang::Sql),
             ("name: build\non:\n  - push", Lang::Yaml),
+            ("local x = 1\nprint(x)", Lang::Lua),
+            ("self.on_hit = function(other)\n  other:hurt()\nend", Lang::Lua),
+            ("uniform float cell = 1.0;\nvoid fragment() {}", Lang::Shader),
+            ("@vertex\nfn main() -> f32 { return 1.0; }", Lang::Shader),
+            ("#include <vector>\nint main() {}", Lang::C),
+            ("[package]\nname = \"x\"", Lang::Toml),
             ("Dear team,\nplease read this.\n", Lang::Plain),
             ("Note: call Sam\nthen go home", Lang::Plain),
             ("", Lang::Plain),
@@ -624,8 +762,8 @@ mod tests {
     fn tags_and_aliases() {
         for l in Lang::ALL { assert_eq!(Lang::from_tag(l.tag()), Some(l)); }
         assert_eq!(Lang::from_tag("PS1"), Some(Lang::PowerShell));
-        assert_eq!(Lang::from_tag("toml"), None);
-        assert_eq!(lang_for("toml", "git status"), Lang::Plain, "an unknown tag isn't guessed over");
+        assert_eq!(Lang::from_tag("cobol"), None);
+        assert_eq!(lang_for("cobol", "git status"), Lang::Plain, "an unknown tag isn't guessed over");
         assert_eq!(lang_for("", "git status"), Lang::Git);
     }
 
@@ -649,6 +787,13 @@ mod tests {
         assert_eq!(toks(Lang::Git, "+added"), vec![("+added", Tok::Added)]);
         assert_eq!(toks(Lang::Sql, "select 1 -- x"), vec![("select", Tok::Keyword), ("1", Tok::Number), ("-- x", Tok::Comment)]);
         assert_eq!(toks(Lang::Bash, "echo \"$HOME\" --all"), vec![("echo", Tok::Keyword), ("\"$HOME\"", Tok::Str), ("--all", Tok::Flag)]);
+        assert_eq!(toks(Lang::Rust, "x == '\"' && '\\'' // y"), vec![("'\"'", Tok::Str), ("'\\''", Tok::Str), ("// y", Tok::Comment)]);
+        assert_eq!(toks(Lang::Rust, "Vec::from(a!=b, vec![1])"), vec![("Vec", Tok::Type), ("from", Tok::Call), ("vec", Tok::Call), ("1", Tok::Number)]);
+        assert_eq!(toks(Lang::Lua, "local a = Color.red:mix('x\\'') -- hi"), vec![("local", Tok::Keyword), ("Color", Tok::Type), ("mix", Tok::Call), ("'x\\''", Tok::Str), ("-- hi", Tok::Comment)]);
+        assert_eq!(toks(Lang::Shader, "uniform vec3 a = mix(b);"), vec![("uniform", Tok::Keyword), ("vec3", Tok::Keyword), ("mix", Tok::Call)]);
+        assert_eq!(toks(Lang::C, "#include \"a.h\""), vec![("#include", Tok::Keyword), ("\"a.h\"", Tok::Str)]);
+        assert_eq!(toks(Lang::Toml, "[a.b] # x"), vec![("[a.b]", Tok::Keyword), ("# x", Tok::Comment)]);
+        assert_eq!(toks(Lang::Toml, "my-key = 'v'"), vec![("my-key", Tok::Variable), ("'v'", Tok::Str)]);
         assert!(toks(Lang::Plain, "if 1 # x").is_empty());
     }
 
