@@ -4,8 +4,8 @@ use crate::ops::Op;
 use crate::storage::{StorageError, atomic_write};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 fn none<T>() -> Option<T> {
     None
@@ -22,6 +22,9 @@ pub struct ActivityEntry<O = Op> {
     /// The person's id, on a shared board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub who: Option<String>,
+    /// What the AI app that did it calls itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<String>,
     /// Which process wrote it (`Store::write_id`).
     pub write_id: String,
     pub text: String,
@@ -70,7 +73,61 @@ pub fn read(path: &Path) -> Result<Vec<ActivityEntry>, StorageError> {
     read_as(path)
 }
 
-/// Drop entries that are both older than 90 days and outside the newest 5,000. Returns how many were dropped.
+/// A log that was read, to go on from there: a busy one is asked for after every change.
+#[derive(Default)]
+pub struct Followed {
+    path: PathBuf,
+    /// How far it was read, and the bytes just before that: a log that was trimmed differs there.
+    at: u64,
+    last: Vec<u8>,
+    entries: Vec<ActivityEntry>,
+}
+
+impl Followed {
+    /// Like [`read`], of only what was added since the last time.
+    pub fn read(&mut self, path: &Path) -> Result<Vec<ActivityEntry>, StorageError> {
+        let mut file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let from = self.at - self.last.len() as u64;
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(from))?;
+        if self.path == path {
+            file.read_to_end(&mut bytes)?;
+        }
+        if self.path != path || !bytes.starts_with(&self.last) {
+            *self = Followed { path: path.into(), ..Default::default() };
+            bytes.clear();
+            file.seek(SeekFrom::Start(0))?;
+            file.read_to_end(&mut bytes)?;
+        }
+        let new = &bytes[self.last.len()..];
+        // A line without its end may still be being written.
+        let whole = new.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+        self.entries.extend(new[..whole].split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()));
+        self.at += whole as u64;
+        let read = self.last.len() + whole;
+        self.last = bytes[read.saturating_sub(256)..read].to_vec();
+        // The last line may lack its end for good, after an edit by hand.
+        let rest = serde_json::from_slice(&bytes[read..]).ok();
+        Ok(self.entries.iter().cloned().chain(rest).collect())
+    }
+}
+
+/// A line of the log with only what a page edit changed, if it still has the whole page.
+fn shorter(line: &str) -> Option<String> {
+    if !line.contains("\"write_doc\"") {
+        return None;
+    }
+    let mut e: ActivityEntry = serde_json::from_str(line).ok()?;
+    let (op, back) = crate::ops::lines::compact(&e.op, e.inverse.as_ref())?;
+    (e.op, e.inverse) = (op, Some(back));
+    serde_json::to_string(&e).ok()
+}
+
+/// Shortens page edits from before only their lines were kept, and drops entries that are both older than 90 days and outside the newest 5,000. Returns how many were dropped.
 pub fn trim(path: &Path, now: Timestamp) -> Result<usize, StorageError> {
     #[derive(Deserialize)]
     struct At {
@@ -91,7 +148,9 @@ pub fn trim(path: &Path, now: Timestamp) -> Result<usize, StorageError> {
         .map(|(_, l)| *l)
         .collect();
     let removed = lines.len() - kept.len();
-    if removed > 0 {
+    let mut shortened = false;
+    let kept: Vec<std::borrow::Cow<str>> = kept.into_iter().map(|l| shorter(l).map_or(l.into(), |s| { shortened = true; s.into() })).collect();
+    if removed > 0 || shortened {
         let mut out = kept.join("\n");
         out.push('\n');
         atomic_write(path, out.as_bytes())?;
@@ -109,7 +168,7 @@ mod tests {
     fn entry_at(id: &str, at: jiff::Timestamp) -> ActivityEntry {
         ActivityEntry {
             id: id.into(), at, by: Author::User, who: None, write_id: "w".into(), text: "t".into(), card_id: None,
-            kind: "remove_card".into(), op: Op::RemoveCard { card_id: "a".into() }, inverse: None, undoes: None,
+            kind: "remove_card".into(), op: Op::RemoveCard { card_id: "a".into() }, inverse: None, undoes: None, ai: None,
         }
     }
     #[test]
@@ -169,5 +228,62 @@ mod tests {
         }
         assert_eq!(trim(&q, now).unwrap(), 0);
         assert_eq!(read(&q).unwrap().len(), 6000);
+    }
+
+    fn page(n: usize, old: &str, new: &str) -> ActivityEntry {
+        let write = |t: &str| Op::WriteDoc { title: "P".into(), text: Some(t.into()) };
+        ActivityEntry {
+            id: format!("e{n}"), at: jiff::Timestamp::now(), by: Author::User, who: None, ai: None, write_id: "w".into(), text: "Edited doc P".into(),
+            card_id: None, kind: "write_doc".into(), op: write(new), inverse: Some(write(old)), undoes: None,
+        }
+    }
+
+    #[test]
+    fn old_page_edits_are_shortened() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("activity.jsonl");
+        let old: String = (0..300).map(|i| format!("row {i}\n")).collect();
+        let new = old.replace("row 9\n", "row nine\n");
+        append(&path, &page(0, &old, &new)).unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        trim(&path, jiff::Timestamp::now()).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() * 10 < before);
+        let e = read(&path).unwrap().remove(0);
+        let (Op::PatchDoc { lines, .. }, Some(Op::PatchDoc { lines: back, .. })) = (&e.op, &e.inverse) else { panic!("{e:?}") };
+        assert_eq!(crate::ops::lines::patched(&old, lines), Some(new.clone()));
+        assert_eq!(crate::ops::lines::patched(&new, back), Some(old));
+    }
+
+    #[test]
+    fn a_followed_log_says_what_a_whole_read_says() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("activity.jsonl");
+        let mut f = Followed::default();
+        let same = |f: &mut Followed| {
+            let ids = |l: Vec<ActivityEntry>| l.into_iter().map(|e| e.id).collect::<Vec<_>>();
+            let (a, b) = (ids(f.read(&path).unwrap()), ids(read(&path).unwrap()));
+            assert_eq!(a, b);
+            a.len()
+        };
+        assert_eq!(same(&mut f), 0);
+        for n in 0..5 {
+            append(&path, &page(n, "a\n", "b\n")).unwrap();
+            assert_eq!(same(&mut f), n + 1);
+        }
+        assert_eq!(same(&mut f), 5, "nothing new");
+        // A line that's only half there, then finished.
+        let whole = std::fs::read(&path).unwrap();
+        let line = serde_json::to_string(&page(9, "a\n", "b\n")).unwrap();
+        std::fs::write(&path, [&whole[..], &line.as_bytes()[..40]].concat()).unwrap();
+        assert_eq!(same(&mut f), 5);
+        std::fs::write(&path, [&whole[..], line.as_bytes()].concat()).unwrap();
+        assert_eq!(same(&mut f), 6);
+        // Rewritten, shorter and longer.
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        assert_eq!(same(&mut f), 1);
+        std::fs::write(&path, whole).unwrap();
+        assert_eq!(same(&mut f), 5);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(same(&mut f), 0);
     }
 }

@@ -2,6 +2,7 @@
 mod cards;
 mod settings;
 pub mod docs;
+pub mod lines;
 pub mod files;
 
 use crate::shelf::{Folder, Shelf};
@@ -126,12 +127,32 @@ pub enum Op {
     SetBoardIcon { icon: Option<String> },
     SetBoardColor { color: Option<String> },
     WriteDoc { title: String, text: Option<String> },
+    /// Changes some lines of a page. Only in the log of a board on this computer, in place of a `WriteDoc`.
+    PatchDoc { title: String, lines: Vec<lines::Lines> },
     RenameDoc { from: String, to: String },
     /// A file added to a shared board; `hash` is its content's SHA-256.
     AddFile { name: String, size: u64, hash: String },
     RemoveFile { name: String },
     RestoreFile { name: String },
     Batch { ops: Vec<Op> },
+}
+
+impl Op {
+    /// The page this writes, if that's all it does.
+    pub fn page(&self) -> Option<&str> {
+        match self {
+            Op::WriteDoc { title, .. } | Op::PatchDoc { title, .. } => Some(title),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_patch(&self) -> bool {
+        match self {
+            Op::PatchDoc { .. } => true,
+            Op::Batch { ops } => ops.iter().any(Op::has_patch),
+            _ => false,
+        }
+    }
 }
 
 /// Whether the fields `op` set still hold the values it set. Undoing an op whose fields were changed
@@ -152,6 +173,7 @@ pub fn still_current(ctx: &BoardCtx, op: &Op) -> bool {
             .is_none_or(|e| name.as_ref().is_none_or(|v| *v == e.name) && color.as_ref().is_none_or(|v| *v == e.color) && icon.as_ref().is_none_or(|v| *v == e.icon)),
         Op::SetLayout { layout } => ctx.board.layout == *layout,
         Op::SetSettings { settings } => ctx.board.settings == *settings,
+        Op::PatchDoc { title, lines } => docs::read_doc(&ctx.docs_dir, title).is_ok_and(|t| lines::patched(&t, &lines::reversed(lines)).is_some()),
         Op::Batch { ops } => ops.iter().all(|o| still_current(ctx, o)),
         _ => true,
     }
@@ -242,6 +264,7 @@ fn apply_inner(ctx: &mut BoardCtx, shelf: &mut dyn Shelf, op: &Op, stamp: &Stamp
             let old = std::mem::replace(&mut ctx.board.color, color.clone());
             Ok(Some(Op::SetBoardColor { color: old }))
         }
+        PatchDoc { title, lines } => lines::patch_doc(shelf, title, lines),
         WriteDoc { title, text } => docs::write_doc(shelf, title, text.as_deref()),
         RenameDoc { from, to } => docs::rename_doc(ctx, shelf, from, to),
         AddFile { name, .. } => files::add_file(shelf, name),

@@ -97,7 +97,7 @@ fn split_spans(spans: &[Span], at: usize) -> (Vec<Span>, Vec<Span>) {
 }
 
 /// The part of `new` that `old` didn't have.
-fn changed(old: &str, new: &str) -> Range<usize> {
+pub fn changed(old: &str, new: &str) -> Range<usize> {
     let from: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
     let tail: usize = old[from..].chars().rev().zip(new[from..].chars().rev()).take_while(|(a, b)| a == b).map(|c| c.0.len_utf8()).sum();
     from..new.len() - tail

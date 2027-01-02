@@ -109,7 +109,7 @@ impl<S: Shelf> Referee<S> {
         let ops: Vec<_> = [Some(&fitted.op), inverse.as_ref()].into_iter().flatten().collect();
         let names = self.space.named(&ops, &fitted.names);
         let entry = ActivityEntry {
-            id: change.id, at: stamp.now, by: change.by, who: Some(who.into()), write_id: String::new(),
+            id: change.id, at: stamp.now, by: change.by, ai: None, who: Some(who.into()), write_id: String::new(),
             text, card_id, kind, op: fitted.op, inverse, undoes: change.undoes,
         };
         let numbered = Box::new(Numbered { seq: self.seq, entry, names });

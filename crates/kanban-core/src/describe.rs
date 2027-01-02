@@ -95,6 +95,7 @@ pub fn describe_on(op: &Op, before: &BoardCtx, shelf: &dyn Shelf) -> (String, Op
         RenameBoard { name } => (format!("Renamed board to {name}"), None),
         SetBoardIcon { .. } => ("Changed board icon".into(), None),
         SetBoardColor { .. } => ("Changed board color".into(), None),
+        PatchDoc { title, .. } => (format!("Edited doc {title}"), None),
         WriteDoc { title, text: None } => (format!("Deleted doc {title}"), None),
         WriteDoc { title, text: Some(_) } => {
             (format!("{} doc {title}", if shelf.has_page(title) { "Edited" } else { "Created" }), None)
@@ -103,6 +104,7 @@ pub fn describe_on(op: &Op, before: &BoardCtx, shelf: &dyn Shelf) -> (String, Op
         AddFile { name, .. } => (format!("Added file {name}"), None),
         RemoveFile { name } => (format!("Removed file {name}"), None),
         RestoreFile { name } => (format!("Restored file {name}"), None),
+        Batch { ops } if !ops.is_empty() && ops.iter().all(|o| matches!(o, ArchiveCard { .. })) => (format!("Archived {} card{}", ops.len(), if ops.len() == 1 { "" } else { "s" }), None),
         Batch { ops } => (format!("{} changes", ops.len()), None),
     }
 }

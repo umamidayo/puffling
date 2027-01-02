@@ -274,7 +274,7 @@ impl App {
             }
             self.alerts.notes.push(Note {
                 tag: format!("claude-{board}"),
-                title: format!("AI: {}", newest.text),
+                title: format!("{}: {}", self.signed(newest).words(), newest.text),
                 body,
                 target: Some(Target { board: board.into(), card: None }),
                 quietly: running.is_some(),

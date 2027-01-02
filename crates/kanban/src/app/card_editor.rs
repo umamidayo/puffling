@@ -1,5 +1,6 @@
 //! The card window: a sheet made for reading, where each piece is changed on its own and saved at once.
 use super::details::{self, Detail, diff, pencil};
+use super::docs::editor::Goal;
 use super::docs::spans::{byte_range, offset_of, position_of};
 use super::{App, Message, Modal};
 use crate::code;
@@ -9,7 +10,7 @@ use crate::widgets::controls::{dot, heading, hint, round_in, small, tick_row, we
 use crate::widgets::live::{glyph, live};
 use crate::widgets::scroll::scroll;
 use iced::widget::text_editor::{self, Action, Binding, Content, Cursor, Edit, Motion};
-use iced::widget::{Space, button, column, container, rich_text, row, scrollable, span, text, tooltip::Position};
+use iced::widget::{Space, button, column, container, row, scrollable, text, tooltip::Position};
 use iced::{Alignment, Element, Fill, Padding, Point, Task};
 use kanban_core::markdown::{self, Kind};
 use kanban_core::model::{Author, Board, Card, ChecklistItem, Comment, Entry, PALETTE};
@@ -75,6 +76,8 @@ pub struct Typing {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// A link in the card's text was clicked.
+    Go(Goal),
     Start(Piece),
     /// Tab, and Shift+Tab (`true`) for back.
     Step(bool),
@@ -476,6 +479,8 @@ impl App {
                     }
                 }
             }
+            Msg::Go(Goal::Page(p)) => return self.update(Message::Detail(details::Pick::Open(p))),
+            Msg::Go(goal) => return self.update(Message::Docs(super::docs::Msg::Go(goal))),
             Msg::CopyCode(t) => return iced::clipboard::write(t),
             Msg::ShowCode(id, n) => {
                 if !s.open_code.remove(&(id.clone(), n)) {
@@ -652,16 +657,72 @@ fn inline_code(s: &str) -> Vec<(&str, bool)> {
     out
 }
 
-fn comment_view<'a>(s: &State, id: &str, comment: &str) -> Element<'a, Message> {
+/// Where a card's words lead to: pages in `[[ ]]`, web addresses, and commits and branches of the project.
+fn leads(app: &App, s: &str) -> Vec<(std::ops::Range<usize>, Goal)> {
+    let mut out: Vec<(std::ops::Range<usize>, Goal)> = Vec::new();
+    let mut from = 0;
+    while let Some(a) = s[from..].find("[[").map(|n| n + from) {
+        let Some(b) = s[a..].find("]]").map(|n| n + a) else { break };
+        let title = s[a + 2..b].trim();
+        if !title.is_empty() && !title.contains(['\n', '[']) {
+            out.push((a..b + 2, Goal::Page(title.into())));
+        }
+        from = b + 2;
+    }
+    for w in s.split(|c: char| c.is_whitespace() || "`\"'<>|".contains(c)) {
+        let w = w.trim_matches(|c: char| ",;:!?()[]{}*…".contains(c)).trim_end_matches('.');
+        let at = w.as_ptr() as usize - s.as_ptr() as usize;
+        let at = at..at + w.len();
+        if w.is_empty() || out.iter().any(|(r, _)| r.start < at.end && at.start < r.end) {
+            continue;
+        }
+        let goal = if kanban_core::model::is_web(w) {
+            Goal::Web(w.into())
+        } else if app.project().is_none() {
+            continue;
+        } else if crate::git::is_hash(w) && w.contains(|c: char| c.is_ascii_alphabetic()) {
+            Goal::Commit(w.into())
+        } else if let Some(b) = app.branch_named(w).filter(|_| w.contains(['/', '-', '_'])) {
+            // A branch called `main` is also just a word.
+            Goal::Branch(b)
+        } else {
+            continue;
+        };
+        out.push((at, goal));
+    }
+    out.sort_by_key(|(r, _)| r.start);
+    out
+}
+
+/// Text of a card, with `code` and its links.
+fn card_words<'a>(app: &'a App, s: &str, size: f32, color: Option<iced::Color>, struck: bool) -> Element<'a, Message> {
+    let body = iced::Font::with_name("Segoe UI");
+    let mut out = Vec::new();
+    for (t, code) in inline_code(s) {
+        if code {
+            let to = crate::linked::names(t).then(|| Goal::Code(t.into())).filter(|_| app.project().is_some());
+            out.push((t.to_string(), MONO, Some(resolve(if to.is_some() { "blue" } else { "orange" })), to));
+            continue;
+        }
+        let mut done = 0;
+        for (at, goal) in leads(app, t) {
+            out.push((t[done..at.start].to_string(), body, color, None));
+            let words = if matches!(goal, Goal::Page(_)) { t[at.clone()].trim_matches(['[', ']']) } else { &t[at.clone()] };
+            out.push((words.to_string(), body, Some(resolve("blue")), Some(goal)));
+            done = at.end;
+        }
+        out.push((t[done..].to_string(), body, color, None));
+    }
+    out.retain(|p| !p.0.is_empty());
+    super::docs::written::linked(app, out, size, body, struck, |g| card_msg(Msg::Go(g)))
+}
+
+fn comment_view<'a>(app: &'a App, s: &State, id: &str, comment: &str) -> Element<'a, Message> {
     let mut col = column![].spacing(6);
     for (n, p) in parts(comment).into_iter().enumerate() {
         col = col.push(match p {
             Part::Prose(t) => {
-                let spans: Vec<text::Span<'a, ()>> = inline_code(&t)
-                    .into_iter()
-                    .map(|(t, code)| if code { span(t.to_string()).font(MONO).color(resolve("orange")) } else { span(t.to_string()) })
-                    .collect();
-                Element::from(rich_text(spans).size(ts(13.0)))
+                card_words(app, &t, 13.0, None, false)
             }
             Part::Code { lang, file, text: code } => {
                 let lang = code::lang_for(&lang, &code);
@@ -820,7 +881,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     let description: Element<'a, Message> = match typing(Piece::Description) {
         Some(t) => typing_box(app, t, "Notes, links, steps…", 14.0),
         None if card.description.trim().is_empty() => quiet("Add a description", Piece::Description, lit(Piece::Description)),
-        None => piece(text(card.description.trim_end()).size(ts(14.0)).line_height(1.45), Piece::Description, lit(Piece::Description)),
+        None => piece(card_words(app, card.description.trim_end(), 14.0, None, false), Piece::Description, lit(Piece::Description)),
     };
 
     let (done, all) = (card.checklist.iter().filter(|c| c.done).count(), card.checklist.len());
@@ -834,8 +895,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
         let line: Element<'a, Message> = match typing(Piece::Item(i)) {
             Some(t) => typing_box(app, t, "Empty removes it", 13.0),
             None => {
-                let words: text::Span<'a, ()> = span(item.text.as_str()).strikethrough(item.done);
-                let words = rich_text([words]).size(ts(13.0)).color(if item.done { SOFT } else { tok().text });
+                let words = card_words(app, &item.text, 13.0, item.done.then_some(SOFT), item.done);
                 let lit = lit(Piece::Item(i));
                 let words = live(container(words).padding([ts(5.0), ts(7.0)]), move |p, l| {
                     p.fill(p.bounds, ts(8.0), alpha(tok().text, 0.07 * l.hover));
@@ -855,7 +915,7 @@ pub fn view<'a>(app: &'a App, s: &'a State, b: &'a Board) -> Element<'a, Message
     let mut comments = column![(!card.comments.is_empty()).then(|| container(heading("Comments")).padding(inset))].spacing(8);
     for c in &card.comments {
         let who = app.who(c.author, c.who.as_deref());
-        let words = column![text(format!("{}, {}", who.words(), ago(c.at))).size(ts(11.0)).color(SOFT), comment_view(s, &c.id, &c.text)].spacing(2);
+        let words = column![text(format!("{}, {}", who.words(), ago(c.at))).size(ts(11.0)).color(SOFT), comment_view(app, s, &c.id, &c.text)].spacing(2);
         let bubble = container(words).padding([ts(7.0), ts(12.0)]).style(|_| container::Style {
             background: Some(mix(tok().dialog, tok().strip, 0.6).into()),
             border: iced::border::rounded(iced::border::radius(15).top_left(5)),
@@ -1338,6 +1398,19 @@ mod tests {
         insert(&mut app, "ls");
         send(&mut app, Msg::Post);
         assert_eq!(app.card(&id).unwrap().comments[0].text, "see\n```\nls\n```");
+    }
+
+    #[test]
+    fn card_text_links_to_pages_commits_and_branches() {
+        let (_d, mut app) = crate::app::tests::test_app();
+        let of = |app: &App, s: &str| leads(app, s).into_iter().map(|(r, g)| (s[r].to_string(), g)).collect::<Vec<_>>();
+        let s = "See [[Work log]] and https://a.b/c, fixed in 1a2b3c4. Not 1234567 or décor.";
+        assert_eq!(of(&app, s), [("[[Work log]]".into(), Goal::Page("Work log".into())), ("https://a.b/c".into(), Goal::Web("https://a.b/c".into()))], "no project, no commits");
+        let id = app.current.clone().unwrap();
+        app.prefs.projects.insert(id, std::env::temp_dir());
+        assert_eq!(of(&app, s)[2], ("1a2b3c4".into(), Goal::Commit("1a2b3c4".into())));
+        assert_eq!(of(&app, s).len(), 3);
+        assert!(of(&app, "[[ ]] [[a").is_empty());
     }
 
     #[test]

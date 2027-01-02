@@ -7,7 +7,7 @@ pub mod pages;
 pub mod spans;
 pub mod toolbar;
 pub mod video;
-mod written;
+pub mod written;
 
 use super::anim::Glide;
 use super::menus::{MenuId, Target};
@@ -72,8 +72,20 @@ pub struct State {
     pub folded: bool,
     /// The groups whose pages are folded away.
     pub shut: std::collections::HashSet<String>,
+    /// How the longer tables are looked through. Nothing of it is saved.
+    pub tables: HashMap<TableKey, TableLook>,
     /// The light in the list on its way to the open page, in rows. `None`: no page is open.
     pub lit: Option<Glide>,
+}
+
+/// Which table: its page and heads, its block, and its line in that.
+pub type TableKey = (String, usize, usize);
+
+#[derive(Debug, Clone, Default)]
+pub struct TableLook {
+    pub find: String,
+    /// By which column, and whether the last comes first.
+    pub sort: Option<(usize, bool)>,
 }
 
 impl State {
@@ -178,8 +190,13 @@ pub enum Msg {
     Fetched { title: String, dir: PathBuf, url: String, result: Result<String, String> },
     /// Opens a web address in the browser.
     OpenLink(String),
+    /// Selects a page's file in Explorer.
+    Show(String),
     /// A link in a page was clicked.
     Go(editor::Goal),
+    /// Shows only the rows of a table with these words, or sorts it by a column: up, down, and as written.
+    TableFind(TableKey, String),
+    TableSort(TableKey, usize),
     /// Asks which card or page block `i` should link to.
     AskMention(usize),
     /// Moves an attachment to the Recycle Bin (the toast can undo it).
@@ -731,6 +748,27 @@ impl App {
                 let title = if self.page_named(&p).is_none() { p.split('#').next().unwrap_or_default().to_string() } else { p };
                 return self.docs_msg(Msg::Open(title));
             }
+            Msg::Show(title) => {
+                // What was typed just now belongs in the file too.
+                if self.docs.open.as_ref().is_some_and(|e| e.title == title) && !self.settle_doc() {
+                    return Task::none();
+                }
+                let Some(dir) = self.ctx.as_ref().map(|c| c.docs_dir.clone()) else { return Task::none() };
+                // Explorer takes only whole paths with Windows' slashes.
+                let at = std::path::absolute(kanban_core::ops::docs::doc_path(&dir, &title)).map_err(|e| e.to_string());
+                if let Err(e) = at.and_then(|p| linked::show(&p)) {
+                    self.error(e);
+                }
+            }
+            Msg::TableFind(key, words) => self.docs.tables.entry(key).or_default().find = words,
+            Msg::TableSort(key, col) => {
+                let sort = &mut self.docs.tables.entry(key).or_default().sort;
+                *sort = match *sort {
+                    Some((c, false)) if c == col => Some((col, true)),
+                    Some((c, true)) if c == col => None,
+                    _ => Some((col, false)),
+                };
+            }
             Msg::Go(editor::Goal::File(link)) => self.open_linked(&link),
             Msg::Go(editor::Goal::Branch(b)) => return self.update(Message::Branches(super::branches::Msg::Look(crate::git::What::Branch(b)))),
             Msg::Go(editor::Goal::Commit(c)) => return self.update(Message::Branches(super::branches::Msg::Look(crate::git::What::Commit(c)))),
@@ -894,7 +932,7 @@ impl App {
                 let found = if redo { self.store.last_redoable(&board, Author::User, None) } else { self.store.last_undoable(&board, Author::User, None) };
                 // Only this page's own saves: a card move or another page is the board's Ctrl+Z.
                 match found {
-                    Ok(Some(e)) if matches!(&e.op, Op::WriteDoc { title: t, .. } if *t == title) => self.undo_entry(board, e.id),
+                    Ok(Some(e)) if e.op.page() == Some(&title) => self.undo_entry(board, e.id),
                     Ok(_) => self.error(if redo { "Nothing to redo on this page" } else { "Nothing to undo on this page" }),
                     Err(e) => self.error(e),
                 }

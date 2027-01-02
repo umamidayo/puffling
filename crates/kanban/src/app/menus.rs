@@ -230,13 +230,27 @@ impl App {
             delete.press = None;
             delete.label = "Delete (move its cards first)".into();
         }
-        vec![
+        let board = self.ctx.as_ref().map(|c| &c.board).filter(|b| !self.shows_cloud() && b.columns.len() > 1 && b.columns.last().is_some_and(|c| c.id == id));
+        let tidy = board.map(|b| {
+            let now = self.prefs.tidy.get(&b.id).copied();
+            let at = now.map_or(0, |d| super::TIDY.iter().position(|t| *t == d).map_or(1, |n| n + 1));
+            let to = |n: usize| Some(stay(Message::Tidy(b.id.clone(), n.checked_sub(1).map(|n| super::TIDY[n]))));
+            let mut s = Strip::new("Archive old", Badge::new("archive", resolve("green")), None);
+            s.note = "If untouched".into();
+            s.steps = Some(((at > 0).then(|| to(at - 1)).flatten(), now.map_or("Off".into(), |d| format!("{d} d")), (at < super::TIDY.len()).then(|| to(at + 1)).flatten()));
+            s
+        });
+        let mut all = vec![
             item("Rename", "pencil", Message::StartEdit(Editing::ColumnName { column_id: id.clone(), value: col.name.clone() })),
             Strip::new("Color and icon", Badge::new("palette", resolve(&col.color)), pick(Message::OpenPicker(super::PickTarget::Column(id.clone())))),
             limit,
             archive,
             delete,
-        ]
+        ];
+        if let Some(s) = tidy {
+            all.insert(3, s);
+        }
+        all
     }
 
     fn board_strips(&self, id: &str) -> Vec<Strip<Message>> {
@@ -334,6 +348,7 @@ impl App {
             item("New page", "plus", Message::Docs(docs::Msg::New)),
             item("Rename", "pencil", Message::Docs(docs::Msg::StartRename(title.into()))),
             item("Put in a group", "folder-input", Message::Docs(docs::Msg::Group(title.into()))),
+            item("Show in Explorer", "folder-open", Message::Docs(docs::Msg::Show(title.into()))),
             item("Delete", "trash-2", Message::Docs(docs::Msg::AskDelete(title.into()))).danger(),
         ];
         if self.docs.open.as_ref().is_none_or(|e| e.title != title) {

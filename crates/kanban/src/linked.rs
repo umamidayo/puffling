@@ -159,6 +159,14 @@ pub fn open(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Selects a file in its folder in Explorer.
+pub fn show(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("There's nothing at {}", path.display()));
+    }
+    if cfg!(test) { Ok(()) } else { start("explorer.exe", &format!("/select,\"{}\"", path.display())) }
+}
+
 /// A program of Windows itself. Paths can't hold a quote, so one in quotes is one argument.
 fn start(program: &str, args: &str) -> Result<(), String> {
     let windows = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);

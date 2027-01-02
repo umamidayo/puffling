@@ -27,6 +27,8 @@ pub enum StoreError {
     NotUndoable(String),
     #[error("can't undo “{0}”: it was changed again since")]
     ChangedSince(String),
+    #[error("“{0}” was changed since you read it. Read the page again, then make your change to what it says now")]
+    PageChanged(String),
     #[error("recycle bin: {0}")]
     Trash(String),
     /// A change to a shared board that can't be made.
@@ -71,6 +73,10 @@ pub struct Store {
     dir: PathBuf,
     by: Author,
     write_id: String,
+    /// What the connected AI app calls itself.
+    ai: Arc<std::sync::OnceLock<String>>,
+    /// The log that was asked for last.
+    log: Arc<std::sync::Mutex<activity::Followed>>,
     /// Only for a folder with shared boards.
     pub(crate) cloud: Option<Arc<Cloud>>,
 }
@@ -90,7 +96,7 @@ impl Store {
     pub fn open_cloud(data_dir: PathBuf, by: Author, aside: PathBuf) -> Result<Store, StoreError> {
         std::fs::create_dir_all(&data_dir).map_err(StorageError::from)?;
         let cloud = data_dir.join(ACCOUNT).exists().then(|| Arc::new(Cloud::new(data_dir.clone(), aside)));
-        let store = Store { dir: data_dir, by, write_id: new_id(), cloud };
+        let store = Store { dir: data_dir, by, write_id: new_id(), ai: Default::default(), log: Default::default(), cloud };
         if !store.index_path().exists() {
             save_json(&store.index_path(), &BoardsIndex::default())?;
         }
@@ -99,6 +105,13 @@ impl Store {
 
     pub fn write_id(&self) -> &str {
         &self.write_id
+    }
+    /// Signs what's done from now on with the AI app's name. Only the first name counts.
+    pub fn sign_as(&self, ai: &str) {
+        let name: String = ai.chars().filter(|c| !c.is_control()).take(60).collect();
+        if !name.trim().is_empty() {
+            let _ = self.ai.set(name.trim().into());
+        }
     }
     pub fn data_dir(&self) -> &Path {
         &self.dir
@@ -125,7 +138,7 @@ impl Store {
     pub fn activity(&self, id: &str) -> Result<Vec<ActivityEntry>, StoreError> {
         match &self.cloud {
             Some(c) => c.activity(id),
-            None => Ok(activity::read(&self.activity_path(id))?),
+            None => Ok(self.log.lock().unwrap_or_else(|e| e.into_inner()).read(&self.activity_path(id))?),
         }
     }
     /// Who I am on shared boards; `None` in a local folder.
@@ -239,6 +252,25 @@ impl Store {
         self.commit(board_id, op, None)
     }
 
+    /// Writes a page that had the text `was` (`None`: there was none), and refuses when it has another by now.
+    pub fn write_page(&self, board_id: &str, title: &str, text: String, was: Option<&str>) -> Result<ActivityEntry, StoreError> {
+        let docs = self.load_board(board_id)?.docs_dir;
+        let op = Op::WriteDoc { title: title.into(), text: Some(text) };
+        let same = || match crate::ops::docs::read_doc(&docs, title) {
+            Ok(now) if was == Some(&now) => Ok(()),
+            Err(OpError::DocNotFound(_)) if was.is_none() => Ok(()),
+            Err(OpError::Io(e)) => Err(StoreError::Op(OpError::Io(e))),
+            _ => Err(StoreError::PageChanged(title.into())),
+        };
+        if self.cloud.is_some() {
+            same()?;
+            return self.execute(board_id, op);
+        }
+        let _lock = Lock::acquire(&self.board_lock(board_id))?;
+        same()?;
+        self.commit(board_id, op, None)
+    }
+
     /// Like `execute`, for a change to what was on screen: on a shared board, others may have changed that since.
     pub fn execute_seen(&self, board_id: &str, op: Op, seen: Seen) -> Result<ActivityEntry, StoreError> {
         match &self.cloud {
@@ -269,7 +301,9 @@ impl Store {
             Some(u) => ("undo".to_string(), u.text, Some(u.undoes)),
             None => (kind(&op), text, None),
         };
-        let entry = ActivityEntry { id: new_id(), at: now, by: self.by, who: None, write_id: self.write_id.clone(), text, card_id, kind, op, inverse, undoes };
+        let (op, inverse) = crate::ops::lines::compact(&op, inverse.as_ref()).map_or((op, inverse), |(op, back)| (op, Some(back)));
+        let ai = self.ai.get().cloned();
+        let entry = ActivityEntry { id: new_id(), at: now, by: self.by, who: None, ai, write_id: self.write_id.clone(), text, card_id, kind, op, inverse, undoes };
         activity::append(&self.activity_path(board_id), &entry)?;
         Ok(entry)
     }
@@ -278,7 +312,7 @@ impl Store {
         let kind = if undoes.is_some() { "undo".to_string() } else {
             serde_json::to_value(&op).ok().and_then(|v| v["op"].as_str().map(String::from)).unwrap_or_default()
         };
-        let entry = ActivityEntry { id: new_id(), at: Timestamp::now(), by: self.by, who: None, write_id: self.write_id.clone(), text, card_id: None, kind, op, inverse, undoes };
+        let entry = ActivityEntry { id: new_id(), at: Timestamp::now(), by: self.by, who: None, ai: self.ai.get().cloned(), write_id: self.write_id.clone(), text, card_id: None, kind, op, inverse, undoes };
         activity::append(&self.root_activity_path(), &entry)?;
         Ok(entry)
     }

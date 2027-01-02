@@ -233,6 +233,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 });
                 slot = container(bar).padding(Padding::ZERO.bottom(10)).into();
             }
+            let show = crate::widgets::controls::round("folder-open", "Show the file in Explorer", Some(msg(Msg::Show(e.title.clone()))));
+            let title = row![title, show].spacing(8).align_y(Alignment::Center);
             let body = column![title, column![linked_from(app, &e.title), slot, editor::view(app, e)]].spacing(10).max_width(1000);
             let right = if app.main_width() < 700.0 { 20.0 } else { 44.0 };
             scroll(scrollable(container(body).padding(Padding::new(20.0).left(44).right(right))).id(PAGE_ID).auto_scroll(true).height(Fill).width(Fill))

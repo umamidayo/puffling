@@ -411,7 +411,7 @@ fn column_head<'a>(app: &'a App, ci: usize, col: &'a Column, dir: &'a Path) -> i
 /// One pass per column: the lane count and the lane's cells both read from it.
 pub fn lane_buckets<'a>(app: &App, settings: &Settings, col: &'a Column, by: LaneBy, lanes: &[lanes::Lane]) -> Vec<Vec<(usize, &'a Card)>> {
     let mut out = vec![Vec::new(); lanes.len()];
-    for (i, c) in col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)) {
+    for (i, c) in col.cards.iter().enumerate().filter(|(_, c)| app.is_laid_out(c)) {
         let key = lanes::lane_of(c, settings, by);
         // lane_of only returns known ids, so a key always has a lane; None is the last ("No …") lane.
         let li = lanes.iter().position(|l| l.key.as_ref() == key).unwrap_or(lanes.len() - 1);
@@ -463,7 +463,30 @@ fn card_list<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f32
 
 /// A column's cards the filter shows, with their real indices.
 pub fn visible_cards<'a>(app: &App, col: &'a Column) -> Vec<(usize, &'a Card)> {
-    col.cards.iter().enumerate().filter(|(_, c)| app.is_visible(c)).collect()
+    col.cards.iter().enumerate().filter(|(_, c)| app.is_laid_out(c)).collect()
+}
+
+/// How many cards the last column shows at first.
+const LATEST: usize = 20;
+
+/// The cards of the last column that stay folded away: all but those that changed last.
+pub fn older(b: &Board) -> std::collections::HashSet<String> {
+    let Some(done) = b.columns.last().filter(|c| b.columns.len() > 1 && c.cards.len() > LATEST) else { return Default::default() };
+    let mut cards: Vec<_> = done.cards.iter().collect();
+    cards.sort_by_key(|c| std::cmp::Reverse(c.updated));
+    cards[LATEST..].iter().map(|c| c.id.clone()).collect()
+}
+
+/// Unfolds the older cards of the last column, or folds them again.
+fn older_line<'a>(app: &App, col: &Column) -> Option<Element<'a, Message>> {
+    let n = app.older.len();
+    let last = app.ctx.as_ref().and_then(|c| c.board.columns.last()).is_some_and(|c| c.id == col.id);
+    if !last || n == 0 || app.filter.is_active() {
+        return None;
+    }
+    let (icon, words) = if app.older_shown() { ("chevron-up", format!("Hide {n} older")) } else { ("chevron-down", format!("Show {n} older")) };
+    let line = row![icons::ui(icon, 14.0, SOFT), text(words).size(ts(13.0))].spacing(6).align_y(Alignment::Center);
+    Some(button(line).style(theme::button_ghost).padding([4, 10]).on_press(Message::ShowOlder).into())
 }
 
 /// Hovering a card in the Stacked grid: cards flow sideways, so the horizontal half decides before or after.
@@ -586,7 +609,7 @@ fn stack_band<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f3
         let n = col.cards.len();
         body = body.push(text(format!("All {n} card{} hidden by the filter", if n == 1 { "" } else { "s" })).size(ts(12.0)).color(tok().muted));
     }
-    let body = body.push(container(add_card(app, b, ci, col, None, None)).width(cw));
+    let body = body.push(older_line(app, col)).push(container(add_card(app, b, ci, col, None, None)).width(cw));
     space(container(body).padding(COL_PAD).width(Fill).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)), col, None)
 }
 
@@ -618,7 +641,7 @@ fn column_view<'a>(app: &'a App, b: &'a Board, ci: usize, col: &'a Column, cw: f
     let typing = matches!(&app.editing, Editing::NewCard { column_id, .. } if *column_id == col.id);
     // The button under it is the one that helps.
     let empty = (col.cards.is_empty() && !typing).then(|| nothing("No cards yet", None));
-    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(empty).push(add_card(app, b, ci, col, None, None));
+    let body = column_head(app, ci, col, dir).push(card_list(app, b, ci, col, cw, dir, now, None)).push(older_line(app, col)).push(empty).push(add_card(app, b, ci, col, None, None));
     space(container(body).padding(COL_PAD).width(cw).style(theme::column_style(resolve(&col.color), app.anims.glow(&col.id, now), dim)), col, None)
 }
 
@@ -629,7 +652,7 @@ fn lanes_view<'a>(app: &'a App, b: &'a Board, by: LaneBy, cw: f32, dir: &'a Path
     };
     let mut heads = row![];
     for (ci, col) in b.columns.iter().enumerate() {
-        let held = carry(cell(column_head(app, ci, col, dir).into(), col), |g| Message::Grab(g, false)).fall(app.anims.fall(&col.id, now));
+        let held = carry(cell(column_head(app, ci, col, dir).push(older_line(app, col)).into(), col), |g| Message::Grab(g, false)).fall(app.anims.fall(&col.id, now));
         let mut area = mouse_area(held);
         if !app.drag.is_idle() {
             area = area.on_move(move |p| Message::Drag(DragEvent::HoverColumn { idx: ci, x: p.x, width: cw + COL_GAP }));

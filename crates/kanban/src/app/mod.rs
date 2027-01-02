@@ -127,6 +127,9 @@ pub enum Modal {
     Versions(messages::Versions),
 }
 
+/// The days after which a last column can archive its cards.
+pub const TIDY: [u16; 4] = [7, 14, 30, 90];
+
 pub struct App {
     pub store: Store,
     /// Where `prefs.json` lives (not the data folder).
@@ -206,6 +209,10 @@ pub struct App {
     /// The archived card whose "Delete forever?" confirmation is showing.
     pub purge_ask: Option<String>,
     pub activity_open: bool,
+    pub activity_look: Option<activity_panel::Look>,
+    /// The last column's cards that are folded away, and the board where they are shown.
+    older: std::collections::HashSet<String>,
+    older_on: Option<String>,
     /// The open board's activity log, re-read on every reload.
     pub log: Vec<ActivityEntry>,
     /// Shown log entries that can be undone right now.
@@ -266,6 +273,10 @@ pub enum Message {
     Branches(branches::Msg),
     Update(update::Msg),
     SetWip(String, Option<u32>),
+    /// Shows the last column's older cards, or folds them away.
+    ShowOlder,
+    /// Archives the cards of a board's last column that weren't touched for so many days.
+    Tidy(String, Option<u16>),
     ArchiveColumn(String),
     DeleteColumn(String),
     Window(titlebar::Msg),
@@ -513,6 +524,9 @@ impl App {
             alerts: Default::default(),
             purge_ask: None,
             activity_open: false,
+            activity_look: None,
+            older: Default::default(),
+            older_on: None,
             log: Vec::new(),
             log_undoable: Default::default(),
             collapsed: Default::default(),
@@ -605,6 +619,7 @@ impl App {
                 self.purge_ask = None;
                 self.docs = self.docs.fresh();
                 self.refresh_docs();
+                self.tidy();
             }
             Err(e) => self.error(e),
         }
@@ -723,7 +738,8 @@ impl App {
                 let skip = entries.len().saturating_sub(3);
                 for e in entries.into_iter().skip(skip) {
                     let undo = UndoTarget::Board { board_id: id.clone(), entry_id: e.id.clone() };
-                    self.toasts.push(format!("AI: {}", e.text), Some(undo), false, now);
+                    self.toasts.push(format!("{}: {}", self.signed(&e).words(), e.text), Some(undo), false, now);
+                    self.toasts.items.last_mut().expect("just pushed").ai = true;
                 }
             }
             reload::Source::Outside => {
@@ -1116,7 +1132,7 @@ impl App {
         let Some(board) = &self.current else { return Vec::new() };
         self.activity(board).into_iter().rev().filter(|e| e.card_id.as_deref() == Some(card_id)).take(20)
             .map(|e| {
-                let who = self.who(e.by, e.who.as_deref());
+                let who = self.signed(&e);
                 let text = if self.shows_cloud() && who.words() != "You" { format!("{}: {}", who.words(), e.text) } else { e.text };
                 (text, card_editor::ago(e.at))
             }).collect()
@@ -1492,6 +1508,7 @@ impl App {
         self.log = self.activity(&ctx.board.id);
         self.log_undoable = activity_panel::undoable_ids(&self.log);
         self.glances.insert(ctx.board.id.clone(), sidebar::Glance::of(&ctx.board));
+        self.older = board_view::older(&ctx.board);
         self.ctx = Some(ctx);
         self.drop_stale_menu();
         self.prune_filter();
@@ -1520,18 +1537,48 @@ impl App {
         kanban_core::search::matches(card, &ctx.board.settings, &self.filter, jiff::ZonedDateTime::now().date())
     }
 
+    fn older_shown(&self) -> bool {
+        self.older_on.is_some() && self.older_on == self.current
+    }
+
+    /// Whether the board shows `card`: it passes the filters, and isn't folded away as an older one. A search finds those too.
+    pub fn is_laid_out(&self, card: &Card) -> bool {
+        self.is_visible(card) && (!self.older.contains(&card.id) || self.older_shown() || self.filter.is_active())
+    }
+
+    /// Archives what was left alone in the last column for as long as the board's owner chose.
+    fn tidy(&mut self) {
+        let Some((b, days)) = self.ctx.as_ref().filter(|_| !self.shows_cloud()).and_then(|c| Some((&c.board, *self.prefs.tidy.get(&c.board.id)?))) else { return };
+        let since = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * i64::from(days));
+        // Brought back from the archive: that counts as touched.
+        fn back<'a>(op: &'a Op, out: &mut std::collections::HashSet<&'a str>) {
+            match op {
+                Op::RestoreCard { card_id, .. } => drop(out.insert(card_id)),
+                Op::Batch { ops } => ops.iter().for_each(|o| back(o, out)),
+                _ => {}
+            }
+        }
+        let mut kept = Default::default();
+        self.log.iter().filter(|e| e.at > since).for_each(|e| back(&e.op, &mut kept));
+        let Some(done) = b.columns.last().filter(|_| b.columns.len() > 1) else { return };
+        let ops: Vec<Op> = done.cards.iter().filter(|c| c.updated < since && !kept.contains(c.id.as_str())).map(|c| Op::ArchiveCard { card_id: c.id.clone() }).collect();
+        if !ops.is_empty() {
+            self.run_op(Op::Batch { ops });
+        }
+    }
+
     /// (column, index) of the selected card.
     /// Where the selected card is, if the search and filters let it show (a hidden selection is ignored).
     fn selected_pos(&self) -> Option<(usize, usize)> {
         let b = &self.ctx.as_ref()?.board;
         let (c, i) = b.find_card(self.selected.as_ref()?)?;
-        self.is_visible(&b.columns[c].cards[i]).then_some((c, i))
+        self.is_laid_out(&b.columns[c].cards[i]).then_some((c, i))
     }
 
     /// Indices of the visible cards of column `c`.
     fn visible_in(&self, c: usize) -> Vec<usize> {
         let Some(b) = self.ctx.as_ref().map(|c| &c.board) else { return Vec::new() };
-        b.columns.get(c).map(|col| col.cards.iter().enumerate().filter(|(_, k)| self.is_visible(k)).map(|(i, _)| i).collect()).unwrap_or_default()
+        b.columns.get(c).map(|col| col.cards.iter().enumerate().filter(|(_, k)| self.is_laid_out(k)).map(|(i, _)| i).collect()).unwrap_or_default()
     }
 
     fn select_dir(&mut self, dir: Dir) {
@@ -1697,7 +1744,7 @@ impl App {
             Message::Update(m) => return self.update_msg(m),
             Message::Archive(m) => self.archive_msg(m),
             Message::Docs(m) => return self.docs_msg(m),
-            Message::Activity(m) => self.activity_msg(m),
+            Message::Activity(m) => return self.activity_msg(m),
             Message::Alerts(m) => return self.alerts_msg(m),
             Message::Cloud(say) => self.cloud_msg(say),
             Message::Profile(m) => return self.profile_msg(m),
@@ -1937,6 +1984,14 @@ impl App {
             Message::At(_, m) => return self.update(*m),
             Message::OpenPrefs => self.modal = Modal::Preferences(preferences::State { autostart: crate::autostart::is_on(&self.registry), ..Default::default() }),
             Message::Prefs(m) => return self.prefs_msg(m),
+            Message::ShowOlder => self.older_on = if self.older_shown() { None } else { self.current.clone() },
+            Message::Tidy(board, days) => {
+                match days {
+                    Some(d) => self.prefs.tidy.insert(board, d),
+                    None => self.prefs.tidy.remove(&board),
+                };
+                self.save_prefs();
+            }
             Message::SetWip(column_id, limit) => {
                 self.run_op(Op::UpdateColumn { column_id, patch: ColumnPatch { wip_limit: Some(limit), ..Default::default() } });
             }
@@ -2107,7 +2162,7 @@ impl App {
 
     fn toast_layer(&self) -> Element<'_, Message> {
         let items = self.toasts.visible().iter().map(|t| {
-            let claude = t.text.starts_with("AI: ");
+            let claude = t.ai;
             let (icon, color) = match () {
                 _ if t.error => ("triangle-alert", theme::resolve("red")),
                 _ if claude => ("sparkles", theme::CLAUDE),
@@ -2134,6 +2189,49 @@ pub(crate) mod tests {
         app.make_board("My board", Template::Simple).unwrap();
         (d, app)
     }
+    #[test]
+    fn a_full_last_column_folds_its_older_cards() {
+        let (_d, mut app) = test_app();
+        let last = board(&app).columns.len() - 1;
+        let ids: Vec<_> = (0..25).map(|i| add_card(&mut app, last, &format!("card {i}"))).collect();
+        assert_eq!(app.visible_in(last).len(), 20);
+        assert!(board(&app).columns[last].cards.iter().filter(|c| !app.is_laid_out(c)).all(|c| ids[..5].contains(&c.id)), "the oldest");
+        assert!(iced_test::simulator(app.view()).find("Show 5 older").is_ok());
+        app.filter.text = Some("card 0".into());
+        assert_eq!(app.visible_in(last).len(), 1, "a search finds them");
+        app.filter = Default::default();
+        let _ = app.update(Message::ShowOlder);
+        assert_eq!(app.visible_in(last).len(), 25);
+    }
+
+    #[test]
+    fn a_last_column_archives_what_was_left_alone() {
+        let (_d, mut app) = test_app();
+        let id = app.current.clone().unwrap();
+        let last = board(&app).columns.len() - 1;
+        let old = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * 10);
+        let mut add = |column: usize, title: &str, at| {
+            let mut c = Card::new(title, at);
+            c.updated = at;
+            let column_id = board(&app).columns[column].id.clone();
+            app.run_op(Op::AddCard { column_id, index: 0, card: c }).unwrap();
+        };
+        add(0, "old, but not done", old);
+        add(last, "old", old);
+        add(last, "new", jiff::Timestamp::now());
+        app.select_board(id.clone());
+        assert_eq!(board(&app).columns[last].cards.len(), 2, "off until it's chosen");
+        let _ = app.update(Message::Tidy(id.clone(), Some(7)));
+        app.select_board(id.clone());
+        assert_eq!(board(&app).columns[last].cards.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["new"]);
+        assert_eq!(board(&app).columns[0].cards.len(), 1);
+        assert!(app.toasts.items.last().unwrap().text.contains("Archived 1 card"));
+        let entry = app.log.last().unwrap().id.clone();
+        app.undo_entry(id.clone(), entry);
+        app.select_board(id);
+        assert_eq!(board(&app).columns[last].cards.len(), 2, "brought back, it stays");
+    }
+
     /// Makes another board and opens it.
     pub fn new_board(app: &mut App) {
         let _ = app.update(Message::AddBoard);
@@ -3102,7 +3200,7 @@ mod review_fixes {
         app.refresh_docs();
         let _ = app.update(Message::Docs(docs::Msg::List(true)));
         right_click(&mut app, "Two");
-        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Put in a group", "Delete"]);
+        assert_eq!(labels(&app), ["Open", "New page", "Rename", "Put in a group", "Show in Explorer", "Delete"]);
         right_click(&mut app, "trip.mp4");
         assert_eq!(labels(&app), ["Open", "Delete"]);
         let _ = app.update(Message::Docs(docs::Msg::Open("One".into())));

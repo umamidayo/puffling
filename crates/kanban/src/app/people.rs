@@ -18,7 +18,7 @@ impl Who {
     pub fn words(&self) -> String {
         match (self.me, self.ai) {
             (true, false) => "You".into(),
-            (true, true) => "AI".into(),
+            (true, true) => self.name.clone(),
             (false, false) => self.name.clone(),
             (false, true) => format!("{}'s AI", self.name),
         }
@@ -39,6 +39,16 @@ impl App {
         all
     }
 
+    /// Who made a change. One's own AI by its app's name, as there may be several.
+    pub fn signed(&self, e: &kanban_core::activity::ActivityEntry) -> Who {
+        let mut w = self.who(e.by, e.who.as_deref());
+        if let Some(ai) = e.ai.as_deref().filter(|_| w.me && w.ai) {
+            w.name = app_name(ai);
+            w.letter = w.name.chars().take(1).flat_map(char::to_uppercase).collect();
+        }
+        w
+    }
+
     pub fn who(&self, by: Author, who: Option<&str>) -> Who {
         let (me, ai) = (!self.shows_cloud() || who.is_some() && who == self.me(), by == Author::Claude);
         if me && ai {
@@ -48,6 +58,17 @@ impl App {
         let (name, color) = person.map_or((if me { "You" } else { "Someone" }, "slate"), |p| (&p.name, &p.color));
         Who { name: name.into(), letter: name.chars().take(1).flat_map(char::to_uppercase).collect(), color: resolve(color), me, ai }
     }
+}
+
+/// What an AI app is called, from what it calls itself (`codex-mcp-client`).
+fn app_name(ai: &str) -> String {
+    let low = ai.to_lowercase();
+    for (part, name) in [("codex", "Codex"), ("claude", "Claude"), ("cursor", "Cursor"), ("gemini", "Gemini"), ("copilot", "Copilot"), ("visual studio code", "VS Code"), ("vscode", "VS Code")] {
+        if low.contains(part) {
+            return name.into();
+        }
+    }
+    ai.chars().take(24).collect()
 }
 
 /// A circle with their letter. Someone else's AI has a violet dot beside it.
@@ -67,4 +88,14 @@ pub fn faces<'a, M: 'a>(list: &[Who], across: f32) -> Element<'a, M> {
     // A stack is as wide as its first part.
     let wide = Space::new().width(across * (1.0 + 0.75 * list.len().saturating_sub(1) as f32)).height(across);
     stack(std::iter::once(wide.into()).chain(each)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn apps_have_short_names() {
+        for (ai, name) in [("codex-mcp-client", "Codex"), ("claude-ai", "Claude"), ("Visual Studio Code - Insiders", "VS Code"), ("Zed", "Zed")] {
+            assert_eq!(super::app_name(ai), name);
+        }
+    }
 }

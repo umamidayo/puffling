@@ -28,10 +28,22 @@ pub struct Server {
     router: Arc<ToolRouter<Server>>,
     /// The connected client's (name, version) and when the heartbeat was last written.
     seen: Arc<std::sync::Mutex<(String, String, Option<std::time::Instant>)>>,
+    /// The pages as this client last read or wrote them, by board and title: what it may replace as a whole.
+    pages: Arc<std::sync::Mutex<std::collections::HashMap<(String, String), u64>>>,
 }
 
 /// Set by the app's Test connection, so a test run doesn't count as a Claude app connecting.
 pub const NO_HEARTBEAT: &str = "KANBAN_MCP_NO_HEARTBEAT";
+
+/// What an AI is told once, when it connects.
+const GUIDE: &str = "\
+Puffling is the user's own board app: boards with cards, and doc pages beside them. The user watches the changes and can undo each one.
+- Start with get_board. Move a card as its work goes on, tick its checklist, and put details in its description or a comment, not in the title.
+- When a card's work is on a git branch, add \"branch:<name>\" to the card's links, and \"commit:<hash>\" for what it ended in, so the user can open them from the card.
+- To change part of a page, use edit_doc (one table row, one line) or append_to_doc. write_doc replaces the whole page, and is refused when the page changed since you read it.
+- Keep a page to one subject and short enough to read. Split a table that grows past about 50 rows, and put pages that belong together in a group by naming them \"Group - Name\".
+- In a page, link to pages with [[Title]], and write branches, commits and file paths as `code`: they become links.
+- Archive finished cards instead of deleting them.";
 
 /// How often a busy session rewrites the heartbeat.
 const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -40,7 +52,7 @@ impl Server {
     pub fn new(dir: PathBuf, prefs_dir: PathBuf) -> Result<Server, String> {
         let store = Store::open(dir.clone(), Author::Claude).map_err(|e| e.to_string())?;
         let started_with = Prefs::load(&prefs_dir).data_folder;
-        Ok(Server { store: Arc::new(store), dir, prefs_dir, started_with, router: Arc::new(Self::tools_router()), seen: Default::default() })
+        Ok(Server { store: Arc::new(store), dir, prefs_dir, started_with, router: Arc::new(Self::tools_router()), seen: Default::default(), pages: Default::default() })
     }
 
     /// Prefs are re-read on every request, so Preferences applies without a restart.
@@ -94,6 +106,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(connect::NAME, env!("CARGO_PKG_VERSION")))
+            .with_instructions(GUIDE)
     }
 
     async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
@@ -102,6 +115,7 @@ impl ServerHandler for Server {
         {
             seen.0 = info.client_info.name.clone();
             seen.1 = info.client_info.version.clone();
+            self.store.sign_as(&seen.0);
         }
         self.heartbeat(true);
     }

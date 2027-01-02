@@ -28,6 +28,20 @@ The file is kept exactly as it was written, except for the parts you change.
 
 The list of pages stays open until you close it with the small handle. Only in a narrow window does it make way for the page.
 
+- **Long tables** (8 rows or more) have a box that filters the rows, and arrows beside the headings that sort them. This only changes what you see, never the page.
+
+## Give a page to someone
+
+Click the folder button beside the page's title, or right-click the page and pick **Show in Explorer**. Its file is selected there, ready to copy, mail or drag. It is a Markdown file (`.md`), which opens in any text editor. Pictures and other attachments are separate files, in the folder for attachments beside the pages.
+
+## See what changed
+
+Open **Activity** and click a page edit: old lines are red, new ones green. **Undo** takes back only those lines, so edits made since stay. If the same lines were changed again, Puffling says so and changes nothing. AI apps are named there, such as Codex or Claude; on a shared board it says whose AI it was.
+
+## Finished cards
+
+A last column with more than 20 cards shows the 20 that changed last, and **Show older** under them. Searching and filtering look through all of them. To archive old ones by themselves, open the column's menu and set **Archive old** to 7, 14, 30 or 90 days. It happens when the board opens, and can be undone. It's off at first, and not there for shared boards.
+
 ## Link a file or folder
 
 - **In a page:** type `/` and pick **Link a file** or **Link a folder**, or right-click the text. Dropping a folder on the page links it too. You can also select words, press Ctrl+K and paste a path such as `C:\Work\notes.txt`.
@@ -50,6 +64,8 @@ Point at a link to see what it leads to: a doc page by its name, a file by its w
 - **Click a branch**, on a card, in a page or in the Branches tab, to see its cards, what isn't committed yet, its commits and its changed files. Click a commit or file to see its changes. Escape goes back.
 - **In a page**, a branch, commit or file written as code is a link by itself: `` `feature/shadows` ``, `` `6b83fef` ``, `` `src/shadow.rs:54` ``. The end of a path is enough if only one file has it. In ordinary text, hold Ctrl to click a file.
 
+- **In a card's text, checklist and comments**, commits and branches are links too, and so are `[[page names]]` and web addresses. A branch without `-`, `_` or `/` in its name, such as `main`, has to be written as code.
+
 All of this needs a project folder.
 
 ## The project folder
@@ -71,6 +87,8 @@ The Branches tab reads what is on this computer. It is read again when you open 
 - In a card's `links`: `file:src/main.rs` or `file:///C:/a%20b.txt`, beside page titles and web addresses. Also `branch:feature/x` and `commit:1a2b3c4`; link a card to the branch it is worked on.
 - In a page: `[words](branch:feature/x)` and `[words](commit:1a2b3c4)`, or just the name or hash as code.
 - `edit_doc` changes one part of a page, such as a table row, without writing the page anew. `search_docs` finds words in all pages.
+- `write_doc` replaces a whole page. Read an existing page with `read_doc` first: it refuses when the page was never read or changed since. `edit_doc` and `append_to_doc` need no reading, and keep what others wrote.
+- On connecting, an app gets a short guide (`GUIDE` in `crates/kanban/src/mcp/mod.rs`).
 - Write tables, nested lists, tasks and `###` headings as ordinary Markdown.
 
 ## For developers
@@ -81,7 +99,10 @@ The Branches tab reads what is on this computer. It is read again when you open 
 | Drawing it | `crates/kanban/src/app/docs/written.rs` |
 | Links to files, and what a click may do | `crates/kanban/src/linked.rs` |
 | What a link says it leads to | `leads_to` in `crates/kanban/src/app/docs/mod.rs`, shown by `widgets/lead.rs` |
+| Page edits in the log, as changed lines | `crates/kanban-core/src/ops/lines.rs` |
 | Git | `crates/kanban/src/git.rs`, shown by `app/branches.rs` |
 | New versions | `crates/kanban/src/app/update.rs`, installed by `setup/` |
+
+`activity.jsonl` keeps a page edit as `patch_doc`: the changed lines and where they were. Older entries with whole pages (`write_doc`) are shortened when the app starts. Only logs on this computer have `patch_doc`; a shared board's server refuses it, and an app older than this version skips those lines.
 
 An update works like this: the app asks GitHub for the latest release and compares its tag (`v1.2.3`) with its own version. **Update** fetches the release's `Puffling-Setup.exe`, checks its size and mark, and starts it with `update`, which installs and opens the app again. So a release needs that tag and a file with exactly that name.

@@ -203,6 +203,8 @@ pub struct Prefs {
     pub updates: bool,
     /// Where the project of a board is on this computer, by the board's id.
     pub projects: std::collections::BTreeMap<String, PathBuf>,
+    /// After how many days a board's last column archives its cards, by the board's id.
+    pub tidy: std::collections::BTreeMap<String, u16>,
 }
 
 impl Default for Prefs {
@@ -225,6 +227,7 @@ impl Default for Prefs {
             cloud: false,
             updates: true,
             projects: Default::default(),
+            tidy: Default::default(),
         }
     }
 }

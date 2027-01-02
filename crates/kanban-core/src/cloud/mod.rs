@@ -274,7 +274,7 @@ impl Cloud {
         let was = self.edit(board, me, |l| Ok(l.mirror.set_layout(layout)))?;
         let op = Op::SetLayout { layout };
         Ok(ActivityEntry {
-            id: new_id(), at: Timestamp::now(), by, who: Some(me.into()), write_id: write_id.into(), text: "Changed layout".into(),
+            id: new_id(), at: Timestamp::now(), by, who: Some(me.into()), ai: None, write_id: write_id.into(), text: "Changed layout".into(),
             card_id: None, kind: crate::describe::kind(&op), op, inverse: Some(Op::SetLayout { layout: was }), undoes: None,
         })
     }

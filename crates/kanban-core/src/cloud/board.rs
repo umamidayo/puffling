@@ -144,7 +144,7 @@ impl Loaded {
     pub fn entry(&self, c: &Change, me: &str) -> ActivityEntry {
         let line = self.lines.get(&c.id).cloned().unwrap_or_default();
         ActivityEntry {
-            id: c.id.clone(), at: c.at, by: c.by, who: Some(me.into()), write_id: line.write_id, text: line.text,
+            id: c.id.clone(), at: c.at, by: c.by, who: Some(me.into()), ai: None, write_id: line.write_id, text: line.text,
             card_id: line.card_id, kind: line.kind, op: c.op.clone(), inverse: c.was.clone(), undoes: c.undoes.clone(),
         }
     }

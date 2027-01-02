@@ -275,6 +275,17 @@ pub struct FindDocArg {
     pub text: String,
 }
 
+fn page_key(board: &str, title: &str) -> (String, String) {
+    (board.into(), title.to_lowercase())
+}
+
+fn fingerprint(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct WriteDocArg {
     /// Board id or name.
@@ -381,6 +392,7 @@ impl Server {
         let titles = docs::list_docs(&ctx.docs_dir).map_err(|e| e.to_string())?;
         let title = resolve::doc(&titles, &a.title)?;
         let markdown = docs::read_doc(&ctx.docs_dir, &title).map_err(|e| e.to_string())?;
+        self.knows(&ctx.board.id, &title, &markdown);
         json(&serde_json::json!({"title": title, "markdown": markdown}))
     }
 
@@ -570,17 +582,24 @@ impl Server {
         self.delete_entry(EntryKind::Tag, a)
     }
 
-    #[tool(description = "Write a whole doc page as Markdown (creates it if new). Link to another page with [[Page title]] to a card with [words](card:<card id>), and to a file or folder with [words](src/main.rs), which starts at the board's project folder, or [words](file:///C:/a%20b.txt), [words](branch:feature/x) to a git branch, [words](commit:1a2b3c4) to a commit. Pages called \"Group - Name\" are listed together. Tables, numbered and nested lists, tasks (- [ ]) and ### headings are shown formatted.")]
+    #[tool(description = "Write a whole doc page as Markdown (creates it if new). An existing page must be read with read_doc first, and is not replaced when it changed since. For a small change use edit_doc. Link to another page with [[Page title]] to a card with [words](card:<card id>), and to a file or folder with [words](src/main.rs), which starts at the board's project folder, or [words](file:///C:/a%20b.txt), [words](branch:feature/x) to a git branch, [words](commit:1a2b3c4) to a commit. Pages called \"Group - Name\" are listed together. Tables, numbered and nested lists, tasks (- [ ]) and ### headings are shown formatted.")]
     async fn write_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
-        let (id, title, _) = self.doc_title(&a.board, &a.title)?;
-        done(&self.exec(&id, Op::WriteDoc { title, text: Some(a.markdown) })?, serde_json::json!({}))
+        let (id, title, was) = self.doc_title(&a.board, &a.title)?;
+        if let Some(now) = &was {
+            match self.pages.lock().unwrap_or_else(|e| e.into_inner()).get(&page_key(&id, &title)) {
+                None => return Err(format!("There's already a page called \"{title}\". Read it with read_doc before you replace it, or change a part of it with edit_doc")),
+                Some(h) if *h != fingerprint(now) => return Err(kanban_core::store::StoreError::PageChanged(title).to_string()),
+                _ => {}
+            }
+        }
+        let e = self.store.write_page(&id, &title, a.markdown.clone(), was.as_deref()).map_err(|e| e.to_string())?;
+        self.knows(&id, &title, &a.markdown);
+        done(&e, serde_json::json!({}))
     }
 
     #[tool(description = "Change part of a doc page, such as one table row, and leave the rest: new_text takes the place of old_text, which must be on the page exactly once. To add a row, give the row before it as old_text and both rows as new_text. Prefer this to write_doc for small changes.")]
     async fn edit_doc(&self, Parameters(a): Parameters<EditDocArg>) -> ToolResult {
-        let (id, title, text) = self.doc_title(&a.board, &a.title)?;
-        let text = docs::replace_once(&text.ok_or_else(|| format!("There's no page called \"{title}\""))?, &a.old_text, &a.new_text)?;
-        done(&self.exec(&id, Op::WriteDoc { title, text: Some(text) })?, serde_json::json!({}))
+        self.change_page(&a.board, &a.title, |title, was| docs::replace_once(was.ok_or_else(|| format!("There's no page called \"{title}\""))?, &a.old_text, &a.new_text))
     }
 
     #[tool(description = "Find words in the doc pages, as [{title, line, text}].")]
@@ -592,12 +611,10 @@ impl Server {
 
     #[tool(description = "Add Markdown to the end of a doc page (creates it if new).")]
     async fn append_to_doc(&self, Parameters(a): Parameters<WriteDocArg>) -> ToolResult {
-        let (id, title, existing) = self.doc_title(&a.board, &a.title)?;
-        let text = match existing {
+        self.change_page(&a.board, &a.title, |_, was| Ok(match was {
             Some(old) if !old.is_empty() => format!("{old}\n\n{}", a.markdown),
-            _ => a.markdown,
-        };
-        done(&self.exec(&id, Op::WriteDoc { title, text: Some(text) })?, serde_json::json!({}))
+            _ => a.markdown.clone(),
+        }))
     }
 
     #[tool(description = "Delete a card for good (undoable from the app's activity). Prefer archive_card.")]
@@ -683,6 +700,32 @@ impl Server {
     }
 
     /// (board id, the page's existing title or the new one, its current text).
+    /// Notes what this client has seen a page say.
+    fn knows(&self, board: &str, title: &str, text: &str) {
+        self.pages.lock().unwrap_or_else(|e| e.into_inner()).insert(page_key(board, title), fingerprint(text));
+    }
+
+    /// Writes what `change` makes of the page's text; again when someone else wrote it in between.
+    fn change_page(&self, board: &str, title: &str, change: impl Fn(&str, Option<&str>) -> Result<String, String>) -> ToolResult {
+        let mut tries = 0;
+        loop {
+            let (id, title, was) = self.doc_title(board, title)?;
+            let text = change(&title, was.as_deref())?;
+            match self.store.write_page(&id, &title, text.clone(), was.as_deref()) {
+                Ok(e) => {
+                    // Someone else's edits that it hasn't read stay unread.
+                    let current = was.is_none_or(|w| self.pages.lock().unwrap_or_else(|e| e.into_inner()).get(&page_key(&id, &title)) == Some(&fingerprint(&w)));
+                    if current {
+                        self.knows(&id, &title, &text);
+                    }
+                    return done(&e, serde_json::json!({}));
+                }
+                Err(kanban_core::store::StoreError::PageChanged(_)) if tries < 3 => tries += 1,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
     fn doc_title(&self, board: &str, title: &str) -> Result<(String, String, Option<String>), String> {
         let (id, ctx) = self.board(board)?;
         if title.trim().is_empty() {
@@ -943,6 +986,29 @@ mod t5_tests {
         assert_eq!((&hits[0]["title"], &hits[0]["line"]), (&json!("T"), &json!(4)));
         assert!(call(&c, "edit_doc", json!({"board": "Work", "title": "T", "old_text": "x", "new_text": "y"})).await.is_ok(), "only one is left");
         assert!(call(&c, "edit_doc", json!({"board": "Work", "title": "Gone", "old_text": "x", "new_text": "y"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_page_that_changed_is_not_replaced() {
+        let (d, id) = seeded();
+        let c = test_client(d.path()).await;
+        let user = Store::open(d.path().to_path_buf(), Author::User).unwrap();
+        let types = |t: &str| user.execute(&id, kanban_core::ops::Op::WriteDoc { title: "Plan".into(), text: Some(t.into()) }).unwrap();
+        let write = |t: &str| json!({"board": "Work", "title": "plan", "markdown": t});
+        types("one\ntwo\n");
+        assert!(call(&c, "write_doc", write("mine")).await.unwrap_err().contains("read_doc"), "it never read it");
+        call(&c, "read_doc", json!({"board": "Work", "title": "Plan"})).await.unwrap();
+        types("one\ntwo, by the user\n");
+        assert!(call(&c, "write_doc", write("mine")).await.unwrap_err().contains("changed since"));
+        // A small edit keeps what the user wrote, and doesn't count as having read it.
+        call(&c, "edit_doc", json!({"board": "Work", "title": "Plan", "old_text": "one", "new_text": "1"})).await.unwrap();
+        assert!(call(&c, "write_doc", write("mine")).await.is_err());
+        let now = call(&c, "read_doc", json!({"board": "Work", "title": "Plan"})).await.unwrap();
+        assert_eq!(now["markdown"], "1\ntwo, by the user\n");
+        call(&c, "write_doc", write("mine")).await.unwrap();
+        call(&c, "write_doc", write("mine again")).await.unwrap();
+        let log = user.activity(&id).unwrap();
+        assert!(log.last().unwrap().ai.is_some(), "signed with the app's name");
     }
 
     #[tokio::test]

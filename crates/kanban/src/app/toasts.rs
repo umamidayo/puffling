@@ -16,6 +16,8 @@ pub struct Toast {
     pub text: String,
     pub undo: Option<UndoTarget>,
     pub error: bool,
+    /// It tells of something an AI did.
+    pub ai: bool,
     /// The card this change of the user's was about. The next one replaces it.
     pub card: Option<String>,
     pub until: Instant,
@@ -35,7 +37,7 @@ impl Toasts {
     pub fn push(&mut self, text: String, undo: Option<UndoTarget>, error: bool, now: Instant) -> u64 {
         self.next += 1;
         let life = Duration::from_secs(if error { 8 } else { 5 });
-        self.items.push(Toast { id: self.next, text, undo, error, card: None, until: now + life });
+        self.items.push(Toast { id: self.next, text, undo, error, ai: false, card: None, until: now + life });
         self.next
     }
 

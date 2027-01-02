@@ -21,9 +21,9 @@ pub struct Merged {
 
 /// Blocks `base` of the old page became blocks `to` of the new one. Either may be empty.
 #[derive(Debug, Clone, PartialEq)]
-struct Hunk {
-    base: Range<usize>,
-    to: Range<usize>,
+pub(crate) struct Hunk {
+    pub base: Range<usize>,
+    pub to: Range<usize>,
 }
 
 /// Above this many pairs to compare, what differs counts as one change.
@@ -31,7 +31,7 @@ struct Hunk {
 const MOST: usize = 16_000_000;
 
 /// What changed from `a` to `b`, in order. Blocks changed one for one are hunks of their own.
-fn diff(a: &[&str], b: &[&str]) -> Vec<Hunk> {
+pub(crate) fn diff(a: &[&str], b: &[&str]) -> Vec<Hunk> {
     let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
     let (x, y) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);

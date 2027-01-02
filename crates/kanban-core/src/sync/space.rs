@@ -169,6 +169,9 @@ impl<S: Shelf> Space<S> {
 
     /// Applies an op that fits, and keeps the names in step. `names` has the ids of new pages and files.
     pub fn play(&mut self, op: &Op, stamp: &Stamp, names: &[Named]) -> Result<Option<Op>, OpError> {
+        if op.has_patch() {
+            return Err(OpError::Invalid("only a log on one computer has this".into()));
+        }
         let mut titles = Vec::new();
         for thing in self.things(op, names) {
             if let Thing::Card(id) = thing {
