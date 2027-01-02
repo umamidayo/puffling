@@ -64,7 +64,7 @@ Open Windows **Settings → Apps**, find Puffling and click **Uninstall**. Your 
 ## Connect your AI
 
 1. In Puffling, open **Preferences** and click **AI**.
-2. Pick your app and click **Set it up for me**.
+2. Pick your app and click **Set it up for me**. It also replaces what an older Puffling added there. Claude Desktop and Claude Code are set up separately.
 3. Restart that app. Done!
 
 You decide what it may do: only look, make changes but never delete, or everything. You can also hide boards from it.

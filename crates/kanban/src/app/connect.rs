@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 pub enum Tab {
     /// Set up with one click.
     App(Client),
-    ClaudeCode,
     Other,
 }
 
@@ -159,7 +158,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
     let status_row = column![row![text(line).size(ts(13.0)).width(Fill), test_btn].align_y(Alignment::Center), outcome(&s.test)].spacing(4);
 
     let place = |t: Tab, icon, name: &str| Place { icon, name: name.into(), on: s.tab == t, press: msg(Msg::Tab(t)) };
-    let tabs = switcher(vec![place(Tab::App(Client::Claude), "message-circle", "Claude"), place(Tab::ClaudeCode, "square-terminal", "Claude Code"), place(Tab::App(Client::Cursor), "mouse-pointer-2", "Cursor"), place(Tab::App(Client::VsCode), "code-xml", "VS Code"), place(Tab::Other, "plug", "Other apps")]);
+    let tabs = switcher(vec![place(Tab::App(Client::Claude), "message-circle", "Claude"), place(Tab::App(Client::ClaudeCode), "square-terminal", "Claude Code"), place(Tab::App(Client::Cursor), "mouse-pointer-2", "Cursor"), place(Tab::App(Client::VsCode), "code-xml", "VS Code"), place(Tab::Other, "plug", "Other apps")]);
     let body: Element<'_, Message> = match s.tab {
         Tab::App(client) => column![
             row![
@@ -169,13 +168,7 @@ pub fn view<'a>(app: &'a App, s: &'a State) -> Element<'a, Message> {
             .spacing(12)
             .align_y(Alignment::Center),
             outcome(&s.setup),
-            copy_row(format!("Or add this to {} yourself", client.file()), client.snippet(&exe)),
-        ]
-        .spacing(10)
-        .into(),
-        Tab::ClaudeCode => column![
-            copy_row("Run this in a terminal", claude_code_command(&exe)),
-            copy_row("Then check it's listed", "claude mcp list".into()),
+            if client == Client::ClaudeCode { copy_row("Or run this in a terminal", claude_code_command(&exe)) } else { copy_row(format!("Or add this to {} yourself", client.file()), client.snippet(&exe)) },
         ]
         .spacing(10)
         .into(),

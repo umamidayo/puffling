@@ -211,7 +211,7 @@ fn theme_card<'a>(name: ThemeName, t: Tokens, on: bool) -> Element<'a, Message> 
 }
 
 fn ai<'a>(app: &'a App, w: &'a State, room: f32) -> Element<'a, Message> {
-    let tiles = [(Client::Claude, "message-circle", "violet"), (Client::Cursor, "mouse-pointer-2", "blue"), (Client::VsCode, "code-xml", "cyan")].map(|(c, icon, color)| {
+    let tiles = [(Client::Claude, "message-circle", "violet"), (Client::ClaudeCode, "square-terminal", "orange"), (Client::Cursor, "mouse-pointer-2", "blue"), (Client::VsCode, "code-xml", "cyan")].map(|(c, icon, color)| {
         let did = w.ai.iter().find(|(x, _)| *x == c).map(|(_, r)| r);
         let there = !c.configs(&app.ai_dirs).is_empty();
         let (under, ink) = match did {

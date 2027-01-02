@@ -13,6 +13,7 @@ const OLD_NAME: &str = "kanban";
 pub enum Client {
     #[default]
     Claude,
+    ClaudeCode,
     Cursor,
     /// GitHub Copilot, in VS Code and in the terminal.
     VsCode,
@@ -40,6 +41,7 @@ impl Client {
     pub fn name(self) -> &'static str {
         match self {
             Client::Claude => "Claude Desktop",
+            Client::ClaudeCode => "Claude Code",
             Client::Cursor => "Cursor",
             Client::VsCode => "VS Code",
         }
@@ -48,6 +50,8 @@ impl Client {
     pub fn file(self) -> &'static str {
         match self {
             Client::Claude => "claude_desktop_config.json",
+            // shortcut: not where CLAUDE_CONFIG_DIR points, read that if someone who sets it asks.
+            Client::ClaudeCode => ".claude.json",
             Client::Cursor => ".cursor\\mcp.json",
             Client::VsCode => ".copilot\\mcp-config.json",
         }
@@ -57,6 +61,7 @@ impl Client {
     pub fn configs(self, d: &Dirs) -> Vec<PathBuf> {
         let found = match self {
             Client::Claude => return claude_configs(&d.roaming, &d.local),
+            Client::ClaudeCode => d.home.join(self.file()).is_file() || d.home.join(".claude").is_dir(),
             Client::Cursor => d.home.join(".cursor").is_dir(),
             Client::VsCode => d.roaming.join("Code").is_dir() || d.home.join(".copilot").is_dir(),
         };
@@ -67,6 +72,7 @@ impl Client {
         match self {
             // https://code.visualstudio.com/docs/agents/reference/mcp-configuration
             Client::VsCode => json!({"type": "stdio", "command": exe, "args": ["mcp"], "tools": ["*"]}),
+            Client::ClaudeCode => json!({"type": "stdio", "command": exe, "args": ["mcp"]}),
             _ => json!({"command": exe, "args": ["mcp"]}),
         }
     }
@@ -106,18 +112,19 @@ fn merge(existing: Option<&str>, client: Client, exe: &Path) -> Result<String, M
     Ok(out)
 }
 
-/// Config paths for each Claude Desktop install found: the standard one under `%APPDATA%\Claude`
-/// and the Microsoft Store ones under `%LOCALAPPDATA%\Packages\Claude_*`.
+/// Config paths for each Claude Desktop install found: the standard one under `%APPDATA%\Claude`, and the Microsoft Store ones
+/// under `%LOCALAPPDATA%\Packages\Claude_*` and, in newer versions, `%LOCALAPPDATA%\Claude-Data\claude_*`.
 fn claude_configs(appdata: &Path, localappdata: &Path) -> Vec<PathBuf> {
     let (mut found, file) = (Vec::new(), Client::Claude.file());
     if appdata.join("Claude").is_dir() {
         found.push(appdata.join("Claude").join(file));
     }
-    if let Ok(entries) = std::fs::read_dir(localappdata.join("Packages")) {
+    for (folder, inside) in [("Packages", "LocalCache/Roaming/Claude"), ("Claude-Data", "")] {
+        let Ok(entries) = std::fs::read_dir(localappdata.join(folder)) else { continue };
         let mut store: Vec<PathBuf> = entries
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("Claude_"))
-            .map(|e| e.path().join("LocalCache").join("Roaming").join("Claude"))
+            .filter(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("claude_"))
+            .map(|e| e.path().join(inside))
             .filter(|p| p.is_dir())
             .map(|p| p.join(file))
             .collect();
@@ -232,18 +239,21 @@ mod tests {
         let store = local.path().join("Packages/Claude_abc123/LocalCache/Roaming/Claude");
         std::fs::create_dir_all(&store).unwrap();
         std::fs::create_dir_all(local.path().join("Packages/Other_1/LocalCache/Roaming/Claude")).unwrap();
+        let newer = local.path().join("Claude-Data/claude_abc123");
+        std::fs::create_dir_all(&newer).unwrap();
         let found = claude_configs(app.path(), local.path());
-        assert_eq!(found, [app.path().join("Claude/claude_desktop_config.json"), store.join("claude_desktop_config.json")]);
+        assert_eq!(found, [app.path().join("Claude/claude_desktop_config.json"), store.join("claude_desktop_config.json"), newer.join("claude_desktop_config.json")]);
     }
 
     #[test]
-    fn cursor_and_vs_code_are_set_up_in_their_own_files() {
+    fn the_others_are_set_up_in_their_own_files() {
         let d = tempfile::tempdir().unwrap();
         let dirs = Dirs { roaming: d.path().join("roam"), local: d.path().join("local"), home: d.path().join("home") };
-        assert!([Client::Claude, Client::Cursor, Client::VsCode].iter().all(|c| c.configs(&dirs).is_empty()), "nothing installed");
+        assert!([Client::Claude, Client::ClaudeCode, Client::Cursor, Client::VsCode].iter().all(|c| c.configs(&dirs).is_empty()), "nothing installed");
         std::fs::create_dir_all(dirs.home.join(".cursor")).unwrap();
+        std::fs::create_dir_all(dirs.home.join(".claude")).unwrap();
         std::fs::create_dir_all(dirs.roaming.join("Code")).unwrap();
-        for (c, file) in [(Client::Cursor, ".cursor/mcp.json"), (Client::VsCode, ".copilot/mcp-config.json")] {
+        for (c, file) in [(Client::ClaudeCode, ".claude.json"), (Client::Cursor, ".cursor/mcp.json"), (Client::VsCode, ".copilot/mcp-config.json")] {
             let found = c.configs(&dirs);
             assert_eq!(found, [dirs.home.join(file)]);
             install(&found[0], c, exe()).unwrap();
